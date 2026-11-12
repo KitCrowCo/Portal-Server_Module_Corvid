@@ -71,7 +71,9 @@
      },
      "cancel": "knowledge_cancel",
      "retry": "knowledge_retry",
-     "service": "knowledge:{asset}"
+     "service": "knowledge:{asset}",
+     "open": "knowledge_document",
+     "clear": "knowledge_clear"
     }
    ]
   },
