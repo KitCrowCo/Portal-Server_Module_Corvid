@@ -42,6 +42,11 @@
      "panel": "assets",
      "title": "Model sources each machine uses",
      "kind": "source"
+    },
+    {
+     "panel": "assets",
+     "title": "Files brought onto machines",
+     "kind": "download"
     }
    ],
    "right": [
@@ -67,7 +72,12 @@
       "space",
       "policy",
       "face",
-      "setup"
+      "setup",
+      "prompt",
+      "context",
+      "skill",
+      "schedule",
+      "kind"
      ]
     }
    ]

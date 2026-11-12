@@ -108,6 +108,28 @@
       "code": "advanced",
       "code_chars": "advanced"
      }
+    },
+    {
+     "panel": "library",
+     "title": "Schedules",
+     "kinds": [
+      "schedule"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "texts",
+   "name": "Prompts and contexts",
+   "main": [
+    {
+     "panel": "library",
+     "title": "Prompts, contexts and skills",
+     "kinds": [
+      "prompt",
+      "context",
+      "skill"
+     ]
     }
    ]
   }

@@ -26,8 +26,8 @@ def _beside(name: str):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
-BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures")}   # media: gallery and voice; assets: what providers hold (assets, records, graph); machines: each provider's programs, services and locations; figures: what runs measured (chart, usage)
-MEDIA, ASSETS, MACHINES, FIGURES = BESIDE["media"], BESIDE["assets"], BESIDE["machines"], BESIDE["figures"]
+BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf")}   # media: gallery and voice; assets: what providers hold (assets, records, graph); machines: each provider's programs, services, locations and own code; figures: what runs measured (chart, usage); shelf: providers, bindings, guide, limits and the library
+MEDIA, ASSETS, MACHINES, FIGURES, SHELF = BESIDE["media"], BESIDE["assets"], BESIDE["machines"], BESIDE["figures"], BESIDE["shelf"]
 
 # --- Parts ---
 
@@ -97,6 +97,7 @@ def _role_values(bound: dict) -> dict: return {r: (b.get("provider", "") + "|" +
 def _picked(form: dict, roles: dict, prefix: str = "") -> dict: return {r: dict(zip(("provider", "asset"), form[prefix + r].split("|", 1))) for r in roles if form.get(prefix + r)}
 def older(e: Exception, what: str) -> str:
     """A provider's error in words. A route the machine does not know (404 without a reason of its own) means its Magpie is older than what this portal asks of it: said so, with what to do."""
+    if " 401" in str(e) or "with 401" in str(e): return f"""{e} - the machine does not know the key stored here for it. Change the provider (Settings, Work), paste the machine's key into "API key" again and Save; a browser may have filled that field with your portal password."""
     return f"""{e} - this machine's Magpie has no way to {what} yet: it is older than this portal's Corvid. Bring Magpie on it up to date (copy the Magpie files to it and restart the node), then try again.""" if '"detail":"Not Found"' in str(e) else str(e)
 
 def _unreached(offers: list) -> str: return "".join(_note(o["error"], True) for o in offers if o["error"])
@@ -113,160 +114,12 @@ def _all_roles() -> dict:
 def _profile(pid: str) -> dict: return AV.lib.get("bindings", pid) if AV.lib.has("bindings", pid) else {"id": pid, "roles": {}}
 def _no_pipelines() -> str: return _note(f"""The library holds no pipelines, so there are no roles to fill and nothing to run. The shipped ones belong in {AV.lib.shipped[0] / "pipeline"} (chat_turn.json, measure_text.json); that folder is empty or missing on this portal.""", True)
 
-# --- Panels: providers, bindings, guide, library ---
-
-def _provider_form(face_id: str, p: dict = None) -> str:
-    key_hint = "A Magpie node: its own key, the admin key it showed when it was installed or another key made on that node. Another server: its API key, if it asks for one." + (" Leave empty to keep the stored one." if p else "")
-    speaks = BI.SettingField("speaks", "What it speaks", "select", options=[("", "the node contract (a Magpie node)")] + [(t["id"], (t.get("name") or t["id"]) + " - through a translator") for t in AV.lib.list("translator")], hint="A server that is not a Magpie node (an Ollama server on a work machine, ...) is used through a translator: chat and embeddings as that server offers them, nothing of its memory or programs.")
-    g = _group([BI.SettingField("name", "Name", "text", hint="What you call this machine."), BI.SettingField("url", "Address", "text", hint="host:port, for example 192.168.1.20:8790 (a Magpie node) or 192.168.1.30:11434 (an Ollama server)"), speaks, BI.SettingField("key", "API key", "password", hint=key_hint)])
-    return f"""<form class="cv-form" id="cv-prov-f" onsubmit="return false"><b>{"Change " + _esc(p.get("name") or p["id"]) if p else "Add a provider"}</b>{g.render({"name": (p or {}).get("name", ""), "url": (p or {}).get("url", ""), "speaks": (p or {}).get("speaks", ""), "key": ""})}<div class="row"><span class="grow"></span>{_btn("Save", "provider_save", face=face_id, id=(p or {}).get("id", ""), include="#cv-prov-f")}{_btn("Cancel", "provider_form", face=face_id, close="1")}</div></form>"""
-
-async def p_providers(c) -> str:
-    def row(o):
-        p, caps = o["p"], sorted({x for a in o["assets"] for x in a.get("capabilities", [])})
-        status = """<span class="cv-bad">not reachable</span>""" if o["error"] else f"""<span class="cv-ok">answers</span> <span class="cv-dim">{len(o["assets"])} assets | {_esc(", ".join(caps))}</span>"""
-        return f"""<div class="list-row"><div class="row"><b>{_esc(p.get("name") or p["id"])}</b><span class="cv-dim mono">{_esc(p["url"])}</span>{f'<span class="chip">speaks {_esc(p["speaks"])}</span>' if p.get("speaks") else ""}<span class="grow">{status}</span>{_btn("What it offers", "provider_check", id=p["id"])}{_btn("Change", "provider_form", face=c.face["id"], id=p["id"])}{_btn("Remove", "provider_del", "ui-btn cv-danger", face=c.face["id"], id=p["id"], confirm="Remove this provider? It is kept as an earlier version.")}</div>{_note(o["error"], True) if o["error"] else ""}<div id="cv-prov-{_esc(p["id"])}"></div></div>"""
-    rows = "".join(row(o) for o in await _offers())
-    return f"""{_dim("A provider is a machine that does work (a node). Corvid keeps only where it is and the key to it; what it can do, it answers itself.")}{rows or _dim("none yet")}<div class="row"><span class="grow"></span>{_btn("Add a provider", "provider_form", face=c.face["id"])}</div><div id="cv-prov-form"></div>"""
-
-async def _h_provider_form(request, payload, imr): return imr.oob("" if payload.get("close") else _provider_form(payload["face"], AV.lib.get("provider", payload["id"]) if payload.get("id") else None), "cv-prov-form")
-
-async def _h_provider_check(request, payload, imr):
-    p = AV.lib.get("provider", payload["id"])
-    try: d, assets = await PROV.ask(p, "describe", timeout=6.0), await PROV.assets(p, timeout=6.0)
-    except PROV.ProviderError as e: return imr.oob(_note(str(e), True), f"""cv-prov-{payload["id"]}""")
-    rows = "".join(f"""<div class="row cv-dim"><span class="cv-key">{_esc(cap)}</span><span class="mono">{_esc(", ".join(a["name"] for a in assets if cap in a.get("capabilities", [])))}</span></div>""" for cap in sorted({x for a in assets for x in a.get("capabilities", [])}))
-    said = " | ".join(k + ": " + _shown(v)[:60] for k, v in d.items() if isinstance(v, (str, int, float)))
-    waiting = ""
-    if not p.get("speaks"):   # what its active programs can do but have nothing to do it with yet: a capability shows above only once something serves it
-        try: mods, kinds = (await PROV.machine(p, "GET", "/modules", timeout=6.0))["modules"], (await PROV.manage(p, "GET"))["kinds"]
-        except PROV.ProviderError as e: return imr.oob(f"""<div class="cv-form">{_dim(_esc(said))}{rows or _dim("offers nothing yet")}{_note(older(e, "list its programs and what can be made there"), True)}</div>""", f"""cv-prov-{payload["id"]}""")
-        idle = sorted({c for m in mods if m["state"] == "active" for c in m.get("provides", [])} - {x for a in assets for x in a.get("capabilities", [])})
-        where = lambda kind: ", ".join(f"""{f.get("name") or f["id"]}, {v.get("name") or v["id"]}""" for f in _faces() for v in (f.get("views") or [f]) for sp in v.get("main", []) if sp["panel"] == "assets" and sp.get("kind") == kind)   # the faces whose manifests manage that kind
-        make = "; ".join(k.get("label", n) + (" - made in " + where(n) if where(n) else "") for n, k in kinds.items())
-        waiting = _dim(_esc(f"Active, with nothing to serve yet: {', '.join(idle)}." + (f" Things that can be made there: {make}." if make else ""))) if idle else ""
-    return imr.oob(f"""<div class="cv-form">{_dim(_esc(said))}{rows or _dim("offers nothing yet")}{waiting}</div>""", f"""cv-prov-{payload["id"]}""")
-
-async def _h_provider_save(request, payload, imr):
-    if not _admin(request): return imr.oob(_note("Only a portal admin changes providers.", True), "cv-msg")
-    old = AV.lib.get("provider", payload["id"]) if payload.get("id") else {}
-    if not (payload.get("name", "").strip() and payload.get("url", "").strip()): return imr.oob(_note("A provider needs a name and an address.", True), "cv-msg")
-    AV.lib.save("provider", {"id": old.get("id") or _slug(payload["name"]), "name": payload["name"].strip(), "url": PROV.address(payload["url"]), "key": payload.get("key") or old.get("key", ""), **({"speaks": payload["speaks"]} if payload.get("speaks") else {})}, by=_user(request))
-    _OFFERS["t"] = 0
-    return await _refresh(request, imr, payload["face"], _note(f"""Saved {payload["name"]}."""))
-
-async def _h_provider_del(request, payload, imr):
-    if not _admin(request): return imr.oob(_note("Only a portal admin changes providers.", True), "cv-msg")
-    AV.lib.remove("provider", payload["id"])
-    _OFFERS["t"] = 0
-    return await _refresh(request, imr, payload["face"], _note("Removed."))
-
-def _cand_value(choices: list, cand: dict) -> str:
-    """The option that is this candidate: its provider and asset, or the asset alone when it names no provider."""
-    return next((v for v, _ in choices if v and (v == cand.get("provider", "") + "|" + cand.get("asset", "") or (not cand.get("provider") and v.split("|", 1)[1] == cand.get("asset")))), "|" + cand["asset"] if cand.get("asset") else "")
-
-_OPS = {"number": [(">", "is more than"), ("<", "is less than"), (">=", "is at least"), ("<=", "is at most")], "yes/no": [("yes", "yes"), ("no", "no")], "": [("==", "is"), ("!=", "is not")]}   # how a case is put together from a fact, by the fact's kind
+# --- Kept choices used across panels ---
 
 def _option(v, label, on) -> str: return f"""<option value="{_esc(v)}" {"selected" if v == on else ""}>{_esc(label)}</option>"""
 def _options(pairs, on) -> str: return "".join(_option(v, l, on) for v, l in pairs)
-def _fact(x) -> dict: return {"is": x, "label": "", "kind": ""} if isinstance(x, str) else {"label": "", "kind": "", **x}
-def _case_parts(when: str) -> tuple:
-    """(fact, op, value) when the condition is one the case chooser makes, else None: it is then shown as written."""
-    if not when: return "", "", ""
-    if m := re.fullmatch(r"\s*(not\s+)?(\w+)\s*", when): return m[2], "no" if m[1] else "yes", ""
-    if m := re.fullmatch(r"""\s*(\w+)\s*(>=|<=|==|!=|>|<)\s*([\w.'"-]+)\s*""", when): return m[1], m[2], m[3]
-    return None
-def _case_made(fact: str, op: str, value: str) -> str: return "" if not fact else fact if op == "yes" else f"not {fact}" if op == "no" else f"{fact} {op} {value.strip()}" if value.strip() else ""
-
-def _cand_row(role: str, i: int, cand: dict, choices: list, facts: dict) -> str:
-    """One candidate: what fills the role, and in which case - chosen from the role's facts (always / a fact compared with a value), or written out as a condition when the chooser cannot say it."""
-    cur, nm = _cand_value(choices, cand), f"{_esc(role)}_{i}"
-    opts = "".join(f"""<option value="{_esc(v)}" {"selected" if v == cur else ""}>{_esc(label)}</option>""" for v, label in ([*choices, (cur, cand["asset"] + "  -  not offered now")] if cur and cur not in [v for v, _ in choices] else choices))
-    parts, fs = _case_parts(cand.get("when", "")), {k: _fact(x) for k, x in facts.items()}
-    parts = None if parts and parts[0] and parts[0] not in fs else parts   # a condition over a fact the role does not list (a caller's case) is shown as written
-    f0, op0, v0 = parts or ("", "", "")
-    sel = lambda name, pairs, on: f"""<select name="{name}_{nm}" class="module-select">{_options(pairs, on)}</select>"""
-    ops = [x for k in {fs[f0]["kind"] if f0 in fs else ""} | {""} for x in _OPS.get(k, [])] if f0 else _OPS["number"] + _OPS["yes/no"] + _OPS[""]
-    chooser = f"""<span class="cv-dim">used</span>{sel("cf", [("", "always")] + [(k, f["label"] or k) for k, f in fs.items()], f0)}{sel("co", ops, op0)}<input name="cv_{nm}" class="module-select" style="width:6rem" value="{_esc(v0)}" placeholder="value">""" if fs else """<span class="cv-dim">used always, unless a condition is written out:</span>"""   # a role without facts has nothing to choose a case from
-    written = f"""<input name="w_{nm}" class="module-select mono grow" value="{_esc(cand.get("when", "") if parts is None else "")}" placeholder="or a condition written out (optional)" title="Any condition over the facts, as a Python expression, e.g. chars > 20000 and not images. When filled it is used instead of the choice before it.">"""
-    return f"""<div class="row" style="flex-wrap:wrap"><span class="cv-dim">{i + 1}.</span><select name="r_{nm}" class="module-select mono">{opts}</select>{chooser}{written}<input name="n_{nm}" class="module-select" value="{_esc(cand.get("note", ""))}" placeholder="note"></div>"""
-
-async def p_bindings(c) -> str:
-    roles, offers = _all_roles(), await _offers()
-    if not roles: return _no_pipelines()
-    def one(r, need):
-        choices, cands = _choices(offers, need, "(none)"), _cands(r, [c.spec["profile"]])
-        facts = ", ".join(f"""{k} ({_fact(x)["label"]})""" if _fact(x)["label"] else k for k, x in (need.get("facts") or {}).items()) or "none"
-        return f"""<div class="cv-role"><b>{_esc(r)}</b> <span class="cv-dim">{_esc(need.get("about", ""))} | needs: {_esc(", ".join(need.get("needs") or []))} | facts for its cases: {_esc(facts)}</span>{"".join(_cand_row(r, i, cand, choices, need.get("facts") or {}) for i, cand in enumerate([*cands, {}]))}</div>"""
-    about = _dim(f"""A role is a need a pipeline names instead of a model - "main" is whoever answers in a conversation. Each role has candidates in order of preference (profile {_esc(c.spec["profile"])}): the first one whose case holds and which fits where it runs is used. "Used" says in which case a line is chosen: always, or when one of the role's facts (listed beside the role) compares with a value - for example a large model when the length of the conversation is more than 20000 characters, another when images come with it. Put the "always" line last: lines are tried from the top. A pin, in a conversation or a run, stands above this list. To drop a line set it to (none); an empty line for one more is always at the end.""")
-    none = "" if any(o["assets"] for o in offers) else _note("No provider answers yet, so there is nothing to choose from. Add one above, or see why it does not answer.", True)
-    return f"""{about}{_unreached(offers)}{none}<form id="cv-bind-f" onsubmit="return false">{"".join(one(r, need) for r, need in roles.items())}<div class="row"><span class="grow"></span>{_btn("Save", "bindings_save", face=c.face["id"], profile=c.spec["profile"], include="#cv-bind-f")}</div></form>"""
-
-async def _h_bindings_save(request, payload, imr):
-    if not _admin(request): return imr.oob(_note("Only a portal admin changes this profile.", True), "cv-msg")
-    old, new = _profile(payload["profile"]), {}
-    for r in _all_roles():
-        before, i, new[r] = {x.get("asset"): x for x in _cands(r, [payload["profile"]])}, 0, []
-        while f"r_{r}_{i}" in payload:
-            prov, _, asset = payload[f"r_{r}_{i}"].partition("|")
-            if asset: new[r].append({**{k: v for k, v in before.get(asset, {}).items() if k not in ("provider", "when", "note")}, **({"provider": prov} if prov else {}), "asset": asset, **({"when": w} if (w := payload.get(f"w_{r}_{i}", "").strip() or _case_made(payload.get(f"cf_{r}_{i}", ""), payload.get(f"co_{r}_{i}", ""), payload.get(f"cv_{r}_{i}", ""))) else {}), **({"note": payload[f"n_{r}_{i}"].strip()} if payload.get(f"n_{r}_{i}", "").strip() else {})})   # what the line does not show (request defaults, streams) stays with its asset
-            i += 1
-    AV.lib.save("bindings", {**{k: v for k, v in old.items() if k not in ("modified", "by")}, "roles": {r: cs for r, cs in new.items() if cs}}, by=_user(request))
-    return await _refresh(request, imr, payload["face"], _note("Saved. Work started from now on uses it; the version before is kept."))
-
-_WHO = [("nobody", "nobody"), ("admins", "portal admins only"), ("everyone", "everyone who can open Corvid")]
 _LIMITS = {"python": ("Who may run Python code of their own choosing", "Code given when the work starts, or read from a file that can change. It runs as the portal itself: it can read, change and delete anything the portal can, and reach the network."),
            "python_fixed": ("Who may run pipelines with Python code written into them", "The code is part of the pipeline and shown before it starts; only those who may change pipelines can change it (an approved tool used from Athena, for example). It still runs as the portal itself.")}   # each is the owner's decision alone; Aviary only asks what is set here
-
-async def p_limits(c) -> str:
-    """The owner's decisions on what runs may do beyond the default (library object policy "aviary")."""
-    pol = AV.policy()
-    fields = [BI.SettingField(k, label, "select", options=_WHO + ([(json.dumps(pol[k]), "these people: " + ", ".join(pol[k]))] if isinstance(pol.get(k), list) else []), hint=hint) for k, (label, hint) in _LIMITS.items()]
-    return f"""{_dim("Nothing outside this portal sets these. A list of names instead of one of the choices can be written in the policy object itself (Library, policy).")}<form id="cv-lim-f" onsubmit="return false">{_group(fields).render({k: json.dumps(pol[k]) if isinstance(pol.get(k), list) else pol.get(k, "nobody") for k in _LIMITS})}<div class="row"><span class="grow"></span>{_btn("Save", "limits_save", face=c.face["id"], include="#cv-lim-f")}</div></form>"""
-
-async def _h_limits_save(request, payload, imr):
-    if not _admin(request): return imr.oob(_note("Only a portal admin sets the limits.", True), "cv-msg")
-    pol = AV.policy()
-    AV.lib.save("policy", {**{k: v for k, v in pol.items() if k not in ("modified", "by", "id")}, "id": "aviary", **{k: json.loads(payload[k]) if payload[k].startswith("[") else payload[k] for k in _LIMITS if payload.get(k)}}, by=_user(request))
-    return await _refresh(request, imr, payload["face"], _note("Saved. It holds for runs started from now on."))
-
-async def p_guide(c) -> str:
-    """What is still missing before anything can run, in the order to do it."""
-    offers, roles, prof = await _offers(), _all_roles(), _profile(c.spec["profile"])
-    up, open_roles = [o for o in offers if not o["error"]], [r for r in roles if not _cands(r, [prof["id"]])]
-    steps = [(bool(roles), "Aviary has its pipelines", "" if roles else "none found - see the note under 2."),
-             (bool(up), "A provider answers", f"{len(up)} of {len(offers)} answer" if offers else "add one under 1."),
-             (bool(roles) and not open_roles, "Every role is filled", "still open: " + ", ".join(open_roles) if open_roles else ""),
-             (False, "Try it", "open the Tessa tab and say something; \"the run behind this\" on an answer shows what was done")]
-    rows = "".join(f"""<div class="row"><span class="{"cv-ok" if ok else "cv-dim"}">{"&#x2713;" if ok else "&#x25CB;"}</span><span class="grow">{_esc(label)}{_dim(_esc(hint))}</span></div>""" for ok, label, hint in steps)
-    return rows
-
-async def p_library(c) -> str:
-    def info(kind, o): return " | ".join(x for x in (o["id"], f"""{len(AV.lib.versions(kind, o["id"]))} earlier versions""" if AV.lib.versions(kind, o["id"]) else "", str(o.get("objective") or o.get("about") or "")[:120]) if x)
-    def rows(kind): return "".join(f"""<div class="list-row row"><b>{_esc(o.get("name") or o["id"])}</b><span class="chip">{AV.lib.origin(kind, o["id"])}</span><span class="cv-dim grow">{_esc(info(kind, o))}</span>{_btn("Open", "lib_open", face=c.face["id"], kind=kind, id=o["id"])}</div>""" for o in AV.lib.list(kind))
-    kinds = "".join(f"""<details><summary class="cv-dim"><b>{_esc(k)}</b> ({len(AV.lib.list(k))})</summary>{rows(k) or _dim("none")}<div class="row"><span class="grow"></span>{_btn("New", "lib_open", face=c.face["id"], kind=k, id="")}</div></details>""" for k in c.spec["kinds"])
-    return f"""{_dim("Everything Corvid and Aviary keep, as the JSON it is. Shipped objects come with the software and are never changed; saving one makes it yours, and removing yours brings the shipped one back. Every save keeps the version before it.")}{kinds}<div id="cv-lib-edit"></div>"""
-
-async def _h_lib_open(request, payload, imr):
-    kind, oid = payload["kind"], payload["id"]
-    if payload.get("close"): return imr.oob("", "cv-lib-edit")
-    obj = {k: v for k, v in AV.lib.get(kind, oid).items() if k not in ("modified", "by")} if oid else {"id": "", "name": ""}
-    back = _btn("Back to shipped", "lib_remove", face=payload["face"], kind=kind, id=oid, confirm="Remove your version? It is kept as an earlier version.") if oid and AV.lib.origin(kind, oid) == "mine" else ""
-    return imr.oob(f"""<form class="cv-form" id="cv-lib-f" onsubmit="return false"><div class="row"><b>{_esc(kind)}</b><span class="mono grow">{_esc(oid or "new")}</span>{_btn("Save as mine", "lib_save", face=payload["face"], kind=kind, include="#cv-lib-f")}{back}{_btn("Close", "lib_open", face=payload["face"], kind=kind, id=oid, close="1")}</div><textarea name="json" class="module-select mono cv-json" spellcheck="false">{_esc(json.dumps(obj, indent=1, ensure_ascii=False))}</textarea></form>""", "cv-lib-edit")
-
-async def _h_lib_save(request, payload, imr):
-    if not _admin(request): return imr.oob(_note("Only a portal admin changes the library.", True), "cv-msg")
-    try: obj = json.loads(payload["json"])
-    except ValueError as e: return imr.oob(_note(f"Not saved, the text is not JSON: {e}", True), "cv-msg")
-    if not _slug(str(obj.get("id", ""))): return imr.oob(_note("Not saved: it needs an id.", True), "cv-msg")
-    AV.lib.save(payload["kind"], {**obj, "id": _slug(obj["id"])}, by=_user(request))
-    _OFFERS["t"] = 0
-    return await _refresh(request, imr, payload["face"], _note(f"""Saved {payload["kind"]} {obj["id"]}."""))
-
-async def _h_lib_remove(request, payload, imr):
-    if not _admin(request): return imr.oob(_note("Only a portal admin changes the library.", True), "cv-msg")
-    AV.lib.remove(payload["kind"], payload["id"])
-    return await _refresh(request, imr, payload["face"], _note("Removed yours."))
 
 # --- Panel: runs (start a pipeline, follow and steer what runs) ---
 
@@ -293,9 +146,11 @@ def _code_steps(plan: dict) -> list:
     for st in plan.get("steps", []): out += ([st] if st.get("type") == "python" else []) + _code_steps(st) + _code_steps((st.get("config") or {}).get("plan") or {})
     return out
 def _param_fields(pl: dict, assets: dict = None) -> list:
-    """A pipeline's parameters as form fields. "pick": <library kind> makes one a choice among that kind's objects (a space, a prompt, ...). "type": "options" with "of": <role> stands for the options the asset filling that role lists for its own program: one field each (_option_fields). assets: {role: that asset, as its provider lists it} (_role_assets)."""
+    """A pipeline's parameters as form fields. "pick": <library kind> makes one a choice among that kind's objects (a space, a prompt, ...), with "many": true a tick list of them. "type": "options" with "of": <role> stands for the options the asset filling that role lists for its own program: one field each (_option_fields). assets: {role: that asset, as its provider lists it} (_role_assets)."""
     picks = lambda p: [(o["id"], o.get("name") or o["id"]) for o in AV.lib.list(p["pick"])]
-    one = lambda k, p: [BI.SettingField(k, p.get("label") or k, "select" if p.get("pick") else _FIELD.get(p.get("type"), "text"), default=p.get("default"), options=picks(p) if p.get("pick") else None, hint=p.get("hint", ""), step=1 if p.get("type") == "integer" else None)]
+    def one(k, p):
+        if p.get("pick") and p.get("many"): return [BI.SettingField(k, p.get("label") or k, "checklist", default=p.get("default") or [], options=[(o["id"], o.get("name") or o["id"], o.get("about", "")) for o in AV.lib.list(p["pick"])], hint=p.get("hint", ""))]   # several of a kind, ticked
+        return [BI.SettingField(k, p.get("label") or k, "select" if p.get("pick") else _FIELD.get(p.get("type"), "text"), default=p.get("default"), options=([("", "(none)")] if p.get("default") == "" else []) + picks(p) if p.get("pick") else None, hint=p.get("hint", ""), step=1 if p.get("type") == "integer" else None)]   # a pick whose default is empty may be left unchosen
     return [f for k, p in (pl.get("params") or {}).items() for f in (_option_fields(k, (assets or {}).get(p.get("of")) or {}) if p.get("type") == "options" else one(k, p))]
 
 _OWN = "(its own default)"
@@ -709,7 +564,7 @@ async def _h_msg_delete(request, payload, imr):
             await _shown_everywhere(t, user)
     return imr.oob("", f"""cm-msg-{payload["id"]}""", swap="delete")
 
-PANELS = {"providers": p_providers, "bindings": p_bindings, "guide": p_guide, "limits": p_limits, "library": p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage}
+PANELS = {"providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage}
 
 # --- The face shell: faces are tabs; the active one's panels fill the workspace and the two side toolbars ---
 
@@ -817,7 +672,7 @@ def init_module(env: dict):
     for intent in ("open", "focus"): IM.scripts[f"corvid_{intent}_tab"] = [_with_sides(getattr(TM, f"_{intent}"))]
     CM_OPTS.update(namespace="corvid", view_style="bubble", stream_toggle=False, think_toggle=True, stop_enabled=True, pin_enabled=True, allow_edit=True, allow_delete=True, allow_copy=True, show_info=True, show_model=True, markdown_mode="standard", action_intent_prefix="corvid", branch_id=IM.branch_id, nesting_level=1, IM=IM, intent_name="corvid_say", on_submit=_h_say, placeholder="Say something… (Ctrl+Enter to send)")
     CM = BI.ChatManager(**CM_OPTS)
-    IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"provider_form": _h_provider_form, "provider_check": _h_provider_check, "provider_save": _h_provider_save, "provider_del": _h_provider_del, "bindings_save": _h_bindings_save, "limits_save": _h_limits_save, "lib_open": _h_lib_open, "lib_save": _h_lib_save, "lib_remove": _h_lib_remove, "run_form": _h_run_form, "run_setup": _h_run_setup, "run_start": _h_run_start, "run_go": _h_run_go, "run_stop": _h_run_stop, "run_view": _h_run_view, "run_decide": _h_run_decide, "review": _h_review, "pin": _h_pin, "talk_new": _h_talk_new, "talk_del": _h_talk_del, "stop": _h_stop, "msg_delete": _h_msg_delete, "msg_retry": _h_msg_retry, "msg_edit_form": _h_msg_edit_form, "msg_edit_save": _h_msg_edit_save, "msg_docx": _h_msg_docx, "param_save": _h_param_save, "talk_pipe": _h_talk_pipe, "run_remove": _h_run_remove, "run_again": _h_run_again}.items()})
+    IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"run_form": _h_run_form, "run_setup": _h_run_setup, "run_start": _h_run_start, "run_go": _h_run_go, "run_stop": _h_run_stop, "run_view": _h_run_view, "run_decide": _h_run_decide, "review": _h_review, "pin": _h_pin, "talk_new": _h_talk_new, "talk_del": _h_talk_del, "stop": _h_stop, "msg_delete": _h_msg_delete, "msg_retry": _h_msg_retry, "msg_edit_form": _h_msg_edit_form, "msg_edit_save": _h_msg_edit_save, "msg_docx": _h_msg_docx, "param_save": _h_param_save, "talk_pipe": _h_talk_pipe, "run_remove": _h_run_remove, "run_again": _h_run_again}.items()})
     for mod in BESIDE.values(): mod.init(_Live())
     print(f"""[corvid] ready | faces: {[f["id"] for f in _faces()]}""")
 
@@ -825,7 +680,7 @@ CSS = """
 .cv{font-size:.8rem;padding:.3rem .5rem}.cv-sec{border:var(--border-thick) solid var(--border);border-radius:var(--radius);padding:.4rem .55rem;margin:.4rem 0;background:var(--surface)}
 .cv-dim{font-size:.72rem;color:var(--text_muted)}.cv-key{min-width:7rem}.cv-on{border-color:var(--accent);background:var(--accent_dim)}.cv-small{font-size:.65rem}.cv-link{cursor:pointer}
 .cv-ok{color:#00ffa2}.cv-mid{color:#ffcc00}.cv-bad{color:#ff6b6b}.cv-danger{color:#ff6b6b}#cv-workspace{height:100%;min-height:0;display:flex;flex-direction:column}#cv-workspace>.cv{flex:1;min-height:0;overflow-y:auto}.cv-chat{flex:1;min-height:0;height:100%}#cv-workspace>.tabs-container{flex:none}.cv-role{margin:.35rem 0;padding:.25rem 0;border-top:var(--border-thick) solid var(--border)}.cv-edit{width:100%}.cv-machine{border:var(--border-thick) solid var(--border);border-radius:var(--radius);padding:.3rem .5rem;margin:.35rem 0}.cv-machine>summary{cursor:pointer}.cv-gallery{height:72vh}.cv-graph{height:68vh;min-height:20rem;border:var(--border-thick) solid var(--border);border-radius:var(--radius)}
-.cv-form{border-left:3px solid var(--accent);padding:.3rem .5rem;margin:.3rem 0}.cv-log{max-height:14rem;font-size:.7rem}.cv-json{width:100%;min-height:18rem;font-size:.72rem}.cv-doc{max-height:60vh;overflow:auto;font-size:.75rem}
+.cv-form{border-left:3px solid var(--accent);padding:.3rem .5rem;margin:.3rem 0}.cv-log{max-height:14rem;font-size:.7rem}.cv-json{width:100%;min-height:18rem;font-size:.72rem}.cv-doc{max-height:60vh;overflow:auto;font-size:.75rem}.cv-lib-form textarea[name="o_text"]{min-height:20rem}
 .cv-note{border-left:3px solid var(--accent);padding:.3rem .5rem;margin:.3rem 0}.cv-err{border-left:3px solid #ff6b6b;padding:.3rem .5rem;margin:.3rem 0}
 .cv-tbl{border-collapse:collapse;font-size:.72rem;margin:.2rem 0 .5rem}.cv-tbl td,.cv-tbl th{border:var(--border-thick) solid var(--border);padding:.12rem .4rem;text-align:left;vertical-align:top;word-break:normal;overflow-wrap:anywhere}.cv-tbl td:first-child{white-space:nowrap}
 """

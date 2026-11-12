@@ -51,7 +51,8 @@ async def _h_asset_form(request, payload, imr):
 async def _h_asset_save(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin makes or changes things on a provider.", True), "cv-msg")
     p, kind = C.AV.lib.get("provider", payload["pid"]), payload["kind"]
-    k, name = (await C.PROV.manage(p, "GET"))["kinds"][kind], payload.get("name") or C._slug(payload.get("new_name", ""))
+    k = (await C.PROV.manage(p, "GET"))["kinds"][kind]
+    name = payload.get("name") or (payload.get("new_name", "").strip() if k.get("plain_names") else C._slug(payload.get("new_name", "")))   # a kind whose names are something's real name (a file's) takes them as written; the provider says what a name may be
     body = {key: v for key, v in C._group(_asset_fields(k, [], False)).parse(payload).items() if v not in ("", None)}
     if not name: return imr.oob(C._note("It needs a name.", True), "cv-msg")
     try: await C.PROV.manage(p, "PUT", kind, name, body)

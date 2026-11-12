@@ -1,7 +1,8 @@
-"""machines.py - Corvid's Machines panel, beside corvid.py: each provider's own programs as it lists them (what is active, installed, could be installed, and doing it), the programs it has running (stop, kill, start again, log), the node's restart, and where it keeps things (a folder browser over the machine's own folders).
+"""machines.py - Corvid's Machines panel, beside corvid.py: each provider's own programs as it lists them (what is active, installed, could be installed, and doing it), the programs it has running (stop, kill, start again, log), the node's restart, where it keeps things (a folder browser over the machine's own folders, and the same places given to other machines), and Magpie's own code (compared with the portal's copy, brought up to date, or back to the version before).
 Everything shown is the machine's own answer; nothing here names a program.
 C is a live view of corvid.py's globals, set when Corvid starts."""
-import json, asyncio
+import json, base64, asyncio, hashlib
+from pathlib import Path
 from urllib.parse import quote
 
 C = None
@@ -17,7 +18,7 @@ def install_view(pid: str, name: str) -> str:
     return f"""<div {poll}>{head}<div class="quote-block mono cv-log">{C._esc(chr(10).join(rec["lines"][-14:]))}</div></div>"""
 
 async def p_machines(c) -> str:
-    out = ""
+    out, src = "", _source()
     for o in await C._offers():
         p, pname = o["p"], o["p"].get("name") or o["p"]["id"]
         if p.get("speaks"):
@@ -37,8 +38,127 @@ async def p_machines(c) -> str:
         order = {"active": 0, "installed": 1}
         rows = "".join(row(m) for m in sorted(d["modules"], key=lambda m: (order.get(m["state"], 2), m["name"])))
         on = sum(m["state"] == "active" for m in d["modules"])
-        out += f"""<details class="cv-machine"><summary><b>{C._esc(pname)}</b> <span class="cv-dim">{C._esc(p["url"])} | {on} active, {sum(m["state"] == "installed" for m in d["modules"])} installed, {len(d["modules"])} known</span></summary>{said}{rows}{await _services(c.face["id"], p)}{await _locations(c.face["id"], p)}</details>"""
-    return f"""{C._dim("Each machine's programs, as it lists them. Installed means present; active means offered. Installing shows the program's options and what it needs from the system before anything is done; it is done by the machine itself, which downloads what the program names.")}{out or C._dim("no provider yet")}"""
+        out += f"""<details class="cv-machine"><summary><b>{C._esc(pname)}</b> <span class="cv-dim">{C._esc(p["url"])} | {on} active, {sum(m["state"] == "installed" for m in d["modules"])} installed, {len(d["modules"])} known</span></summary>{said}{await _code(c.face["id"], p, src, C._admin(c.request))}{rows}{await _services(c.face["id"], p)}{await _locations(c.face["id"], p)}<div class="cv-role"><div class="row"><b class="grow">Its settings</b>{C._btn("Show", "knobs_form", face=c.face["id"], pid=p["id"], title="Every value this machine lets a manager set, by program")}</div><div id="cv-knobs-{C._esc(p["id"])}"></div></div></details>"""
+    return f"""{C._dim("Each machine's programs, as it lists them. Installed means present; active means offered. Installing shows the program's options and what it needs from the system before anything is done; it is done by the machine itself, which downloads what the program names.")}{_source_row(c.face["id"], src) if C._admin(c.request) else ""}{out or C._dim("no provider yet")}"""
+
+# --- A machine's settings: every value it lets a manager set, as it lists them (its /knobs), changed one by one (PATCH /settings) ---
+
+_AUTO = "(as it decides)"
+def _knob_field(k: dict):
+    """One setting as a form field. Left empty (or on the first choice) it is the machine's own value again."""
+    said = " ".join(x for x in (k.get("effect", ""), f"""Now: {C._shown(k["current"])}.""" if k.get("current") not in (None, "") else "", f"""Set by {k["set_by"]}.""" if k.get("set_by") not in (None, "", "auto") else "", "Takes effect at the program's next start." if k.get("when") not in (None, "now") else "") if x)
+    if k.get("choices") or k["type"] == "boolean": return C.BI.SettingField(k["key"], k.get("label") or k["name"], "select", options=[("", _AUTO), *((json.dumps(c) if isinstance(c, bool) else str(c), "yes" if c is True else "no" if c is False else str(c)) for c in (k.get("choices") or [True, False]))], hint=said)
+    return C.BI.SettingField(k["key"], k.get("label") or k["name"], "json" if k["type"] in ("list", "object") else "text", default=[] if k["type"] == "list" else {} if k["type"] == "object" else "", hint=said)
+
+def _knob_value(k: dict, raw):
+    """A form value as the setting's type; nothing given is None (the machine's own value)."""
+    if raw in ("", None, [], {}): return None
+    if k["type"] == "boolean": return raw in (True, "true")
+    return int(float(raw)) if k["type"] == "integer" else float(raw) if k["type"] == "number" else raw
+
+async def _h_knobs_form(request, payload, imr):
+    p, el = C.AV.lib.get("provider", payload["pid"]), f"""cv-knobs-{payload["pid"]}"""
+    if payload.get("close"): return imr.oob("", el)
+    try: knobs = (await C.PROV.machine(p, "GET", "/knobs", timeout=10.0))["knobs"]
+    except C.PROV.ProviderError as e: return imr.oob(C._note(C.older(e, "list its settings"), True), el)
+    shown = lambda k: json.dumps(k["value"]) if isinstance(k["value"], bool) else k["value"]
+    groups = "".join(f"""<details class="sec"><summary><b>{C._esc(m)}</b> <span class="cv-dim">{len(ks)} settings{", " + str(sum(1 for k in ks if k["value"] is not None)) + " set" if any(k["value"] is not None for k in ks) else ""}</span></summary>{C._group([_knob_field(k) for k in ks]).render({k["key"]: shown(k) for k in ks if k["value"] is not None}, name_prefix="k_")}</details>""" for m, ks in {m: [k for k in knobs if k["module"] == m] for m in dict.fromkeys(k["module"] for k in knobs)}.items())
+    fid = f"""cv-knobs-f-{payload["pid"]}"""
+    return imr.oob(f"""<form class="cv-form" id="{fid}" onsubmit="return false">{C._dim("A value left empty is the machine's own. Only what you change is sent; the machine keeps the version before each change.")}{groups}<div class="row"><span class="grow"></span>{C._btn("Save what changed", "knobs_save", face=payload["face"], pid=p["id"], include="#" + fid)}{C._btn("Close", "knobs_form", pid=p["id"], close="1")}</div></form>""", el)
+
+async def _h_knobs_save(request, payload, imr):
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin changes a machine's settings.", True), "cv-msg")
+    p = C.AV.lib.get("provider", payload["pid"])
+    try:
+        knobs = (await C.PROV.machine(p, "GET", "/knobs", timeout=10.0))["knobs"]
+        got = C._group([_knob_field(k) for k in knobs]).parse(payload, "k_")
+        changed = {k["key"]: v for k in knobs if f"""k_{k["key"]}""" in payload and (v := _knob_value(k, got[k["key"]])) != (None if k["value"] in ("", [], {}) else k["value"])}   # an empty value that stays empty is no change
+        for key, v in changed.items(): await C.PROV.machine(p, "PATCH", "/settings", {"path": key, "value": v, "source": f"{C._user(request)} from the portal"}, timeout=30.0)
+    except (C.PROV.ProviderError, C.BI.SettingsError, ValueError) as e: return imr.oob(C._note(f"Not all saved: {e}", True), "cv-msg")
+    return await C._refresh(request, imr, payload["face"], C._note(f"""{p.get("name") or p["id"]}: """ + (", ".join(f"{k} = {C._shown(v) if v is not None else 'its own again'}" for k, v in changed.items()) if changed else "nothing was changed") + "."))
+
+# --- Magpie's own code: the portal's copy (a Tool Library folder, kept from git or uploaded) against each machine's ---
+
+def _library(): return C.ENV["services"].get("tools_library")   # the Tool Library module, when installed: the folders a source can be
+def _source() -> dict:
+    """The copy of Magpie the machines are compared with: {"tool": a Tool Library folder name, "folder", "git", "branch", "changed"}, empty when none is chosen or the folder is gone."""
+    rec, lib = C.AV.lib.get("code", "magpie") if C.AV.lib.has("code", "magpie") else {}, _library()
+    t = next((t for t in lib["list"]() if t["name"] == rec.get("tool")), None) if lib and rec.get("tool") else None
+    return {**t, "tool": t["name"], "folder": lib["folder"](t["name"])} if t else {}
+
+def _code_files(folder: Path, skip: dict) -> dict:
+    """{relative path: sha256} of the code files in folder, by the rule the machine itself answers with (which folders, names and endings are not code)."""
+    out = {}
+    for f in sorted(folder.rglob("*")):
+        rel = f.relative_to(folder)
+        if f.is_file() and not f.is_symlink() and not (set(rel.parts[:-1]) & set(skip["dirs"]) or rel.name in skip["names"] or rel.suffix in skip["suffixes"]): out[rel.as_posix()] = hashlib.sha256(f.read_bytes()).hexdigest()
+    return out
+
+def _differ(src: dict, node: dict) -> dict:
+    """What updating would do: files that differ, files only the source has, files only the machine has."""
+    have = node["files"]
+    mine = _code_files(src["folder"], node["skip"])
+    return {"changed": sorted(r for r in mine if r in have and mine[r] != have[r]), "new": sorted(r for r in mine if r not in have), "only_there": sorted(r for r in have if r not in mine)}
+
+def _source_row(face_id: str, src: dict) -> str:
+    lib = _library()
+    if not lib: return C._note("Machines are brought up to date from a copy of Magpie in the Tool Library module, which is not installed here.", True)
+    tools = lib["list"]()
+    pick = f"""<select name="tool" class="module-select">{C._options([(t["name"], t.get("label") or t["name"]) for t in tools], src.get("tool", ""))}</select>""" if tools else C._dim("The Tool Library holds nothing yet: add Magpie there (from your Gitea, or a zip of it).")
+    said = (f"""from git: {C._esc(src["git"])}{"@" + C._esc(src["branch"]) if src.get("branch") else ""}, last change {src["changed"]}""" if src.get("git") else f"""uploaded, last change {src["changed"]}""") if src else "none chosen yet"
+    pull = C._btn("Pull it now", "code_pull", face=face_id, title="Fast-forward only: a folder changed here reports the conflict instead of being overwritten") if src.get("git") else ""
+    return f"""<form class="cv-role row" id="cv-code-src" style="flex-wrap:wrap" onsubmit="return false"><b>Magpie's source</b>{pick}{C._btn("Use it", "code_source", face=face_id, include="#cv-code-src") if tools else ""}<span class="cv-dim grow">{said}</span>{pull}</form>"""
+
+async def _code(face_id: str, p: dict, src: dict, admin: bool) -> str:
+    """The machine's Magpie compared with the source, with the way to bring it up to date and back."""
+    try: node = await C.PROV.machine(p, "GET", "/node/code", timeout=20.0)
+    except C.PROV.ProviderError as e: return C._note(C.older(e, "show or take its own code") + " Bring it up to date once by hand; from then on it is done from here.", True)
+    back = C._btn("Back to the version before", "code_rollback", "ui-btn cv-danger", face=face_id, pid=p["id"], confirm=f"""Put back the code this machine had before its last update ({node["kept"][0]["before"]})? It starts again with it.""") if node["kept"] and admin else ""
+    if not src: return f"""<div class="row cv-role"><b>Magpie</b><span class="mono grow">{C._esc(node["fingerprint"])}</span>{back}</div>"""
+    d = await asyncio.to_thread(_differ, src, node)
+    same = not (d["changed"] or d["new"])
+    said = "the same as the source" + (f""" ({len(d["only_there"])} files there that the source does not have)""" if d["only_there"] else "") if same else f"""{len(d["changed"])} files differ, {len(d["new"])} new in the source"""
+    up = "" if same else C._btn("Update Magpie", "code_form", face=face_id, pid=p["id"])
+    return f"""<div class="cv-role"><div class="row"><b>Magpie</b><span class="chip {"cv-ok" if same else "cv-mid"}">{"up to date" if same else "behind the source"}</span><span class="cv-dim grow">{C._esc(said)} | {C._esc(node["fingerprint"])}{"" if node.get("supervised") else " | started by hand: it will need starting again after an update"}</span>{up}{back}</div><div id="cv-code-{C._esc(p["id"])}"></div></div>"""
+
+async def _h_code_source(request, payload, imr):
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin chooses Magpie's source.", True), "cv-msg")
+    C.AV.lib.save("code", {"id": "magpie", "name": "Magpie", "tool": payload["tool"]}, by=C._user(request))
+    return await C._refresh(request, imr, payload["face"], C._note(f"""Machines are now compared with {payload["tool"]} in the Tool Library."""))
+
+async def _h_code_pull(request, payload, imr):
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin pulls Magpie's source.", True), "cv-msg")
+    ok, out = await asyncio.to_thread(_library()["pull"], _source()["tool"])
+    return await C._refresh(request, imr, payload["face"], C._note(("Pulled: " if ok else "Not pulled: ") + out[-500:], not ok))
+
+async def _h_code_form(request, payload, imr):
+    """What an update of this machine would do, before it is done: the files, and the files only the machine has (removed only when ticked; each is kept on the machine to come back)."""
+    p, el = C.AV.lib.get("provider", payload["pid"]), f"""cv-code-{payload["pid"]}"""
+    if payload.get("close"): return imr.oob("", el)
+    try: d = await asyncio.to_thread(_differ, _source(), await C.PROV.machine(p, "GET", "/node/code", timeout=20.0))
+    except C.PROV.ProviderError as e: return imr.oob(C._note(C.older(e, "show its own code"), True), el)
+    lst = lambda title, rows: f"""<details><summary class="cv-dim">{title}: {len(rows)}</summary><div class="mono cv-log">{C._esc(chr(10).join(rows))}</div></details>""" if rows else ""
+    extra = f"""<label class="row"><input type="checkbox" name="remove" value="1"> also remove the {len(d["only_there"])} files there that the source does not have (kept on the machine, so the version before brings them back)</label>""" if d["only_there"] else ""
+    fid = f"""cv-code-f-{payload["pid"]}"""
+    return imr.oob(f"""<form class="cv-form" id="{fid}" onsubmit="return false">{lst("replaced", d["changed"])}{lst("new", d["new"])}{lst("only on this machine", d["only_there"])}{extra}{C._dim("The machine applies it to a copy first; it is refused, with nothing changed, if that copy does not compile and start. Then it keeps what it had and starts again with the new code.")}<div class="row"><span class="grow"></span>{C._btn("Update", "code_update", face=payload["face"], pid=p["id"], include="#" + fid, confirm="Bring this machine's Magpie up to date now? Work under way on it ends; it starts again by itself.")}{C._btn("Close", "code_form", pid=p["id"], close="1")}</div></form>""", el)
+
+async def _h_code_update(request, payload, imr):
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin updates a machine's Magpie.", True), "cv-msg")
+    p, src = C.AV.lib.get("provider", payload["pid"]), _source()
+    try: d = await asyncio.to_thread(_differ, src, await C.PROV.machine(p, "GET", "/node/code", timeout=20.0))
+    except C.PROV.ProviderError as e: return imr.oob(C._note(C.older(e, "show its own code"), True), f"""cv-code-{p["id"]}""")
+    files = {r: base64.b64encode((src["folder"] / r).read_bytes()).decode() for r in [*d["changed"], *d["new"]]}
+    try: got = await C.PROV.machine(p, "PUT", "/node/code", {"files": files, "remove": d["only_there"] if payload.get("remove") else [], "from": f"""{src["tool"]} ({src.get("git") or "uploaded"}), by {C._user(request)} from the portal"""}, timeout=1900.0)
+    except C.PROV.ProviderError as e: return imr.oob(C._note(str(e)[:1500], True), f"""cv-code-{p["id"]}""")
+    said = f"""{p.get("name") or p["id"]}: {len(got["replaced"])} replaced, {len(got["added"])} new, {len(got["removed"])} removed ({got["before"]} -> {got["after"]}). """ + (f"""It is starting again ({got["by"]}).""" if got["restarting"] else got.get("note", "")) + (f""" {got["requirements"]}.""" if got.get("requirements") else "")
+    return await C._refresh(request, imr, payload["face"], C._note(said))
+
+async def _h_code_rollback(request, payload, imr):
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin puts a machine's Magpie back.", True), "cv-msg")
+    p = C.AV.lib.get("provider", payload["pid"])
+    try: got = await C.PROV.machine(p, "POST", "/node/code/rollback", {}, timeout=1900.0)
+    except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
+    return await C._refresh(request, imr, payload["face"], C._note(f"""{p.get("name") or p["id"]} is back to {got["back_to"]}""" + (f""", starting again ({got["by"]}).""" if got["restarting"] else ": start it again for that code to run.")))
 
 async def _services(face_id: str, p: dict) -> str:
     """The programs the machine has running or has run (its services), each stopped, killed or started again from here, with its log; and the node itself restarted."""
@@ -67,7 +187,37 @@ async def _locations(face_id: str, p: dict) -> str:
     def row(l):
         free = f"""{l["disk"]["free_gb"]} of {l["disk"]["total_gb"]} GB free""" if l.get("disk") else ""
         return f"""<div class="list-row"><div class="row"><b class="cv-key">{C._esc(l["name"])}</b><span class="mono grow">{C._esc(l["path"])}</span><span class="cv-dim">{C._esc(l.get("kind", ""))} | {free}{"" if l.get("exists") else " | missing"}</span>{C._btn("Change", "loc_form", face=face_id, pid=p["id"], name=l["name"], at=l["path"])}</div><div id="cv-loc-{C._esc(p["id"])}-{C._esc(l["name"])}"></div></div>"""
-    return f"""<div class="cv-role"><b>Where it keeps things</b>{C._dim("A program sees a changed place at its next start. Moving takes what is there along, and waits for no work to be running.")}{"".join(row(l) for l in locs)}</div>"""
+    same = C._btn("Same places on other machines", "loc_copy_form", face=face_id, pid=p["id"], title="Gives other machines these places; under this machine's home folder means under each machine's own home")
+    return f"""<div class="cv-role"><div class="row"><b class="grow">Where it keeps things</b>{same}</div>{C._dim("A program sees a changed place at its next start. Moving takes what is there along, and waits for no work to be running.")}{"".join(row(l) for l in locs)}<div id="cv-locc-{C._esc(p["id"])}"></div></div>"""
+
+def _portable(path: str, home: str) -> str: return "~" + path[len(home):] if home and (path == home or path.startswith(home.rstrip("/") + "/")) else path   # a place under the machine's home, written for any machine's home
+
+async def _h_loc_copy_form(request, payload, imr):
+    """Which places of this machine to give which other machines. Nothing is moved: the other machines only look there from now on."""
+    p, el = C.AV.lib.get("provider", payload["pid"]), f"""cv-locc-{payload["pid"]}"""
+    if payload.get("close"): return imr.oob("", el)
+    try: got = await C.PROV.machine(p, "GET", "/locations", timeout=8.0)
+    except C.PROV.ProviderError as e: return imr.oob(C._note(C.older(e, "list where it keeps things"), True), el)
+    others = [o["p"] for o in await C._offers() if o["p"]["id"] != p["id"] and not o["p"].get("speaks")]
+    tick = lambda name, v, label, on: f"""<label class="row"><input type="checkbox" name="{name}" value="{C._esc(v)}"{" checked" if on else ""}> {label}</label>"""
+    locs = "".join(tick("loc", l["name"], f"""<b class="cv-key">{C._esc(l["name"])}</b> <span class="mono">{C._esc(_portable(l["path"], got.get("home", "")))}</span>""", True) for l in got["locations"])
+    machines = "".join(tick("to", o["id"], C._esc(o.get("name") or o["id"]), False) for o in others) or C._dim("no other machine speaks the node contract")
+    fid = f"""cv-locc-f-{payload["pid"]}"""
+    return imr.oob(f"""<form class="cv-form" id="{fid}" onsubmit="return false"><b>These places</b>{locs}<b>On these machines</b>{machines}{C._dim("~ is each machine's own home folder. Nothing is moved or deleted; a machine that kept something elsewhere still has it there.")}<div class="row"><span class="grow"></span>{C._btn("Use these places there", "loc_copy", face=payload["face"], pid=p["id"], include="#" + fid, confirm="Give the ticked machines these places?")}{C._btn("Close", "loc_copy_form", pid=p["id"], close="1")}</div></form>""", el)
+
+async def _h_loc_copy(request, payload, imr):
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin changes where machines keep things.", True), "cv-msg")
+    listed = lambda k: [v for v in (payload.get(k) if isinstance(payload.get(k), list) else [payload[k]] if payload.get(k) else []) if v]
+    try: got = await C.PROV.machine(C.AV.lib.get("provider", payload["pid"]), "GET", "/locations", timeout=8.0)
+    except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
+    places = {l["name"]: _portable(l["path"], got.get("home", "")) for l in got["locations"] if l["name"] in listed("loc")}
+    if not (places and listed("to")): return imr.oob(C._note("Tick at least one place and one machine.", True), "cv-msg")
+    done = []
+    for pid in listed("to"):
+        o = C.AV.lib.get("provider", pid)
+        try: done.append(f"""{o.get("name") or pid}: """ + ", ".join([(await C.PROV.machine(o, "PUT", f"/locations/{n}", {"path": at}, timeout=60.0))["name"] for n, at in places.items()]))
+        except C.PROV.ProviderError as e: done.append(f"""{o.get("name") or pid}: {C.older(e, "take a place given from here")}""")
+    return await C._refresh(request, imr, payload["face"], C._note("Given: " + " | ".join(done)))
 
 async def _h_loc_form(request, payload, imr):
     """A folder browser over the machine's own folders: each folder opens, "Use this folder" takes the one shown. Typing a path is possible, never needed."""
@@ -137,4 +287,4 @@ async def _h_machine_act(request, payload, imr):
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"machine_form": _h_machine_form, "machine_install": _h_machine_install, "machine_act": _h_machine_act, "svc_log": _h_svc_log, "loc_form": _h_loc_form, "loc_save": _h_loc_save}.items()})   # corvid.py routes /install (an install's progress, polled) to install_view above
+    C.IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"machine_form": _h_machine_form, "machine_install": _h_machine_install, "machine_act": _h_machine_act, "svc_log": _h_svc_log, "loc_form": _h_loc_form, "loc_save": _h_loc_save, "loc_copy_form": _h_loc_copy_form, "loc_copy": _h_loc_copy, "code_source": _h_code_source, "code_pull": _h_code_pull, "code_form": _h_code_form, "code_update": _h_code_update, "code_rollback": _h_code_rollback, "knobs_form": _h_knobs_form, "knobs_save": _h_knobs_save}.items()})   # corvid.py routes /install (an install's progress, polled) to install_view above
