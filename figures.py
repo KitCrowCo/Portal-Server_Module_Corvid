@@ -1,7 +1,7 @@
-"""figures.py - Corvid's panels over what runs measured, beside corvid.py: a chart of one figure against another (chart) and what was used, by machine and asset (usage). The rows come from Aviary's measurement store (AV.measure, filled from the run folders); the charts are the portal's (BI.Charts).
+"""figures.py - Corvid's panels over what runs measured, beside corvid.py: a chart of one figure against another (chart), what was used, by machine and asset (usage), and the pool itself: what every machine holds and what starting it would take there (fits). The rows come from Aviary's measurement store (AV.measure, filled from the run folders); the charts are the portal's (BI.Charts).
 Nothing here knows what a figure means: the names offered are those the runs have. A person who is not an admin sees only the runs they started.
 C is a live view of corvid.py's globals, set when Corvid starts."""
-import time
+import json, time, asyncio
 
 C = None
 WHEN = "t"   # the x choice that is not a figure: when the work ended
@@ -49,7 +49,56 @@ async def _h_measure_rebuild(request, payload, imr):
     n = C.AV.measure.rebuild()
     return await C._refresh(request, imr, payload["face"], C._note(f"Read {n} runs again from their folders."))
 
+# --- Panel: fits (the pool of what every machine holds, and each machine's own answer to what starting one would take there) ---
+
+def _starts(a: dict) -> bool: return a.get("kind", "model") == "model" and bool(a.get("capabilities"))   # what a machine has to start to serve: a model, not a body of data
+def _size(n) -> str: return f"{n / 1e9:.1f} GB" if n and n > 5e7 else "-"
+
+async def p_fits(c) -> str:
+    """Every asset the person may use, by machine, with which pools hold it; "What fits here" asks that machine what starting each would take as things are."""
+    out, pools = "", C.AV.lib.list("pool")
+    for o in C._mine(c.request, await C._offers()):
+        p, pname = o["p"], o["p"].get("name") or o["p"]["id"]
+        if o["error"]:
+            out += C._note(o["error"], True)
+            continue
+        rows = "".join(f"""<tr><td class="mono">{C._esc(a["name"])}</td><td class="cv-dim">{C._esc(", ".join(a.get("capabilities") or [])[:90])}</td><td>{_size(a.get("size"))}</td><td class="cv-dim">{C._esc(", ".join(q.get("name") or q["id"] for q in pools if C.AV.access.holds(q, p["id"], a["name"])))}</td></tr>""" for a in o["assets"])
+        ask = "" if p.get("speaks") else C._btn("What fits here", "fits_ask", face=c.face["id"], pid=p["id"], title="Asks this machine, for each model it holds, what starting it would take as things are. Nothing is started.")
+        out += f"""<details class="cv-machine"{" open" if len(o["assets"]) <= 12 else ""}><summary><b>{C._esc(pname)}</b> <span class="cv-dim">{len(o["assets"])} offered</span></summary><div class="row"><span class="grow"></span>{ask}</div><div id="cv-fits-{C._esc(p["id"])}"></div><table class="cv-tbl"><tr><th>asset</th><th>does</th><th>size</th><th>in pools</th></tr>{rows}</table></details>"""
+    return f"""{C._dim("Everything the machines offer that is open to you: the pool work is placed from. A role is filled from it by a profile's candidates, a named pool, or a pin (Settings, Providers and roles; Library, Pools).")}{out or C._dim("no provider yet")}"""
+
+async def _fits_html(face_id: str, p: dict, assets: list, admin: bool) -> str:
+    gate = asyncio.Semaphore(4)
+    async def one(a):
+        async with gate:
+            try: return a, await C.PROV.machine(p, "POST", "/plan", {"capability": a["capabilities"][0], "model": a["name"]}, timeout=60.0), ""
+            except C.PROV.ProviderError as e: return a, None, C.older(e, "say what a model would take")
+    got = await asyncio.gather(*(one(a) for a in assets if _starts(a)))
+    chip = {"yes": ("cv-ok", "fits"), "yes_if": ("cv-mid", "fits if changed"), "no": ("cv-bad", "does not fit")}
+    def row(a, pl, err):
+        if not pl: return f"""<tr><td class="mono">{C._esc(a["name"])}</td><td colspan="4">{C._note(err, True)}</td></tr>"""
+        ways = "".join(C._btn(C._esc(w["label"]), "fits_apply", "ui-btn cv-small", face=face_id, pid=p["id"], set=json.dumps(w["set"]), confirm=f"""Change this machine's settings so it fits? {w.get("cost", "")}""") for w in pl.get("ways", []) if admin and w.get("fits") and not w.get("auto") and w.get("set"))
+        need = pl["needs"]
+        return f"""<tr><td class="mono">{C._esc(a["name"])}</td><td><span class="chip {chip[pl["fits"]][0]}">{"running" if pl.get("running") else chip[pl["fits"]][1]}</span></td><td title="{C._esc(json.dumps(need.get("parts") or {}))}">{pl.get("need_gb", need.get("ram_gb", 0)):.1f} GB <span class="cv-dim">{C._esc(need.get("source", ""))}</span></td><td class="cv-dim">{C._esc(pl.get("will", ""))}</td><td>{ways}</td></tr>"""
+    have = next((pl["have"] for _, pl, _ in got if pl), None)
+    mem = C._dim(f"""{have["free_gb"]} GB free of {have["ram_total_gb"]} ({have["reserve_gb"]} kept for the system); {have["free_if_idle_stopped_gb"]} if idle programs stop, {have["free_if_alone_gb"]} alone. Holding memory now: {C._esc(", ".join(f"{h['service']} {h['ram_gb']} GB" for h in have["holders"]) or "nothing")}.""") if have else ""
+    return f"""{mem}<table class="cv-tbl"><tr><th>model</th><th>now</th><th>needs</th><th>what the machine would do</th><th>ways</th></tr>{"".join(row(*g) for g in got) or "<tr><td>nothing here needs starting</td></tr>"}</table>"""
+
+async def _h_fits_ask(request, payload, imr):
+    p = C.AV.lib.get("provider", payload["pid"])
+    assets = next(o["assets"] for o in C._mine(request, await C._offers()) if o["p"]["id"] == p["id"])
+    return imr.oob(await _fits_html(payload["face"], p, assets, C._admin(request)), f"""cv-fits-{p["id"]}""")
+
+async def _h_fits_apply(request, payload, imr):
+    """One of the ways a machine named to make a model fit: its settings changed as that way says (the machine keeps the version before)."""
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin changes a machine's settings.", True), "cv-msg")
+    p = C.AV.lib.get("provider", payload["pid"])
+    try:
+        for key, v in json.loads(payload["set"]).items(): await C.PROV.machine(p, "PATCH", "/settings", {"path": key, "value": v, "source": f"{C._user(request)} from the portal"}, timeout=30.0)
+    except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
+    return (await _h_fits_ask(request, payload, imr)).oob(C._note(f"""Changed on {p.get("name") or p["id"]}: {payload["set"]}"""), "cv-msg")
+
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({"corvid_measure_rebuild": [_h_measure_rebuild]})
+    C.IM.scripts.update({"corvid_measure_rebuild": [_h_measure_rebuild], "corvid_fits_ask": [_h_fits_ask], "corvid_fits_apply": [_h_fits_apply]})

@@ -56,7 +56,7 @@ async def h_audio(request, payload, imr):
     except ValueError as e: state, r = "unplaced", type("R", (), {"data": {}, "meta": {"error": str(e)}})()
     heard = (r.data.get("text") or "").strip() if state == "done" else ""
     await C.ENV["push_to_client"](user, {"t": "trigger", "event": "cm-voice", "detail": {"sid": cid, "heard": bool(heard)}})
-    if not heard: return imr.oob(C._note("Nothing was heard." if state == "done" else f"""Not heard: the listening run is {state}. {r.meta.get("error", "")}""", state != "done"), "cv-msg")
+    if not heard: return imr.raw(C._chat_note(cid, C._esc("Nothing was heard." if state == "done" else f"""Not heard: the listening run is {state}. {r.meta.get("error", "")}""")))   # said in the conversation itself: a face that is a conversation alone has no other place for it
     mine = C._msg("user", heard, user_name=user)
     mine["audio"] = {"url": _keep_audio(user, mine["id"] + ".wav", b64)}
     await C.WS.send_personal_message(C._take(user, t, mine), user)

@@ -9,16 +9,18 @@ C = None
 
 # --- Panel: machines (each provider's own programs, as it lists them: what is active, installed, could be installed, and doing it) ---
 
+OPEN = {}   # user -> the machine that person last did something to: its section is drawn open, so a change does not fold the page back up
 INSTALLS = {}   # (provider id, module) -> {"lines", "done", "ok"}: an install going on, followed by the page while it lasts; the node's own log keeps it all
 
 def install_view(pid: str, name: str) -> str:
     rec = INSTALLS[(pid, name)]
     poll = "" if rec["done"] else f"""hx-get="{C._P}/install?pid={C._esc(pid)}&amp;name={C._esc(name)}" hx-trigger="every 2s" hx-swap="outerHTML" """
-    head = C._note("Installed and active." if rec["ok"] else "Did not finish; the last lines say why.", not rec["ok"]) if rec["done"] else C._dim("Installing - this goes on at the node if this page is closed.")
-    return f"""<div {poll}>{head}<div class="quote-block mono cv-log">{C._esc(chr(10).join(rec["lines"][-14:]))}</div></div>"""
+    head = C._note("Installed." if rec["ok"] else "Did not finish; the last lines say why.", not rec["ok"]) if rec["done"] else C._dim("Installing - this goes on at the node if this page is closed.")
+    hide = f"""<div class="row"><span class="grow"></span>{C._btn("Hide", "machine_seen", "ui-btn cv-small", pid=pid, name=name)}</div>""" if rec["done"] else ""
+    return f"""<div {poll}>{head}<details{"" if rec["done"] and rec["ok"] else " open"}><summary class="cv-dim">its last lines</summary><div class="quote-block mono cv-log">{C._esc(chr(10).join(rec["lines"][-14:]))}</div></details>{hide}</div>"""
 
 async def p_machines(c) -> str:
-    out, src = "", _source()
+    out, src, shown = "", _source(), OPEN.get(C._user(c.request), "")
     for o in await C._offers():
         p, pname = o["p"], o["p"].get("name") or o["p"]["id"]
         if p.get("speaks"):
@@ -38,7 +40,7 @@ async def p_machines(c) -> str:
         order = {"active": 0, "installed": 1}
         rows = "".join(row(m) for m in sorted(d["modules"], key=lambda m: (order.get(m["state"], 2), m["name"])))
         on = sum(m["state"] == "active" for m in d["modules"])
-        out += f"""<details class="cv-machine"><summary><b>{C._esc(pname)}</b> <span class="cv-dim">{C._esc(p["url"])} | {on} active, {sum(m["state"] == "installed" for m in d["modules"])} installed, {len(d["modules"])} known</span></summary>{said}{await _code(c.face["id"], p, src, C._admin(c.request))}{rows}{await _services(c.face["id"], p)}{await _locations(c.face["id"], p)}<div class="cv-role"><div class="row"><b class="grow">Its settings</b>{C._btn("Show", "knobs_form", face=c.face["id"], pid=p["id"], title="Every value this machine lets a manager set, by program")}</div><div id="cv-knobs-{C._esc(p["id"])}"></div></div></details>"""
+        out += f"""<details class="cv-machine"{" open" if p["id"] == shown else ""}><summary><b>{C._esc(pname)}</b> <span class="cv-dim">{C._esc(p["url"])} | {on} active, {sum(m["state"] == "installed" for m in d["modules"])} installed, {len(d["modules"])} known</span></summary>{said}{await _code(c.face["id"], p, src, C._admin(c.request))}{rows}{await _services(c.face["id"], p)}{await _locations(c.face["id"], p)}<div class="cv-role"><div class="row"><b class="grow">Its settings</b>{C._btn("Show", "knobs_form", face=c.face["id"], pid=p["id"], title="Every value this machine lets a manager set, by program")}</div><div id="cv-knobs-{C._esc(p["id"])}"></div></div></details>"""
     return f"""{C._dim("Each machine's programs, as it lists them. Installed means present; active means offered. Installing shows the program's options and what it needs from the system before anything is done; it is done by the machine itself, which downloads what the program names.")}{_source_row(c.face["id"], src) if C._admin(c.request) else ""}{out or C._dim("no provider yet")}"""
 
 # --- A machine's settings: every value it lets a manager set, as it lists them (its /knobs), changed one by one (PATCH /settings) ---
@@ -114,7 +116,7 @@ async def _code(face_id: str, p: dict, src: dict, admin: bool) -> str:
     try: node = await C.PROV.machine(p, "GET", "/node/code", timeout=20.0)
     except C.PROV.ProviderError as e: return C._note(C.older(e, "show or take its own code") + " Bring it up to date once by hand; from then on it is done from here.", True)
     back = C._btn("Back to the version before", "code_rollback", "ui-btn cv-danger", face=face_id, pid=p["id"], confirm=f"""Put back the code this machine had before its last update ({node["kept"][0]["before"]})? It starts again with it.""") if node["kept"] and admin else ""
-    if not src: return f"""<div class="row cv-role"><b>Magpie</b><span class="mono grow">{C._esc(node["fingerprint"])}</span>{back}</div>"""
+    if not src: return f"""<div class="row cv-role"><b>Magpie</b><span class="cv-dim grow">its code is {C._esc(node["fingerprint"])}. To compare and update it from here, choose "Magpie's source" at the top of this panel first.</span>{back}</div>"""
     d = await asyncio.to_thread(_differ, src, node)
     same = not (d["changed"] or d["new"])
     said = "the same as the source" + (f""" ({len(d["only_there"])} files there that the source does not have)""" if d["only_there"] else "") if same else f"""{len(d["changed"])} files differ, {len(d["new"])} new in the source"""
@@ -135,12 +137,14 @@ async def _h_code_form(request, payload, imr):
     """What an update of this machine would do, before it is done: the files, and the files only the machine has (removed only when ticked; each is kept on the machine to come back)."""
     p, el = C.AV.lib.get("provider", payload["pid"]), f"""cv-code-{payload["pid"]}"""
     if payload.get("close"): return imr.oob("", el)
-    try: d = await asyncio.to_thread(_differ, _source(), await C.PROV.machine(p, "GET", "/node/code", timeout=20.0))
+    try: src, node = _source(), await C.PROV.machine(p, "GET", "/node/code", timeout=20.0)
     except C.PROV.ProviderError as e: return imr.oob(C._note(C.older(e, "show its own code"), True), el)
+    d = await asyncio.to_thread(_differ, src, node)
+    route = C._dim(f"""From: the Tool Library's copy "{C._esc(src["tool"])}" on this portal ({C._esc(src["folder"])}). To: {C._esc(p.get("name") or p["id"])} at {C._esc(p["url"])}, into the folder its Magpie runs from ({C._esc(node.get("home") or "it does not say which")}). Only the files listed below are sent; its data, settings, keys and environments are never touched.""")
     lst = lambda title, rows: f"""<details><summary class="cv-dim">{title}: {len(rows)}</summary><div class="mono cv-log">{C._esc(chr(10).join(rows))}</div></details>""" if rows else ""
     extra = f"""<label class="row"><input type="checkbox" name="remove" value="1"> also remove the {len(d["only_there"])} files there that the source does not have (kept on the machine, so the version before brings them back)</label>""" if d["only_there"] else ""
     fid = f"""cv-code-f-{payload["pid"]}"""
-    return imr.oob(f"""<form class="cv-form" id="{fid}" onsubmit="return false">{lst("replaced", d["changed"])}{lst("new", d["new"])}{lst("only on this machine", d["only_there"])}{extra}{C._dim("The machine applies it to a copy first; it is refused, with nothing changed, if that copy does not compile and start. Then it keeps what it had and starts again with the new code.")}<div class="row"><span class="grow"></span>{C._btn("Update", "code_update", face=payload["face"], pid=p["id"], include="#" + fid, confirm="Bring this machine's Magpie up to date now? Work under way on it ends; it starts again by itself.")}{C._btn("Close", "code_form", pid=p["id"], close="1")}</div></form>""", el)
+    return imr.oob(f"""<form class="cv-form" id="{fid}" onsubmit="return false">{route}{lst("replaced", d["changed"])}{lst("new", d["new"])}{lst("only on this machine", d["only_there"])}{extra}{C._dim("The machine applies it to a copy first; it is refused, with nothing changed, if that copy does not compile and start. Then it keeps what it had and starts again with the new code.")}<div class="row"><span class="grow"></span>{C._btn("Update", "code_update", face=payload["face"], pid=p["id"], include="#" + fid, confirm="Bring this machine's Magpie up to date now? Work under way on it ends; it starts again by itself.")}{C._btn("Close", "code_form", pid=p["id"], close="1")}</div></form>""", el)
 
 async def _h_code_update(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin updates a machine's Magpie.", True), "cv-msg")
@@ -230,18 +234,18 @@ async def _h_loc_form(request, payload, imr):
     up = go("&#x2B06; up", b["parent"]) if b["parent"] else ""
     fid = f"cv-locf-{p['id']}-{name}"
     asked = C._dim(f"""{C._esc(b["asked"])} does not exist yet: shown from the nearest folder above it. "Use this folder" with the path below makes it.""") if b.get("asked") else ""
-    return imr.oob(f"""<form class="cv-form" id="{fid}" onsubmit="return false">{asked}<div class="row"><b class="mono grow">{C._esc(b["path"])}</b><span class="cv-dim">{b["disk"]["free_gb"]} GB free</span></div><div class="row" style="flex-wrap:wrap">{up}{dirs}</div><div class="row"><input name="path" class="module-select mono grow" value="{C._esc(b.get("asked") or b["path"])}" title="the folder shown; a path typed here is used instead"></div><label class="row"><input type="checkbox" name="move" value="1"> take what is there now along</label><div class="row"><span class="grow"></span>{C._btn("Use this folder", "loc_save", face=payload["face"], pid=p["id"], name=name, include="#" + fid, confirm="Change where this machine keeps " + name + "?")}{C._btn("Cancel", "loc_form", pid=p["id"], name=name, close="1")}</div></form>""", el)
+    return imr.oob(f"""<form class="cv-form" id="{fid}" onsubmit="return false">{asked}<div class="row"><b class="mono grow">{C._esc(b["path"])}</b><span class="cv-dim">{b["disk"]["free_gb"]} GB free</span></div><div class="row" style="flex-wrap:wrap">{up}{dirs}</div><div class="row"><input name="path" class="module-select mono grow" value="{C._esc(b.get("asked") or b["path"])}" title="the folder shown; a path typed here is used instead"></div><label class="row" title="Merged into the new place. A file that is in both: the newer one is used and the older kept beside it under _replaced; nothing is deleted."><input type="checkbox" name="move" value="1"> take what is there now along (merged with what the new place holds)</label><div class="row"><span class="grow"></span>{C._btn("Use this folder", "loc_save", face=payload["face"], pid=p["id"], name=name, include="#" + fid, confirm="Change where this machine keeps " + name + "?")}{C._btn("Cancel", "loc_form", pid=p["id"], name=name, close="1")}</div></form>""", el)
 
 def _typed(payload: dict, p: dict, name: str) -> str:
     """Where a machine cannot show its folders: the place typed instead, with the same choices as the browser."""
     fid = f"cv-locf-{p['id']}-{name}"
-    return f"""<form class="cv-form" id="{fid}" onsubmit="return false"><div class="row"><input name="path" class="module-select mono grow" value="{C._esc(payload.get("at") or "")}" title="the folder on that machine"></div><label class="row"><input type="checkbox" name="move" value="1"> take what is there now along</label><div class="row"><span class="grow"></span>{C._btn("Use this folder", "loc_save", face=payload["face"], pid=p["id"], name=name, include="#" + fid, confirm="Change where this machine keeps it?")}{C._btn("Close", "loc_form", pid=p["id"], name=name, close="1")}</div></form>"""
+    return f"""<form class="cv-form" id="{fid}" onsubmit="return false"><div class="row"><input name="path" class="module-select mono grow" value="{C._esc(payload.get("at") or "")}" title="the folder on that machine"></div><label class="row" title="Merged into the new place. A file that is in both: the newer one is used and the older kept beside it under _replaced; nothing is deleted."><input type="checkbox" name="move" value="1"> take what is there now along (merged with what the new place holds)</label><div class="row"><span class="grow"></span>{C._btn("Use this folder", "loc_save", face=payload["face"], pid=p["id"], name=name, include="#" + fid, confirm="Change where this machine keeps it?")}{C._btn("Close", "loc_form", pid=p["id"], name=name, close="1")}</div></form>"""
 
 async def _h_loc_save(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin changes where a machine keeps things.", True), "cv-msg")
     try: got = await C.PROV.machine(C.AV.lib.get("provider", payload["pid"]), "PUT", f"""/locations/{payload["name"]}""", {"path": payload["path"].strip(), "move": bool(payload.get("move"))}, timeout=3600.0)
     except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
-    return await C._refresh(request, imr, payload["face"], C._note(f"""{payload["name"]} is now kept in {got["path"]}""" + (f""" ({got["moved"]} moved along)""" if "moved" in got else "") + ". Programs that use it see it at their next start."))
+    return await C._refresh(request, imr, payload["face"], C._note(f"""{payload["name"]} is now kept in {got["path"]}""" + (f""" ({got["moved"]} moved along""" + (f""", {got["same"]} already there""" if got.get("same") else "") + (f""", {got["replaced"]} differed: the newer is in place, the older kept in {got["kept_in"]}""" if got.get("replaced") else "") + ")" if "moved" in got else "") + ". Programs that use it see it at their next start."))
 
 async def _h_machine_form(request, payload, imr):
     p, name = C.AV.lib.get("provider", payload["pid"]), payload["name"]
@@ -263,10 +267,22 @@ async def _install_task(p: dict, name: str, body: dict):
     try:
         async for ln in C.PROV.machine_lines(p, f"/modules/{name}/install", body):
             rec["lines"].append(ln.get("line") or ln.get("status") or ln.get("error") or json.dumps(ln))
-            rec["ok"] = rec["ok"] or ln.get("status") == "active"
+            rec["ok"] = rec["ok"] or ln.get("status") in ("active", "success")   # "success": the install went through (a module already active is not activated again); "active": it was also turned on
     except C.PROV.ProviderError as e: rec["lines"].append(str(e))
     rec["done"] = True
     C._OFFERS["t"] = 0
+
+async def _h_machine_seen(request, payload, imr):
+    """A finished install's lines put away."""
+    INSTALLS.pop((payload["pid"], payload["name"]), None)
+    return imr.oob("", f"""cv-mod-{payload["pid"]}-{payload["name"]}""")
+
+def _opens(fn):
+    """A handler that also notes which machine the person is working on."""
+    async def go(request, payload, imr):
+        if payload.get("pid"): OPEN[C._user(request)] = payload["pid"]
+        return await fn(request, payload, imr)
+    return go
 
 async def _h_machine_install(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin installs on a machine.", True), "cv-msg")
@@ -287,4 +303,4 @@ async def _h_machine_act(request, payload, imr):
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"machine_form": _h_machine_form, "machine_install": _h_machine_install, "machine_act": _h_machine_act, "svc_log": _h_svc_log, "loc_form": _h_loc_form, "loc_save": _h_loc_save, "loc_copy_form": _h_loc_copy_form, "loc_copy": _h_loc_copy, "code_source": _h_code_source, "code_pull": _h_code_pull, "code_form": _h_code_form, "code_update": _h_code_update, "code_rollback": _h_code_rollback, "knobs_form": _h_knobs_form, "knobs_save": _h_knobs_save}.items()})   # corvid.py routes /install (an install's progress, polled) to install_view above
+    C.IM.scripts.update({f"corvid_{k}": [_opens(fn)] for k, fn in {"machine_seen": _h_machine_seen, "machine_form": _h_machine_form, "machine_install": _h_machine_install, "machine_act": _h_machine_act, "svc_log": _h_svc_log, "loc_form": _h_loc_form, "loc_save": _h_loc_save, "loc_copy_form": _h_loc_copy_form, "loc_copy": _h_loc_copy, "code_source": _h_code_source, "code_pull": _h_code_pull, "code_form": _h_code_form, "code_update": _h_code_update, "code_rollback": _h_code_rollback, "knobs_form": _h_knobs_form, "knobs_save": _h_knobs_save}.items()})   # corvid.py routes /install (an install's progress, polled) to install_view above

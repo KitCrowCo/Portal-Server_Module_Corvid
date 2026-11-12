@@ -55,7 +55,11 @@ def _layout(face: dict, tab: dict) -> dict:
     return next((v for v in face["views"] if v["id"] == tab.get("view")), face["views"][0]) if face.get("views") else face
 def _spec(face: dict, key: str) -> dict: return _layout(face, {"view": key.split(":")[0]})[key.split(":")[1].split(".")[0]][int(key.split(".")[1])]   # key: "<view id>:<region>.<n>"
 def _conv_spec(face: dict) -> dict: return next(sp for lay in (face.get("views") or [face]) for sp in lay.get("main", []) if sp["panel"] == "conversation")
-def _pipe(spec: dict, t: dict) -> str: return t.get("pipeline") if t.get("pipeline") in spec.get("pipelines", []) else spec["pipeline"]   # the conversation's own choice among those the face allows, else the face's
+def _modes(conv: dict, face_id: str) -> list: return [m for m in AV.lib.list("mode") if AV.lib.has("pipeline", m.get("pipeline", "")) and (conv.get("modes") == "*" or face_id in (m.get("faces") or []))]   # the saved ways of answering (library kind "mode": a pipeline with its inputs and who fills its roles) offered in a face: every one where the face says so ("modes": "*"), else those that name the face
+def _mode(conv: dict, t: dict) -> dict: return next((m for m in _modes(conv, t["face"]) if m["id"] == t.get("mode")), {})   # the mode a conversation is in, when the face still offers it
+def _base(conv: dict, t: dict) -> dict: return {**conv.get("inputs", {}), **(_mode(conv, t).get("inputs") or {})}   # the inputs that hold where the conversation set none of its own: the face's, then its mode's
+def _pins(conv: dict, t: dict) -> dict: return {**(_mode(conv, t).get("pins") or {}), **t["pins"]}
+def _pipe(spec: dict, t: dict) -> str: return m["pipeline"] if (m := _mode(spec, t)) else t.get("pipeline") if t.get("pipeline") in spec.get("pipelines", []) else spec["pipeline"]   # the conversation's mode decides, else its own choice among those the face allows, else the face's
 def _cm(face_id: str):
     """The portal's chat interface as the face sets it: the face's "chat" {ChatManager option: value} over Corvid's defaults; one per distinct setting."""
     o, key = (AV.lib.get("face", face_id).get("chat") or {}) if AV.lib.has("face", face_id) else {}, ""
@@ -87,14 +91,31 @@ async def _offers() -> list:
     if time.time() - _OFFERS["t"] > 5: _OFFERS.update(t=time.time(), rows=list(await asyncio.gather(*(one(p) for p in AV.lib.list("provider")))))
     return _OFFERS["rows"]
 
-def _choices(offers: list, need: dict, empty: str) -> list:
-    """Select options for one role: every asset a provider offers for all the role needs, as "<provider id>|<asset>"."""
-    fits = lambda a: all(c in a.get("capabilities", []) for c in need.get("needs") or [])
-    return [("", empty)] + [(o["p"]["id"] + "|" + a["name"], a["name"] + "  -  " + (o["p"].get("name") or o["p"]["id"])) for o in offers for a in o["assets"] if fits(a)]
+def _mine(request, offers: list) -> list: return [{**o, "assets": [a for a in o["assets"] if AV.access.allowed(AV.lib, _user(request), o["p"]["id"], a["name"])]} for o in offers]   # what providers offer, less what a pool keeps from this person
+def _usable(request, pid: str, asset: str) -> bool: return AV.access.allowed(AV.lib, _user(request), pid, asset)
+_POOL = "~pool"   # a choice that is a pool, not one asset: "~pool|<pool id>"
 
-def _role_fields(roles: dict, offers: list, empty: str) -> list: return [BI.SettingField(r, r, "select", options=_choices(offers, need, empty), hint=" | ".join(x for x in (need.get("about", ""), "needs: " + ", ".join(need.get("needs") or [])) if x)) for r, need in roles.items()]
-def _role_values(bound: dict) -> dict: return {r: (b.get("provider", "") + "|" + b["asset"]) if b.get("asset") else "" for r, b in bound.items()}
-def _picked(form: dict, roles: dict, prefix: str = "") -> dict: return {r: dict(zip(("provider", "asset"), form[prefix + r].split("|", 1))) for r in roles if form.get(prefix + r)}
+def _choices(offers: list, need: dict, empty: str, pools: bool = True) -> list:
+    """Select options for one role: every asset a provider offers for all the role needs, as "<provider id>|<asset>", then every pool with a member among them."""
+    fits = lambda a: all(c in a.get("capabilities", []) for c in need.get("needs") or [])
+    have = [(o["p"], a["name"]) for o in offers for a in o["assets"] if fits(a)]
+    sets = [(_POOL + "|" + p["id"], f"""any of the pool {p.get("name") or p["id"]}""") for p in AV.lib.list("pool") if any(AV.access.holds(p, q["id"], n) for q, n in have)] if pools else []
+    return [("", empty)] + [(p["id"] + "|" + n, n + "  -  " + (p.get("name") or p["id"])) for p, n in have] + sets
+
+def _role_fields(roles: dict, offers: list, empty: str) -> list:
+    """One choice per role; a role that takes several assets at once (its "many") has a tick list of further ones under it."""
+    said = lambda need: " | ".join(x for x in (need.get("about", ""), "needs: " + ", ".join(need.get("needs") or [])) if x)
+    return [f for r, need in roles.items() for f in (BI.SettingField(r, r, "select", options=_choices(offers, need, empty), hint=said(need)), *([BI.SettingField(r + ".also", f"{r}: together with", "checklist", options=_choices(offers, need, "", pools=False)[1:], hint="Ticked ones are used together with the choice above.")] if need.get("many") else []))]
+
+def _cand(v: str) -> dict: return {"pool": v.split("|", 1)[1]} if v.startswith(_POOL + "|") else dict(zip(("provider", "asset"), v.split("|", 1)))   # a role choice as a candidate
+def _cand_v(b: dict) -> str: return _POOL + "|" + b["pool"] if b.get("pool") and not b.get("pinned") and "asset" not in b else (b.get("provider", "") + "|" + b["asset"]) if b.get("asset") else ""
+def _role_values(bound: dict) -> dict: return {k: v for r, b in bound.items() for k, v in ((r, _cand_v(b)), (r + ".also", [_cand_v(a) for a in b.get("also", [])]))}
+
+def _picked(form: dict, roles: dict, prefix: str = "") -> dict:
+    """The role choices of a form as pins: {role: {"provider", "asset"} or {"pool"}, with "also": [...] for a role that takes several}."""
+    also = lambda r: [_cand(v) for v in BI.SettingField(r + ".also", "", "checklist").checklist_value(form, prefix) if v and v != form[prefix + r]]
+    return {r: {**_cand(form[prefix + r]), **({"also": more} if need.get("many") and (more := also(r)) else {})} for r, need in roles.items() if form.get(prefix + r)}
+
 def older(e: Exception, what: str) -> str:
     """A provider's error in words. A route the machine does not know (404 without a reason of its own) means its Magpie is older than what this portal asks of it: said so, with what to do."""
     if " 401" in str(e) or "with 401" in str(e): return f"""{e} - the machine does not know the key stored here for it. Change the provider (Settings, Work), paste the machine's key into "API key" again and Save; a browser may have filled that field with your portal password."""
@@ -224,7 +245,7 @@ def _setup_row(face_id: str, pl: dict, key: str, cur: str = "") -> str:
 
 async def _run_form_html(request, face_id: str, pid: str, key: str, picked: dict = None, pins: dict = None, setup: str = "") -> str:
     """The form that sets up one pipeline's run. picked: values to show instead of the defaults (the files just uploaded, ticked; a saved set-up's inputs). pins: who fills which role, shown chosen (a saved set-up's). setup: the saved set-up shown as chosen."""
-    pl, offers, spec = AV.lib.get("pipeline", pid), await _offers(), _run_spec({"face": face_id, "key": key})
+    pl, offers, spec = AV.lib.get("pipeline", pid), _mine(request, await _offers()), _run_spec({"face": face_id, "key": key})
     show = {**spec.get("show", {}), **spec.get("show_for", {}).get(pl["id"], {})}   # the panel's levels for every pipeline it lists, then those it gives for this one
     params, assets = pl.get("params") or {}, _role_assets(pl, offers, AV.lib.get("face", face_id).get("profiles", []), pins)
     values = {**{k: spec.get("inputs", {}).get(k, p.get("default")) for k, p in params.items()}, **(picked or {})}
@@ -248,7 +269,7 @@ async def _h_run_form(request, payload, imr):
 async def _run_given(request, payload: dict, pl: dict, face: dict) -> tuple:
     """(inputs, pins) as a submitted run form holds them: what the form did not hold is the panel's own value, else the pipeline's default."""
     spec, held, params, pins = _run_spec(payload), _held(payload, "p_"), pl.get("params") or {}, _picked(payload, pl.get("roles") or {}, "r_")
-    assets = _role_assets(pl, await _offers(), face.get("profiles", []), pins)
+    assets = _role_assets(pl, _mine(request, await _offers()), face.get("profiles", []), pins)
     form = _gathered({k: v for k, v in _group(_param_fields(pl, assets)).parse(payload, "p_").items() if k in held}, params, assets)
     return {**{k: v for k, v in spec.get("inputs", {}).items() if k in params}, **{k: v for k, v in form.items() if v not in ("", None, {}, [])}}, pins
 
@@ -377,50 +398,68 @@ async def p_conversations(c) -> str:
 async def p_roles(c) -> str:
     """Who fills the roles of this face's conversation pipeline in the conversation shown: what the profile's candidates give, unless one is pinned here."""
     conv, t = _conv_spec(c.face), _current(c.request, c.face, c.tab)
-    pl, offers = AV.lib.get("pipeline", _pipe(conv, t)) if AV.lib.has("pipeline", _pipe(conv, t)) else None, await _offers()
+    pl, offers = AV.lib.get("pipeline", _pipe(conv, t)) if AV.lib.has("pipeline", _pipe(conv, t)) else None, _mine(c.request, await _offers())
     if not pl: return _no_pipelines()
     def usual(r):
         cs = _cands(r, c.face.get("profiles", []))
-        return "not pinned: " + ("; ".join(x["asset"] + (" when " + x["when"] if x.get("when") else "") for x in cs) if cs else "nothing yet - set it in Settings")
+        return "not pinned: " + ("; ".join((x.get("asset") or "any of the pool " + x.get("pool", "?")) + (" when " + x["when"] if x.get("when") else "") for x in cs) if cs else "nothing yet - set it in Settings")
     fields = _role_fields(pl.get("roles") or {}, offers, "")
-    for f in fields: f.options, f.hx_intent, f.hx_target = [("", usual(f.name)), *f.options[1:]], "corvid_pin", "none"
-    return f"""{_unreached(offers)}<form onsubmit="return false"><input type="hidden" name="cid" value="{_esc(t["id"])}"><input type="hidden" name="pipeline" value="{_esc(pl["id"])}">{_group(fields).render(_role_values(t["pins"]), name_prefix="r_")}</form>{_dim("A choice here is a pin: it holds for this conversation and nothing switches it.")}"""
+    for f in fields: f.options, f.hx_intent, f.hx_target = [("", usual(f.name)), *f.options[1:]] if f.type == "select" else f.options, "corvid_pin", "none"
+    return f"""{_unreached(offers)}<form onsubmit="return false"><input type="hidden" name="cid" value="{_esc(t["id"])}"><input type="hidden" name="pipeline" value="{_esc(pl["id"])}">{_group(fields).render(_role_values(_pins(conv, t)), name_prefix="r_")}</form>{_dim("A choice here is a pin: it holds for this conversation and nothing switches it.")}"""
 
 async def p_params(c) -> str:
     """The inputs of the face's conversation pipeline as they hold for the conversation shown: its own value where one was set here, else the face's, else the pipeline's default. How much is shown is the conversation panel's "show" (see _levels)."""
     conv, t = _conv_spec(c.face), _current(c.request, c.face, c.tab)
     if not AV.lib.has("pipeline", _pipe(conv, t)): return _no_pipelines()
     pl, pick = AV.lib.get("pipeline", _pipe(conv, t)), _pipe_pick(c.face, conv, t)
-    own, params = t.get("inputs", {}), {k: v for k, v in (pl.get("params") or {}).items() if k != "messages"}
-    assets = _role_assets(pl, await _offers(), c.face.get("profiles", []), t["pins"])
+    own, params = t.get("inputs", {}), {k: v for k, v in (pl.get("params") or {}).items() if k != "messages" and not v.get("internal")}
+    assets = _role_assets(pl, _mine(c.request, await _offers()), c.face.get("profiles", []), _pins(conv, t))
     levels = _levels(conv.get("show", {}), params)
     if all(v == "fixed" for v in levels.values()): return pick + _dim("This face keeps its own values for everything.")
+    pick += f"""<form class="row" id="cv-mode-f" onsubmit="return false"><input name="mode_name" class="module-select grow" placeholder="name for a new mode" title="A mode keeps what answers here, the values below and who fills the roles, under a name. Every face that offers modes can then use it.">{_btn("Save as a mode", "mode_save", face=c.face["id"], cid=t["id"], include="#cv-mode-f", title="As this conversation is set now")}</form>""" if _admin(c.request) and conv.get("modes") == "*" else ""
     here = "Set in this conversation: " + ", ".join(params[k].get("label") or k for k in own if k in params) if own else "Nothing is set in this conversation: these are the face's values."
     back = _btn("Back to the face's", "param_save", face=c.face["id"], cid=t["id"], clear="1") if own else ""
     to_face = _btn("Make these the face's", "param_save", face=c.face["id"], cid=t["id"], to_face="1", include="#cv-param-f", confirm="Use these values for every conversation of this face that sets none of its own?") if _admin(c.request) else ""
-    values = {k: own.get(k, conv.get("inputs", {}).get(k, v.get("default"))) for k, v in params.items()}
+    values = {k: own.get(k, _base(conv, t).get(k, v.get("default"))) for k, v in params.items()}
     return f"""{pick}<form id="cv-param-f" onsubmit="return false">{_exposed(_param_fields({"params": params}, assets), levels, _spread(values, params), "p_", "cv-param-f")}</form>{_dim(_esc(here))}<div class="row">{_btn("Use in this conversation", "param_save", face=c.face["id"], cid=t["id"], include="#cv-param-f")}{back}{to_face}</div>"""
 
 async def _h_param_save(request, payload, imr):
     user, face = _user(request), AV.lib.get("face", payload["face"])
     t, conv = _talk(user, payload["cid"]), _conv_spec(face)
     pl = AV.lib.get("pipeline", _pipe(conv, t))
-    params, assets = {k: v for k, v in (pl.get("params") or {}).items() if k != "messages"}, _role_assets(pl, await _offers(), face.get("profiles", []), t["pins"])
+    params, assets = {k: v for k, v in (pl.get("params") or {}).items() if k != "messages" and not v.get("internal")}, _role_assets(pl, _mine(request, await _offers()), face.get("profiles", []), _pins(conv, t))
     vals = _gathered({k: v for k, v in _group(_param_fields({"params": params}, assets)).parse(payload, "p_").items() if k in _held(payload, "p_")}, params, assets)   # only what the form held: a fixed or hidden input keeps the face's value
     if payload.get("to_face"):
         if not _admin(request): return imr.oob(_note("Only a portal admin changes a face.", True), "cv-msg")
         conv["inputs"] = {**conv.get("inputs", {}), **vals}   # conv is the panel's own entry inside face, so the face now carries the values
         AV.lib.save("face", {k: v for k, v in face.items() if k not in ("modified", "by")}, by=user)
-    _talk_save(user, {**t, "inputs": {} if payload.get("clear") or payload.get("to_face") else {k: v for k, v in vals.items() if v != conv.get("inputs", {}).get(k, params[k].get("default"))}})
+    _talk_save(user, {**t, "inputs": {} if payload.get("clear") or payload.get("to_face") else {k: v for k, v in vals.items() if v != _base(conv, t).get(k, params[k].get("default"))}})
     state = _tabs(await TM._load(request))
     return imr.oob(await _region(request, state, "right"), "cv-right")
 
 def _pipe_pick(face: dict, conv: dict, t: dict) -> str:
-    """The choice among what the face allows to answer in it (its conversation panel's "pipelines"), for the conversation shown; nothing when the face allows only its own."""
-    ids = [conv["pipeline"]] + [i for i in conv.get("pipelines", []) if i != conv["pipeline"] and AV.lib.has("pipeline", i)]
-    if len(ids) < 2: return ""
-    f = BI.SettingField("pipeline", "What answers", "select", options=[(i, AV.lib.get("pipeline", i).get("name") or i) for i in ids if AV.lib.has("pipeline", i)], hint="For this conversation; its roles and options follow it.", hx_intent="corvid_talk_pipe", hx_target="none")
-    return f"""<form onsubmit="return false"><input type="hidden" name="cid" value="{_esc(t["id"])}"><input type="hidden" name="face" value="{_esc(face["id"])}">{_group([f]).render({"pipeline": _pipe(conv, t)})}</form>"""
+    """For the conversation shown: its mode among those the face offers (a saved way of answering: what answers, with which values and roles), and the choice among the pipelines the face allows. Nothing where the face offers neither."""
+    ids, modes = [conv["pipeline"]] + [i for i in conv.get("pipelines", []) if i != conv["pipeline"] and AV.lib.has("pipeline", i)], _modes(conv, face["id"])
+    fm = [BI.SettingField("mode", "Mode", "select", options=[("", "(none: as set below)")] + [(m["id"], m.get("name") or m["id"]) for m in modes], hint=_mode(conv, t).get("about") or "A saved way of answering: what answers, its values and who fills its roles. What is set in this conversation stands above it.", hx_intent="corvid_talk_mode", hx_target="none")] if modes else []
+    fp = [BI.SettingField("pipeline", "What answers", "select", options=[(i, AV.lib.get("pipeline", i).get("name") or i) for i in ids], hint="For this conversation; its roles and options follow it.", hx_intent="corvid_talk_pipe", hx_target="none")] if len(ids) > 1 and not _mode(conv, t) else []
+    return f"""<form onsubmit="return false"><input type="hidden" name="cid" value="{_esc(t["id"])}"><input type="hidden" name="face" value="{_esc(face["id"])}">{_group([*fm, *fp]).render({"pipeline": _pipe(conv, t), "mode": _mode(conv, t).get("id", "")})}</form>""" if fm or fp else ""
+
+async def _h_talk_mode(request, payload, imr):
+    """The conversation put into a mode the face offers (or out of one): it starts from the mode, so what was set here before is dropped."""
+    user = _user(request)
+    t, conv = _talk(user, payload["cid"]), _conv_spec(AV.lib.get("face", payload["face"]))
+    if not payload.get("mode") or payload["mode"] in [m["id"] for m in _modes(conv, payload["face"])]: _talk_save(user, {**t, "mode": payload.get("mode", ""), "pipeline": "", "inputs": {}, "pins": {}})
+    return imr.oob(await _region(request, _tabs(await TM._load(request)), "right"), "cv-right")
+
+async def _h_mode_save(request, payload, imr):
+    """The conversation as it is set now, kept as a mode: its pipeline, the values that differ from the pipeline's own, and who fills its roles."""
+    if not _admin(request): return imr.raw(_chat_note(payload["cid"], "Only a portal admin saves a mode: it is offered to everyone a face shows it to."))
+    user, face = _user(request), AV.lib.get("face", payload["face"])
+    t, conv, name = _talk(user, payload["cid"]), _conv_spec(face), payload.get("mode_name", "").strip()
+    if not _slug(name): return imr.raw(_chat_note(t["id"], "Give the mode a name first."))
+    AV.lib.save("mode", {"id": _slug(name), "name": name, "pipeline": _pipe(conv, t), "inputs": {**(_mode(conv, t).get("inputs") or {}), **t.get("inputs", {})}, "pins": _pins(conv, t), "faces": []}, by=user)   # the face's own values (its standing instructions) are not part of a mode: each face that offers it keeps its own
+    _talk_save(user, {**t, "mode": _slug(name), "pipeline": "", "inputs": {}, "pins": {}})
+    return imr.oob(await _region(request, _tabs(await TM._load(request)), "right"), "cv-right").raw(_chat_note(t["id"], _esc(f"Saved the mode {name}. It is offered here already. To offer it in a curated face such as Athena, tick that face in the mode itself: Settings, Library, Modes.")))
 
 async def _h_talk_pipe(request, payload, imr):
     user = _user(request)
@@ -520,8 +559,8 @@ async def _turn(user: str, t: dict, think: bool, may: list, spoken: bool = False
         if ev.get("type") not in ("text", "thinking"): return
         seen[ev["type"]] += ev["text"]
         if time.time() - seen["sent"] > 0.12: seen["sent"] = time.time(); asyncio.ensure_future(push(cm.stream_content_html(cid, seen["text"], seen["thinking"][-2000:])))
-    inputs = {**spec.get("inputs", {}), **t.get("inputs", {}), "messages": [{"role": m["role"], "content": m["content"]} for m in t["messages"] if m["role"] in ("user", "assistant")], **({"think": True} if think else {})}
-    try: rid = await AV.start(_pipe(spec, t), inputs, owner=user, profiles=face.get("profiles", []), pins=t["pins"], watch=watch, may=may, case=face.get("case"))
+    inputs = {**_base(spec, t), **t.get("inputs", {}), "messages": [{"role": m["role"], "content": m["content"]} for m in t["messages"] if m["role"] in ("user", "assistant")], **({"think": True} if think else {}), **({"session": f"{user}-{cid}"} if "session" in (AV.lib.get("pipeline", _pipe(spec, t)).get("params") or {}) else {})}   # session: a machine that keeps a model's state per piece of work keeps this conversation's apart from the others
+    try: rid = await AV.start(_pipe(spec, t), inputs, owner=user, profiles=face.get("profiles", []), pins=_pins(spec, t), watch=watch, may=may, case=face.get("case"))
     except (ValueError, KeyError) as e:
         t["messages"].append(note := _msg("system", f"No answer: {e}"))
         _talk_save(user, {**t, "changed": time.time()})
@@ -564,7 +603,7 @@ async def _h_msg_delete(request, payload, imr):
             await _shown_everywhere(t, user)
     return imr.oob("", f"""cm-msg-{payload["id"]}""", swap="delete")
 
-PANELS = {"providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage}
+PANELS = {"providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits}
 
 # --- The face shell: faces are tabs; the active one's panels fill the workspace and the two side toolbars ---
 
@@ -672,7 +711,7 @@ def init_module(env: dict):
     for intent in ("open", "focus"): IM.scripts[f"corvid_{intent}_tab"] = [_with_sides(getattr(TM, f"_{intent}"))]
     CM_OPTS.update(namespace="corvid", view_style="bubble", stream_toggle=False, think_toggle=True, stop_enabled=True, pin_enabled=True, allow_edit=True, allow_delete=True, allow_copy=True, show_info=True, show_model=True, markdown_mode="standard", action_intent_prefix="corvid", branch_id=IM.branch_id, nesting_level=1, IM=IM, intent_name="corvid_say", on_submit=_h_say, placeholder="Say something… (Ctrl+Enter to send)")
     CM = BI.ChatManager(**CM_OPTS)
-    IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"run_form": _h_run_form, "run_setup": _h_run_setup, "run_start": _h_run_start, "run_go": _h_run_go, "run_stop": _h_run_stop, "run_view": _h_run_view, "run_decide": _h_run_decide, "review": _h_review, "pin": _h_pin, "talk_new": _h_talk_new, "talk_del": _h_talk_del, "stop": _h_stop, "msg_delete": _h_msg_delete, "msg_retry": _h_msg_retry, "msg_edit_form": _h_msg_edit_form, "msg_edit_save": _h_msg_edit_save, "msg_docx": _h_msg_docx, "param_save": _h_param_save, "talk_pipe": _h_talk_pipe, "run_remove": _h_run_remove, "run_again": _h_run_again}.items()})
+    IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"run_form": _h_run_form, "run_setup": _h_run_setup, "run_start": _h_run_start, "run_go": _h_run_go, "run_stop": _h_run_stop, "run_view": _h_run_view, "run_decide": _h_run_decide, "review": _h_review, "pin": _h_pin, "talk_new": _h_talk_new, "talk_del": _h_talk_del, "stop": _h_stop, "msg_delete": _h_msg_delete, "msg_retry": _h_msg_retry, "msg_edit_form": _h_msg_edit_form, "msg_edit_save": _h_msg_edit_save, "msg_docx": _h_msg_docx, "param_save": _h_param_save, "talk_pipe": _h_talk_pipe, "talk_mode": _h_talk_mode, "mode_save": _h_mode_save, "run_remove": _h_run_remove, "run_again": _h_run_again}.items()})
     for mod in BESIDE.values(): mod.init(_Live())
     print(f"""[corvid] ready | faces: {[f["id"] for f in _faces()]}""")
 

@@ -52,6 +52,7 @@ async def _h_provider_del(request, payload, imr):
 
 def _cand_value(choices: list, cand: dict) -> str:
     """The option that is this candidate: its provider and asset, or the asset alone when it names no provider."""
+    if cand.get("pool"): return C._POOL + "|" + cand["pool"]
     return next((v for v, _ in choices if v and (v == cand.get("provider", "") + "|" + cand.get("asset", "") or (not cand.get("provider") and v.split("|", 1)[1] == cand.get("asset")))), "|" + cand["asset"] if cand.get("asset") else "")
 
 _OPS = {"number": [(">", "is more than"), ("<", "is less than"), (">=", "is at least"), ("<=", "is at most")], "yes/no": [("yes", "yes"), ("no", "no")], "": [("==", "is"), ("!=", "is not")]}   # how a case is put together from a fact, by the fact's kind
@@ -68,7 +69,7 @@ def _case_made(fact: str, op: str, value: str) -> str: return "" if not fact els
 def _cand_row(role: str, i: int, cand: dict, choices: list, facts: dict) -> str:
     """One candidate: what fills the role, and in which case - chosen from the role's facts (always / a fact compared with a value), or written out as a condition when the chooser cannot say it."""
     cur, nm = _cand_value(choices, cand), f"{C._esc(role)}_{i}"
-    opts = "".join(f"""<option value="{C._esc(v)}" {"selected" if v == cur else ""}>{C._esc(label)}</option>""" for v, label in ([*choices, (cur, cand["asset"] + "  -  not offered now")] if cur and cur not in [v for v, _ in choices] else choices))
+    opts = "".join(f"""<option value="{C._esc(v)}" {"selected" if v == cur else ""}>{C._esc(label)}</option>""" for v, label in ([*choices, (cur, (cand.get("asset") or "pool " + cand.get("pool", "")) + "  -  not offered now")] if cur and cur not in [v for v, _ in choices] else choices))
     parts, fs = _case_parts(cand.get("when", "")), {k: _fact(x) for k, x in facts.items()}
     parts = None if parts and parts[0] and parts[0] not in fs else parts   # a condition over a fact the role does not list (a caller's case) is shown as written
     f0, op0, v0 = parts or ("", "", "")
@@ -93,10 +94,10 @@ async def _h_bindings_save(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin changes this profile.", True), "cv-msg")
     old, new = C._profile(payload["profile"]), {}
     for r in C._all_roles():
-        before, i, new[r] = {x.get("asset"): x for x in C._cands(r, [payload["profile"]])}, 0, []
+        before, i, new[r] = {x.get("asset") or x.get("pool"): x for x in C._cands(r, [payload["profile"]])}, 0, []
         while f"r_{r}_{i}" in payload:
             prov, _, asset = payload[f"r_{r}_{i}"].partition("|")
-            if asset: new[r].append({**{k: v for k, v in before.get(asset, {}).items() if k not in ("provider", "when", "note")}, **({"provider": prov} if prov else {}), "asset": asset, **({"when": w} if (w := payload.get(f"w_{r}_{i}", "").strip() or _case_made(payload.get(f"cf_{r}_{i}", ""), payload.get(f"co_{r}_{i}", ""), payload.get(f"cv_{r}_{i}", ""))) else {}), **({"note": payload[f"n_{r}_{i}"].strip()} if payload.get(f"n_{r}_{i}", "").strip() else {})})   # what the line does not show (request defaults, streams) stays with its asset
+            if asset: new[r].append({**{k: v for k, v in before.get(asset, {}).items() if k not in ("provider", "asset", "pool", "when", "note")}, **({"pool": asset} if prov == C._POOL else {**({"provider": prov} if prov else {}), "asset": asset}), **({"when": w} if (w := payload.get(f"w_{r}_{i}", "").strip() or _case_made(payload.get(f"cf_{r}_{i}", ""), payload.get(f"co_{r}_{i}", ""), payload.get(f"cv_{r}_{i}", ""))) else {}), **({"note": payload[f"n_{r}_{i}"].strip()} if payload.get(f"n_{r}_{i}", "").strip() else {})})   # what the line does not show (request defaults, streams) stays with its asset
             i += 1
     C.AV.lib.save("bindings", {**{k: v for k, v in old.items() if k not in ("modified", "by")}, "roles": {r: cs for r, cs in new.items() if cs}}, by=C._user(request))
     return await C._refresh(request, imr, payload["face"], C._note("Saved. Work started from now on uses it; the version before is kept."))
@@ -127,10 +128,24 @@ async def p_guide(c) -> str:
     return rows
 
 def _kind(kind: str) -> dict: return C.AV.lib.get("kind", kind) if C.AV.lib.has("kind", kind) else {}   # what a kind is for and which of its parts a form shows (library kind "kind"); a kind without one is edited as JSON
-def _kind_fields(k: dict) -> list:
-    """A kind's parts as form fields. "pick_from": [[value, label]] is a fixed choice; "pick": <library kind> a choice among that kind's objects."""
-    choice = lambda f: [tuple(o) for o in f["pick_from"]] if f.get("pick_from") else [("", "(none)")] + [(o["id"], o.get("name") or o["id"]) for o in C.AV.lib.list(f["pick"])] if f.get("pick") else None
-    return [C.BI.SettingField(n, f.get("label") or n, "select" if f.get("pick_from") or f.get("pick") else C._FIELD.get(f.get("type"), "text"), default=f.get("default"), options=choice(f), hint=f.get("hint", ""), step=1 if f.get("type") == "integer" else None) for n, f in (k.get("fields") or {}).items()]
+def _people() -> list:
+    """The portal's user names."""
+    from core_files.database import SessionLocal
+    from core_files.models import User
+    with SessionLocal() as db: return sorted(u.username for u in db.query(User).all())
+
+def _kind_fields(k: dict, obj: dict = None) -> list:
+    """A kind's parts as form fields. "pick_from": [[value, label]] is a fixed choice; "pick": <library kind> a choice among that kind's objects (with "many": a tick list of them); "pick_assets": a tick list of what the providers hold ("<provider>|<asset>"); "pick_users": a tick list of the portal's people. A tick list also shows what the object already holds that is not among today's choices (a machine that is off, a pattern), so saving the form does not drop it."""
+    held = lambda n, have: [(v, f"{v}  -  as written") for v in (obj or {}).get(n) or [] if v not in have]
+    def assets(n):
+        have = [(o["p"]["id"] + "|" + a["name"], a["name"], "", o["p"].get("name") or o["p"]["id"]) for o in C._OFFERS["rows"] for a in o["assets"]]
+        return have + [(v, label, "", "kept") for v, label in held(n, [x[0] for x in have])]
+    def people(n):
+        us = _people()
+        return [(u, u) for u in us] + held(n, us)
+    choice = lambda n, f: [tuple(o) for o in f["pick_from"]] if f.get("pick_from") else [("", "(none)")][:not f.get("many")] + [(o["id"], o.get("name") or o["id"]) for o in C.AV.lib.list(f["pick"])] if f.get("pick") else assets(n) if f.get("pick_assets") else people(n) if f.get("pick_users") else None
+    kind = lambda f: "checklist" if f.get("pick") and f.get("many") else "select" if f.get("pick_from") or f.get("pick") else "checklist" if f.get("pick_assets") or f.get("pick_users") else C._FIELD.get(f.get("type"), "text")
+    return [C.BI.SettingField(n, f.get("label") or n, kind(f), default=f.get("default"), options=choice(n, f), hint=f.get("hint", ""), step=1 if f.get("type") == "integer" else None) for n, f in (k.get("fields") or {}).items()]
 
 async def p_library(c) -> str:
     def info(kind, o): return " | ".join(x for x in (o["id"], C.AV.status(kind, o["id"]), f"""{len(C.AV.lib.versions(kind, o["id"]))} earlier versions""" if C.AV.lib.versions(kind, o["id"]) else "", str(o.get("objective") or o.get("about") or "")[:120]) if x)
@@ -143,6 +158,7 @@ async def _h_lib_open(request, payload, imr):
     kind, oid = payload["kind"], payload["id"]
     if payload.get("close"): return imr.oob("", "cv-lib-edit")
     obj, k = {k: v for k, v in C.AV.lib.get(kind, oid).items() if k not in ("modified", "by")} if oid else {"id": "", "name": ""}, _kind(kind)
+    await C._offers()   # a kind may offer what the providers hold as choices
     as_form = bool(k.get("fields")) and not payload.get("raw")
     back = C._btn("Back to shipped", "lib_remove", face=payload["face"], kind=kind, id=oid, confirm="Remove your version? It is kept as an earlier version.") if oid and C.AV.lib.origin(kind, oid) == "mine" else ""
     turn = C._btn("As a form" if payload.get("raw") else "As JSON", "lib_open", face=payload["face"], kind=kind, id=oid, raw="" if payload.get("raw") else "1") if k.get("fields") else ""
@@ -150,7 +166,7 @@ async def _h_lib_open(request, payload, imr):
     if not as_form: return imr.oob(f"""<form class="cv-form" id="cv-lib-f" onsubmit="return false">{head}<textarea name="json" class="module-select mono cv-json" spellcheck="false">{C._esc(json.dumps(obj, indent=1, ensure_ascii=False))}</textarea></form>""", "cv-lib-edit")
     rest = C.BI.SettingField("_rest", "Its other parts, as JSON", "json", default={}, hint="Whatever this object holds beyond the fields here. Kept as it is unless changed.", advanced=True)
     new_id = "" if oid else """<div class="row"><input name="new_id" class="module-select mono grow" placeholder="its id (optional: left empty, made from the name)"></div>"""
-    return imr.oob(f"""<form class="cv-form cv-lib-form" id="cv-lib-f" onsubmit="return false">{head}<input type="hidden" name="id" value="{C._esc(oid)}"><input type="hidden" name="as_form" value="1">{new_id}{C._group([*_kind_fields(k), rest]).render({**{n: v for n, v in obj.items() if n in k["fields"] and v is not None}, "_rest": {n: v for n, v in obj.items() if n not in k["fields"] and n != "id"}}, name_prefix="o_")}</form>""", "cv-lib-edit")
+    return imr.oob(f"""<form class="cv-form cv-lib-form" id="cv-lib-f" onsubmit="return false">{head}<input type="hidden" name="id" value="{C._esc(oid)}"><input type="hidden" name="as_form" value="1">{new_id}{C._group([*_kind_fields(k, obj), rest]).render({**{n: v for n, v in obj.items() if n in k["fields"] and v is not None}, "_rest": {n: v for n, v in obj.items() if n not in k["fields"] and n != "id"}}, name_prefix="o_")}</form>""", "cv-lib-edit")
 
 async def _h_lib_save(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin changes the library.", True), "cv-msg")

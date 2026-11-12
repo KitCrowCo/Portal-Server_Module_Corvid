@@ -2,7 +2,7 @@
  "name": "Tessa",
  "icon": "&#x1F4AC;",
  "order": 10,
- "about": "Converse, hand off work, and open what is behind any of it.",
+ "about": "Converse without limits set by a face: any pipeline, any knowledge, any model the pool holds, kept as modes.",
  "profiles": [
   "default"
  ],
@@ -19,7 +19,8 @@
     "chat_turn",
     "chat_with_knowledge",
     "agent_turn"
-   ]
+   ],
+   "modes": "*"
   }
  ],
  "left": [
@@ -37,14 +38,5 @@
    "panel": "roles",
    "title": "Who answers here"
   }
- ],
- "embeds": [
-  "kimi",
-  "sunbird",
-  "lyrebird",
-  "work",
-  "asio",
-  "parrot",
-  "settings"
  ]
 }

@@ -49,8 +49,12 @@
   },
   {
    "id": "models",
-   "name": "Model files",
+   "name": "Pool and models",
    "main": [
+    {
+     "panel": "fits",
+     "title": "What the machines hold, and what fits where"
+    },
     {
      "panel": "assets",
      "title": "Model files brought onto machines",

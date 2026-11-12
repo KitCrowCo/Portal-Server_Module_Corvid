@@ -65,6 +65,8 @@
      "panel": "library",
      "title": "Library (as stored)",
      "kinds": [
+      "pool",
+      "mode",
       "pipeline",
       "bindings",
       "provider",

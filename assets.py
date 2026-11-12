@@ -36,7 +36,7 @@ async def p_assets(c) -> str:
         def row(a):
             said = " | ".join(f.get("label", f["name"]) + ": " + C._shown(a.get(f["name"])) for f in k["fields"] if a.get(f["name"]) not in (None, ""))
             return f"""<div class="list-row row"><b>{C._esc(a["name"])}</b><span class="chip">{C._esc(a.get("status", ""))}</span><span class="cv-dim grow">{C._esc(said)}</span>{C._btn("Change", "asset_form", face=c.face["id"], pid=p["id"], kind=kind, name=a["name"])}{C._btn("Remove", "asset_del", "ui-btn cv-danger", face=c.face["id"], pid=p["id"], kind=kind, name=a["name"], confirm="Remove it from that machine?" + (" What it holds stays on disk there." if k.get("holds") else ""))}{C._btn("Remove with what it holds", "asset_del", "ui-btn cv-danger", face=c.face["id"], pid=p["id"], kind=kind, name=a["name"], data="1", confirm="Remove it AND delete everything it holds on that machine? This cannot be undone.") if k.get("holds") else ""}</div>"""
-        rows = "".join(row(a) for a in (await C.PROV.manage(p, "GET", kind))["assets"])
+        rows = "".join(row(a) for a in (await C.PROV.manage(p, "GET", kind))["assets"] if C._admin(c.request) or C._usable(c.request, p["id"], a["name"]))   # an admin administers every machine's things; anyone else sees what no pool keeps from them
         out += f"""<div class="row"><b>{C._esc(k.get("label", kind))}s on {C._esc(pname)}</b><span class="grow"></span>{C._btn("New", "asset_form", face=c.face["id"], pid=p["id"], kind=kind)}</div>{C._dim(C._esc(k.get("about", "")))}{rows or C._dim("none yet - New makes the first")}"""
     return f"""{out or C._dim("no provider yet - add one in Settings")}<div id="cv-asset-form"></div>"""
 
@@ -69,7 +69,7 @@ async def _h_asset_del(request, payload, imr):
 
 async def _asset_pick(c, cap: str):
     """(provider, asset name, the row of tabs choosing it) among every asset offering cap; the choice is kept by the face's tab, so the views of one face show the same asset. None when there is none."""
-    offers = await C._offers()
+    offers = C._mine(c.request, await C._offers())
     have = [(o["p"], a["name"]) for o in offers for a in o["assets"] if cap in a.get("capabilities", [])]
     if not have: return None, None, C._unreached(offers) + C._dim("nothing of this kind exists yet")
     cur = c.tab.get("asset") if c.tab.get("asset") in [p["id"] + "|" + n for p, n in have] else have[0][0]["id"] + "|" + have[0][1]
@@ -153,4 +153,8 @@ async def _h_record_del(request, payload, imr):
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"asset_form": _h_asset_form, "asset_save": _h_asset_save, "asset_del": _h_asset_del, "record_del": _h_record_del, "record_open": _h_record_open, "program": _h_program}.items()})
+    def kept(fn):
+        """What an asset holds is shown and changed only for those its pools allow (the request names the asset)."""
+        async def go(request, payload, imr): return await fn(request, payload, imr) if not (payload.get("pid") and payload.get("asset")) or C._usable(request, payload["pid"], payload["asset"]) else imr.oob(C._note(C.AV.access.why_not(C.AV.lib, C._user(request), payload["pid"], payload["asset"]), True), "cv-msg")
+        return go
+    C.IM.scripts.update({f"corvid_{k}": [kept(fn)] for k, fn in {"asset_form": _h_asset_form, "asset_save": _h_asset_save, "asset_del": _h_asset_del, "record_del": _h_record_del, "record_open": _h_record_open, "program": _h_program}.items()})
