@@ -98,9 +98,9 @@ _POOL = "~pool"   # a choice that is a pool, not one asset: "~pool|<pool id>"
 def _choices(offers: list, need: dict, empty: str, pools: bool = True) -> list:
     """Select options for one role: every asset a provider offers for all the role needs, as "<provider id>|<asset>", then every pool with a member among them."""
     fits = lambda a: all(c in a.get("capabilities", []) for c in need.get("needs") or [])
-    have = [(o["p"], a["name"]) for o in offers for a in o["assets"] if fits(a)]
-    sets = [(_POOL + "|" + p["id"], f"""any of the pool {p.get("name") or p["id"]}""") for p in AV.lib.list("pool") if any(AV.access.holds(p, q["id"], n) for q, n in have)] if pools else []
-    return [("", empty)] + [(p["id"] + "|" + n, n + "  -  " + (p.get("name") or p["id"])) for p, n in have] + sets
+    have = [(o["p"], a["name"], a.get("standby", "")) for o in offers for a in o["assets"] if fits(a)]
+    sets = [(_POOL + "|" + p["id"], f"""any of the pool {p.get("name") or p["id"]}""") for p in AV.lib.list("pool") if any(AV.access.holds(p, q["id"], n) for q, n, _ in have)] if pools else []
+    return [("", empty)] + [(p["id"] + "|" + n, n + "  -  " + (p.get("name") or p["id"]) + (f"  (its program {off} is off: turned on when used)" if off else "")) for p, n, off in have] + sets
 
 def _role_fields(roles: dict, offers: list, empty: str) -> list:
     """One choice per role; a role that takes several assets at once (its "many") has a tick list of further ones under it."""
@@ -167,9 +167,10 @@ def _code_steps(plan: dict) -> list:
     for st in plan.get("steps", []): out += ([st] if st.get("type") == "python" else []) + _code_steps(st) + _code_steps((st.get("config") or {}).get("plan") or {})
     return out
 def _param_fields(pl: dict, assets: dict = None) -> list:
-    """A pipeline's parameters as form fields. "pick": <library kind> makes one a choice among that kind's objects (a space, a prompt, ...), with "many": true a tick list of them. "type": "options" with "of": <role> stands for the options the asset filling that role lists for its own program: one field each (_option_fields). assets: {role: that asset, as its provider lists it} (_role_assets)."""
+    """A pipeline's parameters as form fields. "pick_from": [[value, label]] a fixed choice; "pick": <library kind> makes one a choice among that kind's objects (a space, a prompt, ...), with "many": true a tick list of them. "type": "options" with "of": <role> stands for the options the asset filling that role lists for its own program: one field each (_option_fields). assets: {role: that asset, as its provider lists it} (_role_assets)."""
     picks = lambda p: [(o["id"], o.get("name") or o["id"]) for o in AV.lib.list(p["pick"])]
     def one(k, p):
+        if p.get("pick_from"): return [BI.SettingField(k, p.get("label") or k, "select", default=p.get("default"), options=[tuple(o) for o in p["pick_from"]], hint=p.get("hint", ""))]   # a fixed choice: [[value, label], ...]
         if p.get("pick") and p.get("many"): return [BI.SettingField(k, p.get("label") or k, "checklist", default=p.get("default") or [], options=[(o["id"], o.get("name") or o["id"], o.get("about", "")) for o in AV.lib.list(p["pick"])], hint=p.get("hint", ""))]   # several of a kind, ticked
         return [BI.SettingField(k, p.get("label") or k, "select" if p.get("pick") else _FIELD.get(p.get("type"), "text"), default=p.get("default"), options=([("", "(none)")] if p.get("default") == "" else []) + picks(p) if p.get("pick") else None, hint=p.get("hint", ""), step=1 if p.get("type") == "integer" else None)]   # a pick whose default is empty may be left unchosen
     return [f for k, p in (pl.get("params") or {}).items() for f in (_option_fields(k, (assets or {}).get(p.get("of")) or {}) if p.get("type") == "options" else one(k, p))]
@@ -230,7 +231,7 @@ def _run_list(request, face: dict, key: str) -> str:
     return f"""<div id="cv-runs" {poll}>{clear}{"".join(_run_row(face["id"], r) for r in runs) or _dim("nothing has run here yet")}</div>"""
 
 async def p_runs(c) -> str:
-    plans = "".join(f"""<div class="list-row row"><b>{_esc(pl.get("name") or pl["id"])}</b><span class="cv-dim grow">{_esc(pl.get("objective", ""))[:170]}</span>{_btn("Set up", "run_form", face=c.face["id"], id=pl["id"], key=c.key)}</div>""" for pl in AV.lib.list("pipeline") if not c.spec.get("groups") or pl.get("group") in c.spec["groups"])
+    plans = "".join(f"""<div class="list-row row"><b>{_esc(pl.get("name") or pl["id"])}</b><span class="cv-dim grow">{_esc(pl.get("objective", ""))[:170]}</span>{_btn("Set up", "run_form", face=c.face["id"], id=pl["id"], key=c.key)}</div>""" for pl in AV.lib.list("pipeline") if (not c.spec.get("groups") or pl.get("group") in c.spec["groups"]) and (not c.spec.get("pipelines") or pl["id"] in c.spec["pipelines"]))   # a runs panel offers the pipelines of its groups, or those it names
     return f"""{_dim("A pipeline says what is to be done; Aviary decides how, with what is free. A run goes on when this page is closed.")}{plans or _no_pipelines()}<div id="cv-run-form"></div>{_run_list(c.request, c.face, c.key)}"""
 
 def _run_spec(payload: dict) -> dict: return _spec(AV.lib.get("face", payload["face"]), payload["key"]) if payload.get("key") else {}
@@ -603,7 +604,7 @@ async def _h_msg_delete(request, payload, imr):
             await _shown_everywhere(t, user)
     return imr.oob("", f"""cm-msg-{payload["id"]}""", swap="delete")
 
-PANELS = {"providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits}
+PANELS = {"providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now}
 
 # --- The face shell: faces are tabs; the active one's panels fill the workspace and the two side toolbars ---
 
@@ -696,6 +697,9 @@ async def audio_file(request: Request, name: str): return await MEDIA.audio_file
 
 @router.get("/install", response_class=HTMLResponse)
 async def install(pid: str, name: str): return HTMLResponse(MACHINES.install_view(pid, name))
+
+@router.get("/now", response_class=HTMLResponse)
+async def now(request: Request, face: str): return HTMLResponse(await FIGURES.now_html(request, face))
 
 @router.get("/runs", response_class=HTMLResponse)
 async def runs(request: Request, face: str, key: str): return HTMLResponse(_run_list(request, AV.lib.get("face", face), key))

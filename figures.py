@@ -49,6 +49,37 @@ async def _h_measure_rebuild(request, payload, imr):
     n = C.AV.measure.rebuild()
     return await C._refresh(request, imr, payload["face"], C._note(f"Read {n} runs again from their folders."))
 
+# --- Panel: now (what is under way: runs here, and each machine's jobs, speed and memory) ---
+
+NOW_EVERY_S = 3
+
+async def p_now(c) -> str:
+    return f"""<div id="cv-now" hx-get="{C._P}/now?face={C._esc(c.face["id"])}" hx-trigger="load, every {NOW_EVERY_S}s" hx-swap="innerHTML">{C._dim("asking the machines ...")}</div>"""
+
+def _tps(j: dict) -> str: return f"""{j["live_tps"]} t/s so far""" if j.get("live_tps") else f"""{(j.get("timings") or {}).get("tps")} t/s""" if (j.get("timings") or {}).get("tps") else ""
+
+async def now_html(request, face_id: str) -> str:
+    """Runs under way that this person may see, then (for an admin) every machine: its jobs running and waiting with their speed, what holds memory, and the last ones finished."""
+    live = sorted((r for r in C.AV.director.runs.values() if r.meta.get("state") in ("running", "stopping") and (C._admin(request) or r.meta.get("owner") == C._user(request))), key=lambda r: r.meta.get("created", 0))
+    rows = "".join(f"""<tr><td>{C._esc(r.plan.get("name") or r.id)}</td><td class="cv-dim">{C._esc(r.meta.get("owner", ""))}</td><td>{C._esc(", ".join(r.view()["busy"]) or "-")}</td><td>{round(time.time() - r.meta.get("created", time.time()))} s</td></tr>""" for r in live)
+    out = f"""<b>Runs under way</b><table class="cv-tbl"><tr><th>run</th><th>for</th><th>steps working</th><th>for</th></tr>{rows or '<tr><td colspan="4" class="cv-dim">none</td></tr>'}</table>"""
+    if not C._admin(request): return out
+    async def one(p):
+        try: return p, await C.PROV.machine(p, "GET", "/control/status", timeout=8.0), ""
+        except C.PROV.ProviderError as e: return p, None, C.older(e, "say what it is doing")
+    for p, st, err in await asyncio.gather(*(one(p) for p in C.AV.lib.list("provider") if not p.get("speaks"))):
+        name = C._esc(p.get("name") or p["id"])
+        if not st:
+            out += f"""<div class="cv-machine"><b>{name}</b> {C._note(err, True)}</div>"""
+            continue
+        m = st.get("memory") or {}
+        jobs = "".join(f"""<tr><td>{C._esc(j["capability"])}</td><td class="mono">{C._esc(str(j.get("model") or ""))}</td><td>{C._esc(j["phase"])}</td><td>{j["age_s"]} s</td><td>{j.get("out_n") or ""}</td><td>{_tps(j)}</td></tr>""" for j in st.get("requests") or [] if j["capability"] != "warm")
+        held = ", ".join(f"""{C._esc(s["name"])} {s.get("rss_gb") or 0:.1f} GB""" for s in st.get("services") or [] if s.get("pid"))
+        recent = " | ".join(f"""{C._esc(str(d.get("model") or d.get("kind")))} {d.get("seconds")} s {C._esc(d.get("outcome") or "")}""" for d in list(st.get("recent") or [])[-4:])
+        mem = f"""{m.get("ram_avail_gb", "?")} of {m.get("ram_total_gb", "?")} GB free""" + (f""" | GPU {m["gpu_used_gb"]} GB used""" if m.get("gpu_used_gb") else "") + (f""" | load {m["load1"]}""" if m.get("load1") is not None else "") + (f""" | {m["temp_c"]} C""" if m.get("temp_c") else "") if m else ""
+        out += f"""<div class="cv-machine"><div class="row"><b class="grow">{name}</b><span class="cv-dim">{mem} | {len(st.get("queued") or [])} waiting</span></div><table class="cv-tbl"><tr><th>doing</th><th>model</th><th>state</th><th>for</th><th>pieces</th><th>speed</th></tr>{jobs or '<tr><td colspan="6" class="cv-dim">nothing running</td></tr>'}</table>{C._dim("holding memory: " + held) if held else ""}{C._dim("last finished: " + recent) if recent else ""}</div>"""
+    return out + C._dim(f"Every {NOW_EVERY_S} s. A running job's speed is counted from what it has streamed (about a token a piece); a finished one's is the program's own figure.")
+
 # --- Panel: fits (the pool of what every machine holds, and each machine's own answer to what starting one would take there) ---
 
 def _starts(a: dict) -> bool: return a.get("kind", "model") == "model" and bool(a.get("capabilities"))   # what a machine has to start to serve: a model, not a body of data
@@ -62,7 +93,7 @@ async def p_fits(c) -> str:
         if o["error"]:
             out += C._note(o["error"], True)
             continue
-        rows = "".join(f"""<tr><td class="mono">{C._esc(a["name"])}</td><td class="cv-dim">{C._esc(", ".join(a.get("capabilities") or [])[:90])}</td><td>{_size(a.get("size"))}</td><td class="cv-dim">{C._esc(", ".join(q.get("name") or q["id"] for q in pools if C.AV.access.holds(q, p["id"], a["name"])))}</td></tr>""" for a in o["assets"])
+        rows = "".join(f"""<tr><td class="mono">{C._esc(a["name"])}{f' <span class="chip cv-mid" title="its program is installed and off">{C._esc(a["standby"])} off</span>' if a.get("standby") else ""}</td><td class="cv-dim">{C._esc(", ".join(a.get("capabilities") or [])[:90])}</td><td>{_size(a.get("size"))}</td><td class="cv-dim">{C._esc(", ".join(q.get("name") or q["id"] for q in pools if C.AV.access.holds(q, p["id"], a["name"])))}</td></tr>""" for a in o["assets"])
         ask = "" if p.get("speaks") else C._btn("What fits here", "fits_ask", face=c.face["id"], pid=p["id"], title="Asks this machine, for each model it holds, what starting it would take as things are. Nothing is started.")
         out += f"""<details class="cv-machine"{" open" if len(o["assets"]) <= 12 else ""}><summary><b>{C._esc(pname)}</b> <span class="cv-dim">{len(o["assets"])} offered</span></summary><div class="row"><span class="grow"></span>{ask}</div><div id="cv-fits-{C._esc(p["id"])}"></div><table class="cv-tbl"><tr><th>asset</th><th>does</th><th>size</th><th>in pools</th></tr>{rows}</table></details>"""
     return f"""{C._dim("Everything the machines offer that is open to you: the pool work is placed from. A role is filled from it by a profile's candidates, a named pool, or a pin (Settings, Providers and roles; Library, Pools).")}{out or C._dim("no provider yet")}"""

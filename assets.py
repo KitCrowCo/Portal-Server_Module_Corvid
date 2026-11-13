@@ -12,7 +12,9 @@ def _asset_fields(kind: dict, assets: list, new: bool) -> list:
     """The kind's own fields as form fields; one that picks a model lists what that provider offers for the capability named."""
     def field(f):
         cap = f.get("pick", "").partition(":")[2]
-        return C.BI.SettingField(f["name"], f.get("label") or f["name"], "select" if cap else C._FIELD.get(f.get("type"), "text"), default=f.get("default"), options=[("", "(choose)")] + [(a["name"], a["name"]) for a in assets if cap in a.get("capabilities", [])] if cap else None, hint=f.get("hint", ""))
+        sf = C.BI.SettingField(f["name"], f.get("label") or f["name"], "select" if cap else C._FIELD.get(f.get("type"), "text"), default=f.get("default"), options=[("", "(choose)")] + [(a["name"], a["name"]) for a in assets if cap in a.get("capabilities", [])] if cap else None, hint=f.get("hint", ""))
+        sf.advanced = bool(f.get("advanced"))   # a kind's deeper settings ("advanced": true) are drawn folded under the main ones
+        return sf
     return ([C.BI.SettingField("new_name", "Name", "text", hint="Short, without spaces; it is how it is named everywhere from here on.")] if new else []) + [field(f) for f in kind["fields"]]   # the new one's name is "new_name": the button's own values carry the name of the one being changed
 
 async def p_assets(c) -> str:
@@ -46,7 +48,9 @@ async def _h_asset_form(request, payload, imr):
     k, assets = (await C.PROV.manage(p, "GET"))["kinds"][kind], next(o["assets"] for o in await C._offers() if o["p"]["id"] == p["id"])
     cur = next((a for a in (await C.PROV.manage(p, "GET", kind))["assets"] if a["name"] == name), {})
     head = f"""Change {C._esc(name)}""" if name else f"""New {C._esc(k.get("label", kind)).lower()} on {C._esc(p.get("name") or p["id"])}"""
-    return imr.oob(f"""<form class="cv-form" id="cv-asset-f" onsubmit="return false"><b>{head}</b>{C._group(_asset_fields(k, assets, not name)).render({f["name"]: cur.get(f["name"], f.get("default")) for f in k["fields"]})}<div class="row"><span class="grow"></span>{C._btn("Save", "asset_save", face=payload["face"], pid=p["id"], kind=kind, name=name, include="#cv-asset-f")}{C._btn("Cancel", "asset_form", close="1")}</div></form>""", "cv-asset-form")
+    fields, vals = _asset_fields(k, assets, not name), {f["name"]: cur.get(f["name"], f.get("default")) for f in k["fields"]}
+    deeper = f"""<details><summary class="cv-dim">Program settings</summary>{C._dim("Left empty: the program's own default.")}{C._group([f for f in fields if f.advanced]).render(vals)}</details>""" if any(f.advanced for f in fields) else ""
+    return imr.oob(f"""<form class="cv-form" id="cv-asset-f" onsubmit="return false"><b>{head}</b>{C._group([f for f in fields if not f.advanced]).render(vals)}{deeper}<div class="row"><span class="grow"></span>{C._btn("Save", "asset_save", face=payload["face"], pid=p["id"], kind=kind, name=name, include="#cv-asset-f")}{C._btn("Cancel", "asset_form", close="1")}</div></form>""", "cv-asset-form")
 
 async def _h_asset_save(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin makes or changes things on a provider.", True), "cv-msg")
@@ -105,8 +109,8 @@ async def p_records(c) -> str:
         cells = "".join(f"""<td>{C._esc(C._shown(d.get(f))[:160])}</td>""" for f in cols.values())
         rid = str(d.get(c.spec.get("id", "id")))
         see = C._btn("Open", "record_open", "ui-btn cv-small", pid=p["id"], asset=name, cap=c.spec["open"], rid=rid, shown=C._shown(d.get(next(iter(cols.values()))))[:120]) if c.spec.get("open") else ""
-        return f"""<tr>{cells}<td>{see}{C._btn("&#x2715;", "record_del", "ui-btn cv-small", face=c.face["id"], pid=p["id"], asset=name, cap=c.spec["remove"], rid=rid, confirm="Remove this from what it holds?") if c.spec.get("remove") else ""}</td></tr>"""
-    counts = " | ".join(f"{k}: {v}" for k, v in (status.get("counts") or {}).items()) + (" | working on what was added" + (f""": {C._shown(status["doing"])[:200]}""" if status.get("doing") else "") if status.get("busy") else "")
+        return f"""<tr>{cells}<td>{see}{C._btn("&#x2715;", "record_del", "ui-btn cv-small", face=c.face["id"], pid=p["id"], asset=name, cap=c.spec["remove"], rid=rid, confirm="Remove this from what it holds?", title="Remove from the group (while it is busy adding, the removal is kept and done when it is free)") if c.spec.get("remove") else ""}</td></tr>"""
+    counts = " | ".join(f"{k}: {v}" for k, v in (status.get("counts") or {}).items()) + (" | working on what was added" + (f""": {C._shown(status["doing"])[:200]}""" if status.get("doing") else "") if status.get("busy") else "") + (f""" | {len(status["queued"])} waiting until it is free: """ + ", ".join(C._esc(str(q["capability"]).replace("knowledge_", "")) for q in status["queued"][:6]) if status.get("queued") else "")
     heads = "".join(f"""<th>{C._esc(h)}</th>""" for h in cols)
     return f"""{chips}<div class="row">{C._dim(C._esc(counts))}<span class="grow"></span>{_program_btns(c, p, name)}</div><table class="cv-tbl"><tr>{heads}<th></th></tr>{"".join(row(d) for d in recs)}</table>{"" if recs else C._dim("it holds nothing yet")}<div id="cv-record-view"></div>"""
 
@@ -146,9 +150,9 @@ async def _h_record_open(request, payload, imr):
 
 async def _h_record_del(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin removes what an asset holds, for now.", True), "cv-msg")
-    try: await C.PROV.run(C.AV.lib.get("provider", payload["pid"]), payload["cap"], {"model": payload["asset"], "ids": [payload["rid"]]})
+    try: got = (await C.PROV.run(C.AV.lib.get("provider", payload["pid"]), payload["cap"], {"model": payload["asset"], "ids": [payload["rid"]]})).get("result") or {}
     except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
-    return await C._refresh(request, imr, payload["face"], C._note("Removed."))
+    return await C._refresh(request, imr, payload["face"], C._note("It is busy adding: the removal is kept and done as soon as it is free (it shows under the list until then)." if got.get("status") == "queued" else "Removed." if got.get("status") in ("deletion_started", "success", None) else f"""It answered: {C._esc(str(got.get("status")))} {C._esc(str(got.get("message", ""))[:200])}"""))
 
 def init(c):
     global C

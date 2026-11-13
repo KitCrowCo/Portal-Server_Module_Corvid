@@ -8,6 +8,16 @@
  ],
  "views": [
   {
+   "id": "now",
+   "name": "Now",
+   "main": [
+    {
+     "panel": "now",
+     "title": "What is under way"
+    }
+   ]
+  },
+  {
    "id": "measure",
    "name": "Measure",
    "main": [

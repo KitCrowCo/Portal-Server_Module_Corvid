@@ -19,15 +19,44 @@ def install_view(pid: str, name: str) -> str:
     hide = f"""<div class="row"><span class="grow"></span>{C._btn("Hide", "machine_seen", "ui-btn cv-small", pid=pid, name=name)}</div>""" if rec["done"] else ""
     return f"""<div {poll}>{head}<details{"" if rec["done"] and rec["ok"] else " open"}><summary class="cv-dim">its last lines</summary><div class="quote-block mono cv-log">{C._esc(chr(10).join(rec["lines"][-14:]))}</div></details>{hide}</div>"""
 
+async def _look(p: dict) -> tuple:
+    """What a machine says of itself, asked at once: its programs, what it is doing, its code. A part it cannot answer is None with why."""
+    async def ask(path):
+        try: return await C.PROV.machine(p, "GET", path, timeout=8.0), ""
+        except C.PROV.ProviderError as e: return None, str(e)
+    return p, *await asyncio.gather(ask("/modules"), ask("/control/status"), ask("/node/code"))
+
+def _grid(looks: list, src: dict) -> str:
+    """Every machine on one line, then every program by machine: the state of each where it is known."""
+    def code(node):
+        if not node: return "older"
+        if not src: return node["fingerprint"][:8]
+        d = _differ(src, node)
+        return "up to date" if not (d["changed"] or d["new"]) else f"""behind ({len(d["changed"]) + len(d["new"])})"""
+    def line(p, mods, st, node):
+        m = (st[0] or {}).get("memory") or {}
+        busy = len([j for j in (st[0] or {}).get("requests") or [] if j["capability"] != "warm"])
+        up = ", ".join(s["name"] for s in (st[0] or {}).get("services") or [] if s.get("pid")) or "-"
+        reach = """<span class="chip cv-ok">yes</span>""" if mods[0] or st[0] or "answered" in mods[1] or "answered" in mods[1] else f"""<span class="chip cv-bad" title="{C._esc(mods[1])}">no</span>"""
+        return f"""<tr><td><b>{C._esc(p.get("name") or p["id"])}</b></td><td>{reach}</td><td>{C._esc(code(node[0]))}</td><td>{f'{m.get("ram_avail_gb")} / {m.get("ram_total_gb")} GB' if m else "-"}</td><td>{busy} running, {len((st[0] or {}).get("queued") or [])} waiting</td><td class="cv-dim">{C._esc(up)}</td></tr>"""
+    heads = "".join(f"""<th>{C._esc(p.get("name") or p["id"])}</th>""" for p, *_ in looks)
+    states = {(p["id"], m["name"]): m["state"] for p, mods, *_ in looks for m in (mods[0] or {}).get("modules", [])}
+    names = sorted({n for _, n in states}, key=lambda n: (-sum(states.get((p["id"], n)) == "active" for p, *_ in looks), n))
+    chip = lambda st: f"""<span class="chip {"cv-ok" if st == "active" else "cv-mid" if st == "installed" else ""}">{C._esc(st)}</span>""" if st in ("active", "installed") else f"""<span class="cv-dim">{C._esc(st or "?")}</span>"""
+    progs = "".join(f"""<tr><td>{C._esc(n)}</td>{"".join(f"<td>{chip(states.get((p['id'], n), ''))}</td>" for p, *_ in looks)}</tr>""" for n in names)
+    return f"""<table class="cv-tbl"><tr><th>machine</th><th>reached</th><th>Magpie</th><th>memory free</th><th>work</th><th>programs up</th></tr>{"".join(line(*x) for x in looks)}</table><details><summary class="cv-dim">Programs by machine</summary><div class="scroll-pane"><table class="cv-tbl"><tr><th>program</th>{heads}</tr>{progs}</table></div></details>"""
+
 async def p_machines(c) -> str:
     out, src, shown = "", _source(), OPEN.get(C._user(c.request), "")
-    for o in await C._offers():
+    offers = await C._offers()
+    looks = await asyncio.gather(*(_look(o["p"]) for o in offers if not o["p"].get("speaks")))
+    seen = {p["id"]: mods for p, mods, *_ in looks}
+    for o in offers:
         p, pname = o["p"], o["p"].get("name") or o["p"]["id"]
         if p.get("speaks"):
             out += C._dim(f"""{C._esc(pname)} speaks {C._esc(p["speaks"])}: its programs are managed where it runs.""")
             continue
-        try: d, said = await C.PROV.machine(p, "GET", "/modules", timeout=8.0), ""
-        except C.PROV.ProviderError as e: d, said = {"modules": []}, C._note(C.older(e, "list its programs"), True)   # the rest of what the machine answers (running programs, where it keeps things) is still shown
+        d, said = (seen[p["id"]][0], "") if seen[p["id"]][0] else ({"modules": []}, C._note(C.older(C.PROV.ProviderError(seen[p["id"]][1]), "list its programs"), True))   # the rest of what the machine answers (running programs, where it keeps things) is still shown
         def row(m):
             st, pid, name = m["state"], p["id"], m["name"]
             acts = (C._btn("Deactivate", "machine_act", face=c.face["id"], pid=pid, name=name, verb="deactivate", confirm="Stop offering what it does, now? Its files stay.") if st == "active"
@@ -41,7 +70,7 @@ async def p_machines(c) -> str:
         rows = "".join(row(m) for m in sorted(d["modules"], key=lambda m: (order.get(m["state"], 2), m["name"])))
         on = sum(m["state"] == "active" for m in d["modules"])
         out += f"""<details class="cv-machine"{" open" if p["id"] == shown else ""}><summary><b>{C._esc(pname)}</b> <span class="cv-dim">{C._esc(p["url"])} | {on} active, {sum(m["state"] == "installed" for m in d["modules"])} installed, {len(d["modules"])} known</span></summary>{said}{await _code(c.face["id"], p, src, C._admin(c.request))}{rows}{await _services(c.face["id"], p)}{await _locations(c.face["id"], p)}<div class="cv-role"><div class="row"><b class="grow">Its settings</b>{C._btn("Show", "knobs_form", face=c.face["id"], pid=p["id"], title="Every value this machine lets a manager set, by program")}</div><div id="cv-knobs-{C._esc(p["id"])}"></div></div></details>"""
-    return f"""{C._dim("Each machine's programs, as it lists them. Installed means present; active means offered. Installing shows the program's options and what it needs from the system before anything is done; it is done by the machine itself, which downloads what the program names.")}{_source_row(c.face["id"], src) if C._admin(c.request) else ""}{out or C._dim("no provider yet")}"""
+    return f"""{_grid(looks, src)}{C._dim("Below, each machine in full: its programs, as it lists them. Installed means present; active means offered. Installing shows the program's options and what it needs from the system before anything is done; it is done by the machine itself, which downloads what the program names.")}{_source_row(c.face["id"], src) if C._admin(c.request) else ""}{out or C._dim("no provider yet")}"""
 
 # --- A machine's settings: every value it lets a manager set, as it lists them (its /knobs), changed one by one (PATCH /settings) ---
 

@@ -2,7 +2,7 @@
  "name": "Sunbird",
  "icon": "&#x1F305;",
  "order": 35,
- "about": "Pictures and clips: describe one and it is made; what is made is kept in a gallery.",
+ "about": "Pictures and clips. Prompts are kept and encoded apart from painting, so one encoding is painted again and again, on any machine, with any image model and settings.",
  "profiles": [
   "default"
  ],
@@ -24,7 +24,12 @@
       "loras": "advanced",
       "space": "advanced",
       "folder": "advanced",
-      "roles": "advanced"
+      "roles": "advanced",
+      "max_len": "advanced",
+      "truncate": "advanced",
+      "shift": "advanced",
+      "offload": "advanced",
+      "vae_tiling": "advanced"
      }
     }
    ],
@@ -33,6 +38,37 @@
      "panel": "gallery",
      "title": "Made",
      "space": "media"
+    }
+   ]
+  },
+  {
+   "id": "prompts",
+   "name": "Prompts",
+   "main": [
+    {
+     "panel": "library",
+     "title": "Kept prompts",
+     "kinds": [
+      "image_prompt"
+     ]
+    }
+   ],
+   "right": [
+    {
+     "panel": "runs",
+     "title": "Encode",
+     "groups": [
+      "images"
+     ],
+     "pipelines": [
+      "image_encode"
+     ],
+     "show": {
+      "roles": "advanced",
+      "max_len": "advanced",
+      "truncate": "advanced",
+      "again": "advanced"
+     }
     }
    ]
   },
