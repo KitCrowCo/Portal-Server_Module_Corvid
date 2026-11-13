@@ -99,7 +99,8 @@ def _choices(offers: list, need: dict, empty: str, pools: bool = True) -> list:
     """Select options for one role: every asset a provider offers for all the role needs, as "<provider id>|<asset>", then every pool with a member among them."""
     fits = lambda a: all(c in a.get("capabilities", []) for c in need.get("needs") or [])
     have = [(o["p"], a["name"], a.get("standby", "")) for o in offers for a in o["assets"] if fits(a)]
-    sets = [(_POOL + "|" + p["id"], f"""any of the pool {p.get("name") or p["id"]}""") for p in AV.lib.list("pool") if any(AV.access.holds(p, q["id"], n) for q, n, _ in have)] if pools else []
+    sets = ([(_POOL + "|*", "anything that fits now (any machine, any model that can)")] if have else []) + [(_POOL + "|" + p["id"], f"""any of the pool {p.get("name") or p["id"]}""") for p in AV.lib.list("pool") if any(AV.access.holds(p, q["id"], n) for q, n, _ in have)] if pools else []
+    empty += "" if have else f"""  -  no machine offers {" + ".join(need.get("needs") or ["it"])} now (its program off or not installed, or no model files where it looks)"""
     return [("", empty)] + [(p["id"] + "|" + n, n + "  -  " + (p.get("name") or p["id"]) + (f"  (its program {off} is off: turned on when used)" if off else "")) for p, n, off in have] + sets
 
 def _role_fields(roles: dict, offers: list, empty: str) -> list:
