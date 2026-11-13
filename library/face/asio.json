@@ -18,6 +18,16 @@
    ]
   },
   {
+   "id": "resources",
+   "name": "Resources",
+   "main": [
+    {
+     "panel": "resources",
+     "title": "What is available, measured"
+    }
+   ]
+  },
+  {
    "id": "measure",
    "name": "Measure",
    "main": [

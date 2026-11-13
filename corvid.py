@@ -26,7 +26,7 @@ def _beside(name: str):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
-BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf")}   # media: gallery and voice; assets: what providers hold (assets, records, graph); machines: each provider's programs, services, locations and own code; figures: what runs measured (chart, usage); shelf: providers, bindings, guide, limits and the library
+BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf", "resources_view")}   # media: gallery and voice; assets: what providers hold (assets, records, graph); machines: each provider's programs, services, locations and own code; figures: what runs measured (chart, usage); shelf: providers, bindings, guide, limits and the library
 MEDIA, ASSETS, MACHINES, FIGURES, SHELF = BESIDE["media"], BESIDE["assets"], BESIDE["machines"], BESIDE["figures"], BESIDE["shelf"]
 
 # --- Parts ---
@@ -98,10 +98,10 @@ _POOL = "~pool"   # a choice that is a pool, not one asset: "~pool|<pool id>"
 def _choices(offers: list, need: dict, empty: str, pools: bool = True) -> list:
     """Select options for one role: every asset a provider offers for all the role needs, as "<provider id>|<asset>", then every pool with a member among them."""
     fits = lambda a: all(c in a.get("capabilities", []) for c in need.get("needs") or [])
-    have = [(o["p"], a["name"], a.get("standby", "")) for o in offers for a in o["assets"] if fits(a)]
-    sets = ([(_POOL + "|*", "anything that fits now (any machine, any model that can)")] if have else []) + [(_POOL + "|" + p["id"], f"""any of the pool {p.get("name") or p["id"]}""") for p in AV.lib.list("pool") if any(AV.access.holds(p, q["id"], n) for q, n, _ in have)] if pools else []
+    have = [(o["p"], a["name"], a.get("standby", ""), a.get("fits", "yes")) for o in offers for a in o["assets"] if fits(a)]   # fits: what the machine knows of the asset's fit for this capability (yes / owner / unknown / no)
+    sets = ([(_POOL + "|*", "anything that fits now (any machine, any model that can)")] if have else []) + [(_POOL + "|" + p["id"], f"""any of the pool {p.get("name") or p["id"]}""") for p in AV.lib.list("pool") if any(AV.access.holds(p, q["id"], n) for q, n, *_ in have)] if pools else []
     empty += "" if have else f"""  -  no machine offers {" + ".join(need.get("needs") or ["it"])} now (its program off or not installed, or no model files where it looks)"""
-    return [("", empty)] + [(p["id"] + "|" + n, n + "  -  " + (p.get("name") or p["id"]) + (f"  (its program {off} is off: turned on when used)" if off else "")) for p, n, off in have] + sets
+    return [("", empty)] + [(p["id"] + "|" + n, n + "  -  " + (p.get("name") or p["id"]) + (f"  (its program {off} is off: turned on when used)" if off else "") + ({"owner": "  (offered by the owner's choice)", "unknown": "  (fit not known)", "no": "  (does not fit by its header)"}.get(ok, ""))) for p, n, off, ok in have] + sets
 
 def _role_fields(roles: dict, offers: list, empty: str) -> list:
     """One choice per role; a role that takes several assets at once (its "many") has a tick list of further ones under it."""
@@ -605,7 +605,7 @@ async def _h_msg_delete(request, payload, imr):
             await _shown_everywhere(t, user)
     return imr.oob("", f"""cm-msg-{payload["id"]}""", swap="delete")
 
-PANELS = {"providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now}
+PANELS = {"providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources}
 
 # --- The face shell: faces are tabs; the active one's panels fill the workspace and the two side toolbars ---
 
@@ -701,6 +701,9 @@ async def install(pid: str, name: str): return HTMLResponse(MACHINES.install_vie
 
 @router.get("/now", response_class=HTMLResponse)
 async def now(request: Request, face: str): return HTMLResponse(await FIGURES.now_html(request, face))
+
+@router.get("/res_tests", response_class=HTMLResponse)
+async def res_tests(request: Request): return HTMLResponse(BESIDE["resources_view"].tests_html())
 
 @router.get("/runs", response_class=HTMLResponse)
 async def runs(request: Request, face: str, key: str): return HTMLResponse(_run_list(request, AV.lib.get("face", face), key))
