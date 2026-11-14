@@ -13,7 +13,7 @@ def _provider_form(face_id: str, p: dict = None) -> str:
 async def p_providers(c) -> str:
     def row(o):
         p, caps = o["p"], sorted({x for a in o["assets"] for x in a.get("capabilities", [])})
-        status = """<span class="cv-bad">not reachable</span>""" if o["error"] else f"""<span class="cv-ok">answers</span> <span class="cv-dim">{len(o["assets"])} assets | {C._esc(", ".join(caps))}</span>"""
+        status = f"""<span class="cv-dim" title="{C._esc(o["error"])}">not answering now (asleep, off or away)</span>""" if o.get("down") else f"""<span class="cv-bad" title="{C._esc(o["error"])}">answers with a fault (hover)</span>""" if o["error"] else f"""<span class="cv-ok">answers</span> <span class="cv-dim">{len(o["assets"])} assets | {C._esc(", ".join(caps))}</span>"""
         return f"""<div class="list-row"><div class="row"><b>{C._esc(p.get("name") or p["id"])}</b><span class="cv-dim mono">{C._esc(p["url"])}</span>{f'<span class="chip">speaks {C._esc(p["speaks"])}</span>' if p.get("speaks") else ""}<span class="grow">{status}</span>{C._btn("What it offers", "provider_check", id=p["id"])}{C._btn("Change", "provider_form", face=c.face["id"], id=p["id"])}{C._btn("Remove", "provider_del", "ui-btn cv-danger", face=c.face["id"], id=p["id"], confirm="Remove this provider? It is kept as an earlier version.")}</div>{C._note(o["error"], True) if o["error"] else ""}<div id="cv-prov-{C._esc(p["id"])}"></div></div>"""
     rows = "".join(row(o) for o in await C._offers())
     return f"""{C._dim("A provider is a machine that does work (a node). Corvid keeps only where it is and the key to it; what it can do, it answers itself.")}{rows or C._dim("none yet")}<div class="row"><span class="grow"></span>{C._btn("Add a provider", "provider_form", face=c.face["id"])}</div><div id="cv-prov-form"></div>"""
@@ -86,7 +86,7 @@ async def p_bindings(c) -> str:
         choices, cands = C._choices(offers, need, "(none)"), C._cands(r, [c.spec["profile"]])
         facts = ", ".join(f"""{k} ({_fact(x)["label"]})""" if _fact(x)["label"] else k for k, x in (need.get("facts") or {}).items()) or "none"
         return f"""<div class="cv-role"><b>{C._esc(r)}</b> <span class="cv-dim">{C._esc(need.get("about", ""))} | needs: {C._esc(", ".join(need.get("needs") or []))} | facts for its cases: {C._esc(facts)}</span>{"".join(_cand_row(r, i, cand, choices, need.get("facts") or {}) for i, cand in enumerate([*cands, {}]))}</div>"""
-    about = C._dim(f"""A role is a need a pipeline names instead of a model - "main" is whoever answers in a conversation. Each role has candidates in order of preference (profile {C._esc(c.spec["profile"])}): the first one whose case holds and which fits where it runs is used. "Used" says in which case a line is chosen: always, or when one of the role's facts (listed beside the role) compares with a value - for example a large model when the length of the conversation is more than 20000 characters, another when images come with it. Put the "always" line last: lines are tried from the top. A pin, in a conversation or a run, stands above this list. To drop a line set it to (none); an empty line for one more is always at the end.""")
+    about = C._dim(f"""Nothing has to be set here. A role is only the name a pipeline gives one of its needs ("main" is whoever answers in a conversation). A role with no lines is placed when work starts, over everything that can do it: what fits as things stand, one already running first, then the faster as measured. Lines here (profile {C._esc(c.spec["profile"])}) are optional defaults that narrow that choice, in order of preference: the first whose case holds and which fits is used. "Used" says in which case a line applies: always, or when one of the role's facts (listed beside the role) compares with a value.""")
     none = "" if any(o["assets"] for o in offers) else C._note("No provider answers yet, so there is nothing to choose from. Add one above, or see why it does not answer.", True)
     return f"""{about}{C._unreached(offers)}{none}<form id="cv-bind-f" onsubmit="return false">{"".join(one(r, need) for r, need in roles.items())}<div class="row"><span class="grow"></span>{C._btn("Save", "bindings_save", face=c.face["id"], profile=c.spec["profile"], include="#cv-bind-f")}</div></form>"""
 
@@ -118,11 +118,12 @@ async def _h_limits_save(request, payload, imr):
 
 async def p_guide(c) -> str:
     """What is still missing before anything can run, in the order to do it."""
-    offers, roles, prof = await C._offers(), C._all_roles(), C._profile(c.spec["profile"])
-    up, open_roles = [o for o in offers if not o["error"]], [r for r in roles if not C._cands(r, [prof["id"]])]
+    offers, roles = await C._offers(), C._all_roles()
+    up = [o for o in offers if not o["error"]]
+    open_roles = [r for r, need in roles.items() if not any(all(x in a.get("capabilities", []) for x in need.get("needs") or []) for o in up for a in o["assets"])]   # needs nothing answering can do: placement has nothing to choose from
     steps = [(bool(roles), "Aviary has its pipelines", "" if roles else "none found - see the note under 2."),
              (bool(up), "A provider answers", f"{len(up)} of {len(offers)} answer" if offers else "add one under 1."),
-             (bool(roles) and not open_roles, "Every role is filled", "still open: " + ", ".join(open_roles) if open_roles else ""),
+             (bool(roles) and not open_roles, "Every need has something that can do it", "nothing answering can do: " + ", ".join(open_roles) if open_roles else ""),
              (False, "Try it", "open the Tessa tab and say something; \"the run behind this\" on an answer shows what was done")]
     rows = "".join(f"""<div class="row"><span class="{"cv-ok" if ok else "cv-dim"}">{"&#x2713;" if ok else "&#x25CB;"}</span><span class="grow">{C._esc(label)}{C._dim(C._esc(hint))}</span></div>""" for ok, label, hint in steps)
     return rows

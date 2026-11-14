@@ -86,8 +86,8 @@ _OFFERS = {"t": 0.0, "rows": []}
 async def _offers() -> list:
     """[{"p": provider, "assets": [its assets], "error": why it did not answer}] for every provider in the library."""
     async def one(p):
-        try: return {"p": p, "assets": await PROV.assets(p, timeout=4.0), "error": ""}
-        except PROV.ProviderError as e: return {"p": p, "assets": [], "error": str(e)}
+        try: return {"p": p, "assets": await PROV.assets(p, timeout=4.0), "error": "", "down": False}
+        except PROV.ProviderError as e: return {"p": p, "assets": [], "error": str(e), "down": isinstance(e, PROV.Unreachable)}
     if time.time() - _OFFERS["t"] > 5: _OFFERS.update(t=time.time(), rows=list(await asyncio.gather(*(one(p) for p in AV.lib.list("provider")))))
     return _OFFERS["rows"]
 
@@ -122,7 +122,10 @@ def older(e: Exception, what: str) -> str:
     if " 401" in str(e) or "with 401" in str(e): return f"""{e} - the machine does not know the key stored here for it. Change the provider (Settings, Work), paste the machine's key into "API key" again and Save; a browser may have filled that field with your portal password."""
     return f"""{e} - this machine's Magpie has no way to {what} yet: it is older than this portal's Corvid. Bring Magpie on it up to date (copy the Magpie files to it and restart the node), then try again.""" if '"detail":"Not Found"' in str(e) else str(e)
 
-def _unreached(offers: list) -> str: return "".join(_note(o["error"], True) for o in offers if o["error"])
+def _unreached(offers: list) -> str:
+    """Machines not answering now (asleep, off, away) in one quiet line: what they offer is left out, nothing else is held up. Any other answer from a machine (a fault) stays a warning."""
+    down = [o["p"].get("name") or o["p"]["id"] for o in offers if o.get("down")]
+    return (_dim(f"""Not answering now, so left out until they do: {_esc(", ".join(down))}""") if down else "") + "".join(_note(o["error"], True) for o in offers if o["error"] and not o.get("down"))
 def _all_roles() -> dict:
     """Every role any pipeline in the library names, with what they say of it together: the capabilities any of them needs, every fact any of them works out for its cases, what each says it is for."""
     out = {}

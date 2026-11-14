@@ -8,7 +8,7 @@ TESTS = {}   # provider id -> {"running": bool, "notes": [...], "result": {...}}
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({"corvid_res_sync": [_h_sync], "corvid_res_test": [_h_test]})
+    C.IM.scripts.update({"corvid_res_sync": [_h_sync], "corvid_res_test": [_h_test], "corvid_res_test_all": [_h_test_all]})
 
 # --- Figures as text ---
 
@@ -35,13 +35,16 @@ async def p_resources(c) -> str:
         store = " | ".join(f"""{C._esc(p["name"])} {_num(p["attrs"].get("free_gb"))}/{_num(p["attrs"].get("total_gb"))} GB""" for p in parts if p["kind"] == "storage" and p["name"] in ("models", "image_models", "audio_models", "knowledge", "vault"))
         link = figs.get(f"portal~{gid}", {})
         t = TESTS.get(gid, {})
-        test = f"""<span class="cv-dim">{C._esc(t["notes"][-1] if t.get("notes") else "testing ...")}</span>""" if t.get("running") else C._btn("Test", "res_test", "ui-btn cv-small", face=c.face["id"], pid=gid, title="Measures the machine (processor, memory, disk), the path to it, and each chat model on it. Models load one after another; work running there waits its turn.") if admin and gid in provs else ""
+        test = f"""<span class="cv-dim">{C._esc(t["notes"][-1] if t.get("notes") else "testing ...")}</span>""" if t.get("running") else C._btn("Test", "res_test", "ui-btn cv-small", face=c.face["id"], pid=gid, title="Measures the machine (processor, memory, disk), the path to it from this portal and to each other machine, and each chat model on it (speed, and memory held once loaded). Models load one after another; work running there waits its turn.") if admin and gid in provs else ""
         return f"""<tr><td><b>{C._esc(g["name"])}</b></td><td>{_fig(cpu.get("threads"))}</td><td>{_fig(cpu.get("cpu_mb_s_all"), "MB/s")}</td><td>{_fig(ram.get("total_gb"), "GB")}</td><td>{_fig(ram.get("mem_gb_s"), "GB/s")}</td><td>{_fig(figs.get(f"{gid}/storage/models", {}).get("disk_read_gb_s"), "GB/s")}</td><td>{_fig(link.get("to_mb_s"), "MB/s")} / {_fig(link.get("from_mb_s"), "MB/s")}</td><td class="cv-dim">{store}</td><td>{test}</td></tr>"""
     head = """<tr><th>machine</th><th>threads</th><th>processor</th><th>memory</th><th>memory rate</th><th>disk read (models)</th><th>path from / to this portal</th><th>storage free / total</th><th></th></tr>"""
     ms = R.models()
     def speed(m, g):
-        f = figs.get(f"""{m["id"]}@{g["id"]}""", {}).get("decode_tps")
-        if f and f.get("measured") is not None: return _fig(f, "t/s")
+        here = figs.get(f"""{m["id"]}@{g["id"]}""", {})
+        f, mem = here.get("decode_tps"), here.get("ram_gb_loaded")
+        held = f"""<br><span class="cv-dim" title="memory held once loaded ({C._esc(mem.get("source") or "")})">{_num(mem["measured"], "GB")} loaded</span>""" if mem and mem.get("measured") is not None else ""
+        if f and f.get("measured") is not None: return _fig(f, "t/s") + held
+        if "chat" not in m["facts"].get("capabilities", []): return '<span class="cv-dim" title="decode speed is a figure of chat models; this one does other work">n/a</span>'
         e = R.estimate(m["id"], g["id"])
         return f"""<span class="cv-dim" title="estimate from {C._esc(e.get("from", ""))}">~{_num(e["decode_tps"])}</span>""" if e else '<span class="cv-dim">-</span>'
     def mrow(m):
@@ -49,12 +52,20 @@ async def p_resources(c) -> str:
         names = ", ".join(sorted({cp["name"] for cp in m["copies"]}))
         kv = figs.get(m["id"], {}).get("kv_bytes_per_token_f16", {})
         cells = "".join(f"""<td{' class="cv-dim"' if g["id"] not in here else ""} title="{"a copy is here" if g["id"] in here else "no copy here: it would be carried first"}">{speed(m, g)}</td>""" for g in machines)
-        return f"""<tr><td class="mono">{C._esc(names)}</td><td>{C._esc(str(fx.get("general.architecture") or "-"))}</td><td>{_num(fx.get("params_b"), "B")}{f' <span class="cv-dim">{fx["experts_used"]}/{fx["experts"]} experts</span>' if fx.get("experts") else ""}</td><td>{_num(fx.get("bpw"))}</td><td>{_num(round(m["size"] / 1e9, 1), "GB")}</td><td>{_fig(kv, "B") if kv else "-"}</td><td>{_num(fx.get("context_length"))}</td>{cells}</tr>"""
+        unread = f"""<br><span class="cv-dim" title="{C._esc(fx["unread"])}">header not read (hover: why)</span>""" if fx.get("unread") else ""
+        return f"""<tr><td class="mono">{C._esc(names)}{unread}</td><td>{C._esc(str(fx.get("general.architecture") or "-"))}</td><td>{_num(fx.get("params_b"), "B")}{f' <span class="cv-dim">{fx["experts_used"]}/{fx["experts"]} experts</span>' if fx.get("experts") else ""}</td><td>{_num(fx.get("bpw"))}</td><td>{_num(round(m["size"] / 1e9, 1), "GB")}</td><td>{_fig(kv, "B") if kv else "-"}</td><td>{_num(fx.get("context_length"))}</td>{cells}</tr>"""
     mhead = f"""<tr><th>model (names it has)</th><th>architecture</th><th>parameters</th><th>bits/weight</th><th>size</th><th title="computed from the header for an f16 cache; to be verified by test">KV per token</th><th>trained context</th>{"".join(f'<th>{C._esc(g["name"])} t/s</th>' for g in machines)}</tr>"""
+    def path(a, b):
+        if a["id"] == b["id"]: return '<td class="cv-dim">-</td>'
+        f = figs.get(f"""{a["id"]}~{b["id"]}""", {}).get("to_mb_s") or figs.get(f"""{b["id"]}~{a["id"]}""", {}).get("from_mb_s")
+        return f"<td>{_fig(f, 'MB/s')}</td>" if f else '<td class="cv-dim" title="not tested yet: Test on either machine measures it">-</td>'
+    paths = f"""<b>Paths between machines</b> <span class="cv-dim">row to column, as measured by Test on either one</span><div class="scroll-pane"><table class="cv-tbl"><tr><th>from &#x2192; to</th>{"".join(f'<th>{C._esc(g["name"])}</th>' for g in machines)}</tr>{"".join(f'<tr><td><b>{C._esc(a["name"])}</b></td>{"".join(path(a, b) for b in machines)}</tr>' for a in machines)}</table></div>""" if len(machines) > 1 else ""
     poll = f"""<div id="cv-res-tests" hx-get="{C._P}/res_tests" hx-trigger="load, every 3s" hx-swap="innerHTML"></div>""" if TESTS else ""
-    top = f"""<div class="row">{C._btn("Read the machines again", "res_sync", face=c.face["id"], title="Asks every machine for its parts, places and models. Measurements are kept.")}<span class="grow"></span></div>"""
+    every = C._btn("Test every machine", "res_test_all", face=c.face["id"], title="Each machine in turn, never two at once (so one test's traffic does not slow another's): the machine, its paths, its chat models. Takes a while; work running on a machine waits its turn while its models are tested.") if admin and not any(t.get("running") for t in TESTS.values()) else ""
+    top = f"""<div class="row">{C._btn("Read the machines again", "res_sync", face=c.face["id"], title="Asks every machine for its parts, places and models. Measurements are kept.")}{every}<span class="grow"></span></div>"""
     return f"""{poll}{top}{C._dim("Bold: measured (number of tests). Grey 'says': what it reports or what follows from its labels. ~: an estimate from what was measured elsewhere. A test replaces nothing: each one is added to the figures.")}
                <div class="scroll-pane"><table class="cv-tbl">{head}{"".join(mline(g) for g in machines) or '<tr><td colspan="9" class="cv-dim">no machine yet</td></tr>'}</table></div>
+               {paths}
                <b>Models</b> <span class="cv-dim">one row per distinct file, under every name it has; a column per machine: decode speed there</span>
                <div class="scroll-pane"><table class="cv-tbl">{mhead}{"".join(mrow(m) for m in ms) or '<tr><td class="cv-dim">no models listed</td></tr>'}</table></div>"""
 
@@ -70,15 +81,31 @@ async def _h_sync(request, payload, imr):
     bad = [f"""{r["group"]}: {r["error"]}""" for r in got if r.get("error")]
     return await C._refresh(request, imr, payload["face"], C._note("Read again." + (" Not reached: " + "; ".join(bad) if bad else ""), bool(bad)))
 
+def _models_on(p: dict) -> list:
+    """The chat models on a machine that are on (not standby), as (name there, model id)."""
+    return [(cp["name"], m["id"]) for m in C.AV.resources.models() for cp in m["copies"] if cp["grp"] == p["id"] and "chat" in m["facts"].get("capabilities", []) and not cp["location"]]
+
+async def _run(p: dict):
+    """One machine's tests, followed in TESTS; a stop keeps what was measured before it."""
+    TESTS[p["id"]] = t = {"running": True, "notes": [f"""testing: the machine, its paths, {len(_models_on(p))} model(s)"""]}
+    try: t["result"] = await C.AV.resources.characterize(p, _models_on(p), t["notes"].append)
+    except C.PROV.ProviderError as e: t["notes"].append(f"stopped: {e}")
+    t["running"] = False
+
 async def _h_test(request, payload, imr):
     """A machine's tests started in the background; the page follows them."""
     if not C._admin(request): return imr.oob(C._note("Only a portal admin starts tests: they load models on the machine.", True), "cv-msg")
-    p, R = C.AV.lib.get("provider", payload["pid"]), C.AV.resources
-    models = [(cp["name"], m["id"]) for m in R.models() for cp in m["copies"] if cp["grp"] == p["id"] and "chat" in m["facts"].get("capabilities", []) and not cp["location"]]
-    TESTS[p["id"]] = t = {"running": True, "notes": [f"testing: the machine, the path, {len(models)} model(s)"]}
-    async def go():
-        try: t["result"] = await R.characterize(p, models, t["notes"].append)
-        except C.PROV.ProviderError as e: t["notes"].append(f"stopped: {e}")
-        t["running"] = False
-    asyncio.create_task(go())
+    p = C.AV.lib.get("provider", payload["pid"])
+    asyncio.create_task(_run(p))
     return await C._refresh(request, imr, payload["face"], C._note(f"""Testing {C._esc(p.get("name") or p["id"])}: this page follows it."""))
+
+async def _h_test_all(request, payload, imr):
+    """Every machine that speaks the node contract, one after another, in the background."""
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin starts tests: they load models on the machines.", True), "cv-msg")
+    ps = [p for p in C.AV.lib.list("provider") if not p.get("speaks")]
+    for p in ps: TESTS[p["id"]] = {"running": True, "notes": ["waiting its turn"]}
+    async def go():
+        await C.AV.resources.sync()
+        for p in ps: await _run(p)
+    asyncio.create_task(go())
+    return await C._refresh(request, imr, payload["face"], C._note(f"""Testing {len(ps)} machine(s) one after another: this page follows them."""))
