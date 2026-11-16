@@ -30,9 +30,12 @@ async def _look(p: dict) -> tuple:
     """What a machine last said of itself: its programs, what it is doing, its code - each (the answer or None, why the last ask failed, the kept entry)."""
     return p, *[(r["value"], r["error"], r) for r in [await _heard(p, w, path) for w, path in (("modules", "/modules"), ("status", "/control/status"), ("code", "/node/code"))]]
 
+HEALTH = {"ok": ("cv-ok", "yes"), "missed": ("cv-mid", "may be down"), "never": ("cv-bad", "no"), "asking": ("", "...")}   # the chip for each state of a kept answer (Aviary's seen.health)
+
 def _as_of(r: dict) -> str:
-    """How old a kept answer is, and why it is not newer when the last ask failed."""
-    return f"""as of {C.SEEN.age(r)}""" + (f"""; not reached since ({C._esc(r["error"])})""" if r["error"] and r["t"] else "")
+    """A kept answer's state in words: answering, or missed its last check(s) and shown as it was then (with why), or never reached."""
+    state, words = C.SEEN.health(r)
+    return C._esc(words) + (f""" ({C._esc(r["error"])})""" if state in ("missed", "never") else "")
 
 def _grid(looks: list, src: dict) -> str:
     """Every machine on one line, then every program by machine: the state of each where it is known."""
@@ -45,9 +48,10 @@ def _grid(looks: list, src: dict) -> str:
         m = (st[0] or {}).get("memory") or {}
         busy = len([j for j in (st[0] or {}).get("requests") or [] if j["capability"] != "warm"])
         up = ", ".join(s["name"] for s in (st[0] or {}).get("services") or [] if s.get("pid")) or "-"
-        reach = """<span class="chip cv-ok">yes</span>""" if mods[0] or st[0] or "answered" in mods[1] or "answered" in mods[1] else f"""<span class="chip cv-bad" title="{C._esc(mods[1])}">no</span>"""
-        reach += f""" <span class="cv-dim">{"being asked ..." if mods[2]["asking"] and not mods[2]["t"] else C._esc(C.SEEN.age(mods[2]))}</span>"""
-        return f"""<tr><td><b>{C._esc(p.get("name") or p["id"])}</b></td><td>{reach}</td><td>{C._esc(code(node[0]))}</td><td>{f'{m.get("ram_avail_gb")} / {m.get("ram_total_gb")} GB' if m else "-"}</td><td>{busy} running, {len((st[0] or {}).get("queued") or [])} waiting</td><td class="cv-dim">{C._esc(up)}</td></tr>"""
+        state, words = C.SEEN.health(mods[2])
+        reach = f"""<span class="chip {HEALTH[state][0]}" title="{C._esc(mods[1])}">{HEALTH[state][1]}</span> <span class="cv-dim">{C._esc(words)}</span>"""
+        old = f""" style="font-style:italic;opacity:.6" title="As it was {C._esc(C.SEEN.age(mods[2]))}: this machine missed its last check, so this may no longer hold" """ if state == "missed" else ""   # what a machine said before it stopped answering stays shown, marked as possibly out of date
+        return f"""<tr><td><b>{C._esc(p.get("name") or p["id"])}</b></td><td>{reach}</td><td{old}>{C._esc(code(node[0]))}</td><td{old}>{f'{m.get("ram_avail_gb")} / {m.get("ram_total_gb")} GB' if m else "-"}</td><td{old}>{busy} running, {len((st[0] or {}).get("queued") or [])} waiting</td><td class="cv-dim"{old}>{C._esc(up)}</td></tr>"""
     heads = "".join(f"""<th>{C._esc(p.get("name") or p["id"])}</th>""" for p, *_ in looks)
     states = {(p["id"], m["name"]): m["state"] for p, mods, *_ in looks for m in (mods[0] or {}).get("modules", [])}
     names = sorted({n for _, n in states}, key=lambda n: (-sum(states.get((p["id"], n)) == "active" for p, *_ in looks), n))
@@ -245,15 +249,20 @@ async def _h_svc_log(request, payload, imr):
     except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), el)
     return imr.oob(f"""<div class="quote-block mono cv-log">{C._esc(chr(10).join(tail)) or "(empty)"}</div>{C._btn("Close", "svc_log", pid=payload["pid"], svc=payload["svc"], close="1")}""", el)
 
+KINDS = ("text_models", "image_models", "audio_models", "loras")   # the kinds of model: folders inside models unless set on their own (the node's DIVISIONS)
+ORDER = ("models",) + KINDS
+
 async def _locations(face_id: str, p: dict) -> str:
     """Where the machine keeps each kind of thing (models, results, logs...), as it lists them, each changeable from here."""
     if (got := (r := await _heard(p, "locations", "/locations"))["value"]) is None: return C._dim(f"""where it keeps things: {C._esc(C.older(C.PROV.ProviderError(r["error"]), "list where it keeps things")) if r["error"] else "being asked ..."}""")
     locs = got["locations"]
     def row(l):
         free = f"""{l["disk"]["free_gb"]} of {l["disk"]["total_gb"]} GB free""" if l.get("disk") else ""
-        return f"""<div class="list-row"><div class="row"><b class="cv-key">{C._esc(l["name"])}</b><span class="mono grow">{C._esc(l["path"])}</span><span class="cv-dim">{C._esc(l.get("kind", ""))} | {free}{"" if l.get("exists") else " | missing"}</span>{C._btn("Change", "loc_form", face=face_id, pid=p["id"], name=l["name"], at=l["path"])}</div><div id="cv-loc-{C._esc(p["id"])}-{C._esc(l["name"])}"></div></div>"""
+        inside = f"""inside {l["follows"]} (set it on its own with Change)""" if l.get("follows") else "set on its own" if l["name"] in KINDS else ""
+        return f"""<div class="list-row" style="{"margin-left:1.5em" if l["name"] in KINDS else ""}"><div class="row" style="flex-wrap:wrap"><b class="cv-key">{C._esc(l["name"])}</b><span class="mono grow" style="overflow-wrap:anywhere">{C._esc(l["path"])}</span><span class="cv-dim">{C._esc(" | ".join(x for x in (inside, l.get("kind", ""), free, "" if l.get("exists") else "missing") if x))}</span>{C._btn("Change", "loc_form", face=face_id, pid=p["id"], name=l["name"], at=l["path"])}</div>{C._dim(C._esc(l["about"])) if l.get("about") else ""}<div id="cv-loc-{C._esc(p["id"])}-{C._esc(l["name"])}"></div></div>"""
+    locs = sorted(locs, key=lambda l: (0, ORDER.index(l["name"])) if l["name"] in ORDER else (1, l["name"]))   # models, then its kinds under it, then the rest
     same = C._btn("Same places on other machines", "loc_copy_form", face=face_id, pid=p["id"], title="Gives other machines these places; under this machine's home folder means under each machine's own home")
-    return f"""<div class="cv-role"><div class="row"><b class="grow">Where it keeps things</b>{same}</div>{C._dim("A program sees a changed place at its next start. Moving takes what is there along, and waits for no work to be running.")}{"".join(row(l) for l in locs)}<div id="cv-locc-{C._esc(p["id"])}"></div></div>"""
+    return f"""<div class="cv-role"><div class="row"><b class="grow">Where it keeps things</b>{same}</div>{C._dim("models is the one folder for every kind of model; each kind under it is a folder inside it unless set to a place of its own. A program sees a changed place at its next start. Moving takes what is there along, and waits for no work to be running.")}{"".join(row(l) for l in locs)}<div id="cv-locc-{C._esc(p["id"])}"></div></div>"""
 
 def _portable(path: str, home: str) -> str: return "~" + path[len(home):] if home and (path == home or path.startswith(home.rstrip("/") + "/")) else path   # a place under the machine's home, written for any machine's home
 

@@ -16,8 +16,8 @@ def offer_status(o: dict) -> str:
     """A connection's state as last heard, with how old that is; while it is being asked it asks again by itself (GET /offer_status), so the rest of the page never waits on it."""
     caps = sorted({x for a in o["assets"] for x in a.get("capabilities", [])})
     poll = f"""hx-get="{C._P}/offer_status?pid={C.quote(o["p"]["id"])}" hx-trigger="every 2s" hx-swap="outerHTML" """ if o["asking"] else ""
-    heard = f"""last answered {o["age"]}""" if o["age"] != "never answered" else "never answered"
-    said = ("""<span class="chip">being asked ...</span>""" if o["asking"] else """<span class="chip">not asked yet</span>""") if o["pending"] else f"""<span class="cv-dim" title="{C._esc(o["error"])}">not answering now (asleep, off or away); {heard}</span>""" if o["down"] else f"""<span class="cv-bad" title="{C._esc(o["error"])}">answers with a fault (hover); {heard}</span>""" if o["error"] else f"""<span class="cv-ok">answers</span> <span class="cv-dim">{len(o["assets"])} assets | {C._esc(", ".join(caps))} | as of {o["age"]}</span>"""
+    state, words = o["health"]
+    said = """<span class="chip">being asked ...</span>""" if state == "asking" else f"""<span class="cv-ok">answers</span> <span class="cv-dim">{len(o["assets"])} assets | {C._esc(", ".join(caps))} | {C._esc(words)}</span>""" if state == "ok" else f"""<span class="chip {"cv-mid" if state == "missed" else "cv-bad"}" title="{C._esc(o["error"])}">{"may be down" if state == "missed" else "not reached"}</span> <span class="cv-dim">{C._esc(words)}{f" - {len(o['assets'])} assets as it listed them then" if state == "missed" else ""}</span>"""
     return f"""<span id="cv-ost-{C._elid(o["p"]["id"])}" {poll}>{said}{" " + C._dim("asking again ...") if o["asking"] and not o["pending"] else ""}</span>"""
 
 async def p_providers(c) -> str:

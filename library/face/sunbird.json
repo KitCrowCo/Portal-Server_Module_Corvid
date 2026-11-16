@@ -50,9 +50,7 @@
       "saved": "fixed",
       "prompt": "fixed",
       "lora_scale": "advanced",
-      "role.encoder": "fixed",
-      "kept_embed": "fixed",
-      "kept_at": "fixed"
+      "role.encoder": "fixed"
      },
      "inputs": {
       "prompt": ""
@@ -60,15 +58,10 @@
      "inputs_from": {
       "saved": "prompt",
       "max_len": "prompt.max_len",
-      "truncate": "prompt.truncate",
-      "kept_embed": "prompt.embed",
-      "kept_at": "prompt.embed_at"
+      "truncate": "prompt.truncate"
      },
      "pins_from": {
       "encoder": "prompt.encoder"
-     },
-     "requires": {
-      "kept_embed": "the chosen prompt is not encoded for its text as it is now: encode it on the left first (painting never encodes here)"
      }
     }
    ],
@@ -109,9 +102,7 @@
      "inputs_from": {
       "saved": "prompt",
       "max_len": "prompt.max_len",
-      "truncate": "prompt.truncate",
-      "kept_embed": "prompt.embed",
-      "kept_at": "prompt.embed_at"
+      "truncate": "prompt.truncate"
      },
      "pins_from": {
       "encoder": "prompt.encoder"
@@ -185,9 +176,7 @@
       "prompt": "fixed",
       "from_space": "advanced",
       "lora_scale": "advanced",
-      "role.encoder": "fixed",
-      "kept_embed": "fixed",
-      "kept_at": "fixed"
+      "role.encoder": "fixed"
      },
      "inputs": {
       "prompt": ""
@@ -195,15 +184,10 @@
      "inputs_from": {
       "saved": "prompt",
       "max_len": "prompt.max_len",
-      "truncate": "prompt.truncate",
-      "kept_embed": "prompt.embed",
-      "kept_at": "prompt.embed_at"
+      "truncate": "prompt.truncate"
      },
      "pins_from": {
       "encoder": "prompt.encoder"
-     },
-     "requires": {
-      "kept_embed": "the chosen prompt is not encoded for its text as it is now: encode it on the left first (painting never encodes here)"
      }
     }
    ],
@@ -244,9 +228,7 @@
      "inputs_from": {
       "saved": "prompt",
       "max_len": "prompt.max_len",
-      "truncate": "prompt.truncate",
-      "kept_embed": "prompt.embed",
-      "kept_at": "prompt.embed_at"
+      "truncate": "prompt.truncate"
      },
      "pins_from": {
       "encoder": "prompt.encoder"
@@ -320,9 +302,7 @@
       "prompt": "fixed",
       "from_space": "advanced",
       "lora_scale": "advanced",
-      "role.encoder": "fixed",
-      "kept_embed": "fixed",
-      "kept_at": "fixed"
+      "role.encoder": "fixed"
      },
      "inputs": {
       "prompt": ""
@@ -330,15 +310,10 @@
      "inputs_from": {
       "saved": "prompt",
       "max_len": "prompt.max_len",
-      "truncate": "prompt.truncate",
-      "kept_embed": "prompt.embed",
-      "kept_at": "prompt.embed_at"
+      "truncate": "prompt.truncate"
      },
      "pins_from": {
       "encoder": "prompt.encoder"
-     },
-     "requires": {
-      "kept_embed": "the chosen prompt is not encoded for its text as it is now: encode it on the left first (painting never encodes here)"
      }
     }
    ],
@@ -379,9 +354,7 @@
      "inputs_from": {
       "saved": "prompt",
       "max_len": "prompt.max_len",
-      "truncate": "prompt.truncate",
-      "kept_embed": "prompt.embed",
-      "kept_at": "prompt.embed_at"
+      "truncate": "prompt.truncate"
      },
      "pins_from": {
       "encoder": "prompt.encoder"

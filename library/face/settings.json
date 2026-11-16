@@ -53,6 +53,10 @@
      "title": "Connections: where each machine is, and its key"
     },
     {
+     "panel": "loading",
+     "title": "Loading and unloading"
+    },
+    {
      "panel": "machines",
      "title": "What each machine runs"
     },
@@ -72,6 +76,16 @@
      "panel": "guide",
      "title": "Getting it to work",
      "profile": "default"
+    }
+   ]
+  },
+  {
+   "id": "models",
+   "name": "Models",
+   "main": [
+    {
+     "panel": "models",
+     "title": "Models, and where each copy is"
     }
    ]
   },

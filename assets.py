@@ -1,21 +1,35 @@
 """assets.py - Corvid's panels over what providers hold, beside corvid.py: assets (the things a provider lets a manager make there, by kind - the provider says what one is made of), records (what such an asset holds, through capabilities the panel's own data names) and graph (an asset's graph, drawn by the portal's graph_view.js).
 Nothing here knows what any kind is: a knowledge group, a model source and whatever comes later are the same panels fed by different face data.
 C is a live view of corvid.py's globals, set when Corvid starts."""
-import json
+import re, json
 from urllib.parse import quote
 
 C = None
 
 # --- Panels: assets (what a provider lets a manager make there, by kind: the provider says what one is made of) and records (what such an asset holds, through capabilities the panel names) ---
 
-def _asset_fields(kind: dict, assets: list, new: bool) -> list:
-    """The kind's own fields as form fields; one that picks a model lists what that provider offers for the capability named."""
+def _asset_fields(kind: dict, assets: list, new: bool, elsewhere: list = ()) -> list:
+    """The kind's own fields as form fields; one that picks a model lists what that provider offers for the capability named, then what every other machine offers for it (elsewhere: [(provider, its assets)]) - picked as "@<provider id>|<model>", which a save turns into a model source on the provider the thing lives on (_from_elsewhere)."""
     def field(f):
         cap = f.get("pick", "").partition(":")[2]
-        sf = C.BI.SettingField(f["name"], f.get("label") or f["name"], "select" if cap else C._FIELD.get(f.get("type"), "text"), default=f.get("default"), options=[("", "(choose)")] + [(a["name"], a["name"]) for a in assets if cap in a.get("capabilities", [])] if cap else None, hint=f.get("hint", ""))
+        here = [(a["name"], a["name"]) for a in assets if cap in a.get("capabilities", [])]
+        there = [(f"""@{q["id"]}|{a["name"]}""", f"""{a["name"]} - done on {q.get("name") or q["id"]}""") for q, theirs in elsewhere for a in theirs if cap in a.get("capabilities", []) and "/" not in a["name"]]   # a machine's own models: one it only passes on from a third is picked where it runs
+        sf = C.BI.SettingField(f["name"], f.get("label") or f["name"], "select" if cap else C._FIELD.get(f.get("type"), "text"), default=f.get("default"), options=[("", "(choose)")] + here + there if cap else None, hint=f.get("hint", "") + (" A model on another machine: the work is sent there, and this machine only keeps what comes of it." if cap and there else ""))
         sf.advanced = bool(f.get("advanced"))   # a kind's deeper settings ("advanced": true) are drawn folded under the main ones
         return sf
     return ([C.BI.SettingField("new_name", "Name", "text", hint="Short, without spaces; it is how it is named everywhere from here on.")] if new else []) + [field(f) for f in kind["fields"]]   # the new one's name is "new_name": the button's own values carry the name of the one being changed
+
+async def _from_elsewhere(p: dict, kinds: dict, body: dict) -> dict:
+    """body with every model picked on another machine ("@<provider id>|<model>") made usable where the thing lives: that machine is made a model source on p (named after it; its address and the key this portal holds for it), and the pick becomes "<source>/<model>", which p routes there. So where work is done is chosen here, among everything this portal knows, and no machine is set up by hand for it."""
+    out = dict(body)
+    for k, v in body.items():
+        if not (isinstance(v, str) and v.startswith("@") and "|" in v): continue
+        if "source" not in kinds: raise C.PROV.ProviderError(f"""{p.get("name") or p["id"]} cannot send work to another machine yet: its "remote" program (model sources) is not active there - Settings, Machines.""")
+        q, model = C.AV.lib.get("provider", v[1:].split("|", 1)[0]), v.split("|", 1)[1]
+        src = re.sub(r"[^A-Za-z0-9_-]", "_", q["id"])[:40]
+        await C.PROV.manage(p, "PUT", "source", src, {"url": q["url"], "key": q.get("key", ""), "enabled": True})
+        out[k] = f"{src}/{model}"
+    return out
 
 async def p_assets(c) -> str:
     kind, out = c.spec["kind"], ""
@@ -48,18 +62,20 @@ async def _h_asset_form(request, payload, imr):
     k, assets = (await C.PROV.manage(p, "GET"))["kinds"][kind], next(o["assets"] for o in await C._offers() if o["p"]["id"] == p["id"])
     cur = next((a for a in (await C.PROV.manage(p, "GET", kind))["assets"] if a["name"] == name), {})
     head = f"""Change {C._esc(name)}""" if name else f"""New {C._esc(k.get("label", kind)).lower()} on {C._esc(p.get("name") or p["id"])}"""
-    fields, vals = _asset_fields(k, assets, not name), {f["name"]: cur.get(f["name"], f.get("default")) for f in k["fields"]}
+    elsewhere = [(o["p"], o["assets"]) for o in await C._offers() if o["p"]["id"] != p["id"]]
+    fields, vals = _asset_fields(k, assets, not name, elsewhere), {f["name"]: cur.get(f["name"], f.get("default")) for f in k["fields"]}
     deeper = f"""<details><summary class="cv-dim">Program settings</summary>{C._dim("Left empty: the program's own default.")}{C._group([f for f in fields if f.advanced]).render(vals)}</details>""" if any(f.advanced for f in fields) else ""
     return imr.oob(f"""<form class="cv-form" id="cv-asset-f" onsubmit="return false"><b>{head}</b>{C._group([f for f in fields if not f.advanced]).render(vals)}{deeper}<div class="row"><span class="grow"></span>{C._btn("Save", "asset_save", face=payload["face"], pid=p["id"], kind=kind, name=name, include="#cv-asset-f")}{C._btn("Cancel", "asset_form", close="1")}</div></form>""", "cv-asset-form")
 
 async def _h_asset_save(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin makes or changes things on a provider.", True), "cv-msg")
     p, kind = C.AV.lib.get("provider", payload["pid"]), payload["kind"]
-    k = (await C.PROV.manage(p, "GET"))["kinds"][kind]
+    kinds = (await C.PROV.manage(p, "GET"))["kinds"]
+    k = kinds[kind]
     name = payload.get("name") or (payload.get("new_name", "").strip() if k.get("plain_names") else C._slug(payload.get("new_name", "")))   # a kind whose names are something's real name (a file's) takes them as written; the provider says what a name may be
     body = {key: v for key, v in C._group(_asset_fields(k, [], False)).parse(payload).items() if v not in ("", None)}
     if not name: return imr.oob(C._note("It needs a name.", True), "cv-msg")
-    try: await C.PROV.manage(p, "PUT", kind, name, body)
+    try: await C.PROV.manage(p, "PUT", kind, name, await _from_elsewhere(p, kinds, body))
     except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
     C._recheck(p["id"])
     return await C._refresh(request, imr, payload["face"], C._note(f"Saved {name}."))

@@ -89,6 +89,34 @@ def tests_html() -> str:
 
 def _p(gid: str) -> dict: return C.AV.lib.get("provider", gid)
 
+async def p_models(c) -> str:
+    """Models as a resource of the whole set-up rather than of one machine: one row per distinct file (under every name it has), a column per machine - a copy is there or not - and, for an admin, in each cell: copy it there, move it there, or remove that copy. What a model can do and its size come from what the machines list; where it runs is placement's choice among the machines that hold it or can be given it."""
+    R, admin = C.AV.resources, C._admin(c.request)
+    if not R.groups(): await R.sync()
+    machines, ms, names = [g for g in R.groups() if g["kind"] == "machine"], R.models(), {g["id"]: g["name"] for g in R.groups()}
+    does = {}
+    for o in C._offers_now():
+        for a in o["assets"]: does.setdefault(a["name"], set()).update(a.get("capabilities") or [])
+    def cell(m, g):
+        cp = next((x for x in m["copies"] if x["grp"] == g["id"]), None)
+        if cp:
+            only = len(m["copies"]) == 1
+            rm = C._btn("remove", "res_remove", "ui-btn cv-small cv-danger", face=c.face["id"], mid=m["id"], grp=g["id"], name=cp["name"], last="1" if only else "", confirm=f"""Remove {cp["name"]} from {g["name"]}?{" This is the only copy anywhere: it will be gone." if only else " Other copies stay."}""") if admin else ""
+            return f"""<td><span class="chip cv-ok" title="{C._esc(cp.get("location") or "")}">here</span> {rm}</td>"""
+        if not admin or not m["copies"]: return """<td class="cv-dim">-</td>"""
+        src = m["copies"][0]["grp"]
+        give = lambda label, move: C._btn(label, "res_copy", "ui-btn cv-small", face=c.face["id"], mid=m["id"], src=src, dst=g["id"], move="1" if move else "", confirm=f"""{"Move" if move else "Copy"} it from {names.get(src, src)} to {g["name"]}?{" It is removed from " + names.get(src, src) + " once the copy is checked." if move else ""}""", title=f"""Sent straight from {names.get(src, src)}; checked by size and header once there""")
+        return f"""<td class="cv-dim">- {give("copy here", False)}{give("move here", True)}</td>"""
+    def row(m):
+        nm = sorted({cp["name"] for cp in m["copies"]})
+        kinds = sorted({k for n in nm for k in does.get(n, [])})
+        return f"""<tr><td class="mono" style="overflow-wrap:anywhere">{C._esc(", ".join(nm))}</td><td class="cv-dim">{C._esc(", ".join(kinds) or "-")}</td><td>{_num(round(m["size"] / 1e9, 1), "GB")}</td>{"".join(cell(m, g) for g in machines)}</tr>"""
+    poll = f"""<div id="cv-res-tests" hx-get="{C._P}/res_tests" hx-trigger="load, every 3s" hx-swap="innerHTML"></div>""" if TESTS else ""
+    head = f"""<tr><th>model (names it has)</th><th>does</th><th>size</th>{"".join(f"<th>{C._esc(g['name'])}</th>" for g in machines)}</tr>"""
+    return f"""{poll}<div class="row">{C._btn("Read the machines again", "res_sync", face=c.face["id"], title="Asks every machine for its models now")}<span class="grow"></span></div>
+               {C._dim("Every model the machines hold, and where each copy is. A model is one file however many names it has. Which machine runs a piece of work is chosen when the work starts, among the machines that hold the model; who may use which is set under Access.")}
+               <div class="scroll-pane"><table class="cv-tbl">{head}{"".join(row(m) for m in sorted(ms, key=lambda m: sorted(cp["name"] for cp in m["copies"])[:1])) or '<tr><td class="cv-dim">no models listed yet: Read the machines again</td></tr>'}</table></div>"""
+
 async def _h_copy(request, payload, imr):
     """A copy (or a move: copy, check, then remove where it was) in the background, followed on this page."""
     if not C._admin(request): return imr.oob(C._note("Only a portal admin copies or moves models.", True), "cv-msg")

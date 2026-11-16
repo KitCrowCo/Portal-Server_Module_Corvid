@@ -11,14 +11,13 @@ KIND, MAX_LEN = "image_prompt", 512   # tokens kept when a prompt says nothing e
 def init(c):
     global C
     C = c
-    C.CHOSEN.update({"prompt": lambda request: (_chosen(C._user(request)) or {}).get("id", ""), "prompt.max_len": lambda request: _len(_chosen(C._user(request)) or {}), "prompt.truncate": lambda request: bool((_chosen(C._user(request)) or {}).get("truncate", True)), "prompt.encoder": lambda request: (_chosen(C._user(request)) or {}).get("encoder"), "prompt.embed": lambda request: _enc(_chosen(C._user(request))).get("embed", ""), "prompt.embed_at": lambda request: _enc(_chosen(C._user(request))).get("at", "")})
+    C.CHOSEN.update({"prompt": lambda request: (_chosen(C._user(request)) or {}).get("id", ""), "prompt.max_len": lambda request: _len(_chosen(C._user(request)) or {}), "prompt.truncate": lambda request: bool((_chosen(C._user(request)) or {}).get("truncate", True)), "prompt.encoder": lambda request: (_chosen(C._user(request)) or {}).get("encoder")})
     C.IM.scripts.update({"corvid_prompt_pick": [_h_pick], "corvid_prompt_new": [_h_new], "corvid_prompt_save": [_h_save], "corvid_prompt_encode": [_h_encode], "corvid_prompt_remove": [_h_remove]})
 
 # --- State of a prompt ---
 
 def _len(p: dict) -> int: return int(p.get("max_len") or MAX_LEN)
-def _enc(p) -> dict: return (_ready(p or {}) or [{}])[-1]   # the encoding a picture is painted from: the prompt's newest one for its text as it is now ({} when it has none) - the one place that is decided
-def _ready(p: dict) -> list: return [e for e in p.get("encodings") or [] if e.get("text") == p.get("text", "") and int(e.get("max_len") or 0) == _len(p)]
+def _ready(p: dict) -> list: return [e] if (e := C.STEPS.kept_encoding(p, p.get("text", ""), _len(p), MAX_LEN)) else []   # Aviary's own rule (steps.kept_encoding): the same one a picture run asks, so "ready" here means that run will not encode
 
 def _encoding_runs(pid: str) -> list: return [r for r in C.AV.director.runs.values() if r.plan.get("id") in ("image_encode", "image_make", "image_change") and r.data.get("saved") == pid and r.meta["state"] in C.LIVE]
 
@@ -81,9 +80,10 @@ async def p_make(c) -> str:
     if not p: return C._dim("Choose or write a prompt on the left first: what is made here is made from it.")
     word, cls, detail = state(p)
     head = f"""<div class="row"><span class="cv-dim">From the prompt</span> <b>{C._esc(p.get("name") or p["id"])}</b> <span class="chip {cls}" title="{C._esc(detail)}">{word}</span><span class="cv-dim grow">{C._esc(detail)}</span></div>"""
-    if word == "ready": return f"""{head}{C._dim("Painted from its encoding: nothing is encoded now, and no encoder is loaded.")}<div id="cv-run-form">{await C._run_form_html(c.request, c.face["id"], pid, c.key, {"saved": p["id"]})}</div>"""
-    wait = C.BESIDE["status_view"]._again(c, 2) if word == "encoding" else ""   # while it is being encoded this panel looks again by itself, and offers the form when it is ready
-    return f"""<div {wait}>{head}{C._note("It is being encoded now; the form to paint from it appears here when that is done." if word == "encoding" else "This prompt is not encoded for its text as it is now. Encode it on the left (Encode) - ahead of time, once. Painting never encodes here: it starts from the prompt's encoding.", word != "encoding")}</div>"""
+    form = f"""<div id="cv-run-form">{await C._run_form_html(c.request, c.face["id"], pid, c.key, {"saved": p["id"]})}</div>"""
+    if word == "ready": return f"""{head}{C._dim("Painted from its encoding: nothing is encoded at Start, and no encoder is loaded.")}{form}"""
+    wait = C.BESIDE["status_view"]._again(c, 2) if word == "encoding" else ""   # while it is being encoded this panel looks again by itself
+    return f"""<div {wait}>{head}{C._note("It is being encoded now." if word == "encoding" else "This prompt has no encoding yet for its text as it is now: Start encodes it first, once, and keeps the encoding - or encode it ahead on the left.", word != "encoding")}</div>{form if word != "encoding" else ""}"""
 
 async def p_latest(c) -> str:
     """The newest picture made into the panel's space and folder, large, with a link to it."""
