@@ -93,18 +93,19 @@ async def p_models(c) -> str:
     """Models as a resource of the whole set-up rather than of one machine: one row per distinct file (under every name it has), a column per machine - a copy is there or not - and, for an admin, in each cell: copy it there, move it there, or remove that copy. What a model can do and its size come from what the machines list; where it runs is placement's choice among the machines that hold it or can be given it."""
     R, admin = C.AV.resources, C._admin(c.request)
     if not R.groups(): await R.sync()
-    machines, ms, names = [g for g in R.groups() if g["kind"] == "machine"], R.models(), {g["id"]: g["name"] for g in R.groups()}
-    does = {}
+    machines, ms, names = [g for g in R.groups() if g["kind"] in ("machine", "server")], R.models(), {g["id"]: g["name"] for g in R.groups()}   # server: one that does not speak the node contract (an Ollama); its models are shown, and are its own to move or remove
+    does, kinds_of = {}, {g["id"]: g["kind"] for g in R.groups()}
     for o in C._offers_now():
         for a in o["assets"]: does.setdefault(a["name"], set()).update(a.get("capabilities") or [])
     def cell(m, g):
         cp = next((x for x in m["copies"] if x["grp"] == g["id"]), None)
+        if g["kind"] == "server": return f"""<td><span class="chip cv-ok" title="{C._esc(cp["location"])}">here</span></td>""" if cp else """<td class="cv-dim">-</td>"""
         if cp:
             only = len(m["copies"]) == 1
             rm = C._btn("remove", "res_remove", "ui-btn cv-small cv-danger", face=c.face["id"], mid=m["id"], grp=g["id"], name=cp["name"], last="1" if only else "", confirm=f"""Remove {cp["name"]} from {g["name"]}?{" This is the only copy anywhere: it will be gone." if only else " Other copies stay."}""") if admin else ""
             return f"""<td><span class="chip cv-ok" title="{C._esc(cp.get("location") or "")}">here</span> {rm}</td>"""
         if not admin or not m["copies"]: return """<td class="cv-dim">-</td>"""
-        src = m["copies"][0]["grp"]
+        if not (src := next((x["grp"] for x in m["copies"] if kinds_of.get(x["grp"]) == "machine"), "")): return """<td class="cv-dim" title="Held only by a server that keeps its own files: it cannot send them from here">-</td>"""
         give = lambda label, move: C._btn(label, "res_copy", "ui-btn cv-small", face=c.face["id"], mid=m["id"], src=src, dst=g["id"], move="1" if move else "", confirm=f"""{"Move" if move else "Copy"} it from {names.get(src, src)} to {g["name"]}?{" It is removed from " + names.get(src, src) + " once the copy is checked." if move else ""}""", title=f"""Sent straight from {names.get(src, src)}; checked by size and header once there""")
         return f"""<td class="cv-dim">- {give("copy here", False)}{give("move here", True)}</td>"""
     def row(m):
