@@ -25,6 +25,12 @@
      "panel": "resources",
      "title": "What is available, measured"
     }
+   ],
+   "right": [
+    {
+     "panel": "providers",
+     "title": "Connections"
+    }
    ]
   },
   {

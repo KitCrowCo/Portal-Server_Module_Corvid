@@ -61,14 +61,14 @@ async def _h_asset_save(request, payload, imr):
     if not name: return imr.oob(C._note("It needs a name.", True), "cv-msg")
     try: await C.PROV.manage(p, "PUT", kind, name, body)
     except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
-    C._OFFERS["t"] = 0
+    C._recheck(p["id"])
     return await C._refresh(request, imr, payload["face"], C._note(f"Saved {name}."))
 
 async def _h_asset_del(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin removes things from a provider.", True), "cv-msg")
     try: await C.PROV.manage(C.AV.lib.get("provider", payload["pid"]), "DELETE", payload["kind"], payload["name"], query="?confirm=1" + ("&data=1" if payload.get("data") else ""))
     except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
-    C._OFFERS["t"] = 0
+    C._recheck(payload["pid"])
     return await C._refresh(request, imr, payload["face"], C._note(f"""Removed {payload["name"]}{" and what it held" if payload.get("data") else ""}."""))
 
 async def _asset_pick(c, cap: str):
@@ -96,6 +96,7 @@ async def _h_program(request, payload, imr):
     p = C.AV.lib.get("provider", payload["pid"])
     try: await (C.PROV.machine(p, "POST", "/node/restart", {}, timeout=20.0) if payload.get("node") else C.PROV.machine(p, "POST", f"""/services/{quote(payload["svc"])}/{payload["verb"]}""", {}, timeout=300.0) if payload.get("svc") else C.PROV.run(p, payload["cap"], {"model": payload["asset"]}))
     except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
+    C._recheck(payload["pid"])
     return await C._refresh(request, imr, payload["face"], C._note(f"""{payload["asset"]}: {payload.get("verb") or "asked"} - done."""))
 
 async def p_records(c) -> str:
@@ -105,14 +106,18 @@ async def p_records(c) -> str:
     try: status, found = (await C.PROV.run(p, c.spec["status"], {"model": name}))["result"] if c.spec.get("status") else {}, (await C.PROV.run(p, c.spec["list"], {"model": name, "page_size": 200}))["result"]
     except C.PROV.ProviderError as e: return f"""{chips}{C._note(str(e), True)}"""
     cols, recs = c.spec["columns"], found.get(c.spec.get("in", "documents"), [])
+    waiting = status.get("queued") or []
+    going = {str(i) for q in waiting if q.get("capability") == c.spec.get("remove") for i in (q.get("body") or {}).get("ids") or []}   # records whose removal is kept until the program is free
     def row(d):
         cells = "".join(f"""<td>{C._esc(C._shown(d.get(f))[:160])}</td>""" for f in cols.values())
         rid = str(d.get(c.spec.get("id", "id")))
+        if rid in going: return f"""<tr class="cv-dim"><td colspan="{len(cols)}" style="text-decoration:line-through">{C._esc(C._shown(d.get(next(iter(cols.values()))))[:160])}</td><td><span class="chip cv-mid" title="Asked to be removed; the program is busy adding, so the removal is kept and done as soon as it is free">removal waiting</span></td></tr>"""
         see = C._btn("Open", "record_open", "ui-btn cv-small", pid=p["id"], asset=name, cap=c.spec["open"], rid=rid, shown=C._shown(d.get(next(iter(cols.values()))))[:120]) if c.spec.get("open") else ""
         return f"""<tr>{cells}<td>{see}{C._btn("&#x2715;", "record_del", "ui-btn cv-small", face=c.face["id"], pid=p["id"], asset=name, cap=c.spec["remove"], rid=rid, confirm="Remove this from what it holds?", title="Remove from the group (while it is busy adding, the removal is kept and done when it is free)") if c.spec.get("remove") else ""}</td></tr>"""
     counts = " | ".join(f"{k}: {v}" for k, v in (status.get("counts") or {}).items()) + (" | working on what was added" + (f""": {C._shown(status["doing"])[:200]}""" if status.get("doing") else "") if status.get("busy") else "") + (f""" | {len(status["queued"])} waiting until it is free: """ + ", ".join(C._esc(str(q["capability"]).replace("knowledge_", "")) for q in status["queued"][:6]) if status.get("queued") else "")
     heads = "".join(f"""<th>{C._esc(h)}</th>""" for h in cols)
-    return f"""{chips}<div class="row">{C._dim(C._esc(counts))}<span class="grow"></span>{_program_btns(c, p, name)}</div><table class="cv-tbl"><tr>{heads}<th></th></tr>{"".join(row(d) for d in recs)}</table>{"" if recs else C._dim("it holds nothing yet")}<div id="cv-record-view"></div>"""
+    held = C._note(f"""{len(waiting)} request(s) wait until the program is free, in this order: """ + "; ".join(f"""{str(q.get("capability", "")).replace("knowledge_", "")}{" of " + str(len(q["body"]["ids"])) + " record(s)" if (q.get("body") or {}).get("ids") else ""}""" for q in waiting) + ". Nothing is lost: each is sent as soon as the program takes it.") if waiting else ""
+    return f"""{chips}{held}<div class="row">{C._dim(C._esc(counts))}<span class="grow"></span>{_program_btns(c, p, name)}</div><table class="cv-tbl"><tr>{heads}<th></th></tr>{"".join(row(d) for d in recs)}</table>{"" if recs else C._dim("it holds nothing yet")}<div id="cv-record-view"></div>"""
 
 def _dig(d, path: str):
     for k in path.split("."): d = d.get(k) if isinstance(d, dict) else None

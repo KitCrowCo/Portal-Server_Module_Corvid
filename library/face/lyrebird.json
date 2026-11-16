@@ -2,7 +2,7 @@
  "name": "Lyrebird",
  "icon": "&#x1F426;",
  "order": 37,
- "about": "Talk and listen: hold the microphone to talk, or the phone for a hands-free call; answers to spoken words are spoken.",
+ "about": "Talk and listen: type, hold the microphone to talk, or the phone for a hands-free call. Answers are spoken sentence by sentence while they are written; each keeps its recording to play again. How it speaks and listens is set on the right.",
  "profiles": [
   "default"
  ],
@@ -33,7 +33,8 @@
      },
      "inputs": {
       "system": "You are speaking aloud with the person. Answer in short spoken sentences: no lists, tables or code unless asked."
-     }
+     },
+     "speak_typed": true
     }
    ],
    "left": [
@@ -43,6 +44,10 @@
     }
    ],
    "right": [
+    {
+     "panel": "speech",
+     "title": "Speaking and listening"
+    },
     {
      "panel": "params",
      "title": "This conversation"

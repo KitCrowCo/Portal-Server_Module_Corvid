@@ -8,7 +8,7 @@ TESTS = {}   # provider id -> {"running": bool, "notes": [...], "result": {...}}
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({"corvid_res_sync": [_h_sync], "corvid_res_test": [_h_test], "corvid_res_test_all": [_h_test_all]})
+    C.IM.scripts.update({"corvid_res_sync": [_h_sync], "corvid_res_test": [_h_test], "corvid_res_test_all": [_h_test_all], "corvid_res_copy": [_h_copy], "corvid_res_remove": [_h_remove]})
 
 # --- Figures as text ---
 
@@ -47,13 +47,24 @@ async def p_resources(c) -> str:
         if "chat" not in m["facts"].get("capabilities", []): return '<span class="cv-dim" title="decode speed is a figure of chat models; this one does other work">n/a</span>'
         e = R.estimate(m["id"], g["id"])
         return f"""<span class="cv-dim" title="estimate from {C._esc(e.get("from", ""))}">~{_num(e["decode_tps"])}</span>""" if e else '<span class="cv-dim">-</span>'
+    def manage(m):
+        """Copy or move to a machine without a copy; remove one copy (the last only by its own button)."""
+        have, mid = {cp["grp"]: cp["name"] for cp in m["copies"]}, m["id"]
+        to = [g for g in machines if g["id"] not in have]
+        pick = f"""<select name="dst" class="module-select" style="width:auto">{"".join(f'<option value="{g["id"]}">{C._esc(g["name"])}</option>' for g in to)}</select>""" if to else ""
+        src = next(iter(have))
+        moves = f"""<form class="row" onsubmit="return false" id="cv-mv-{abs(hash(mid))}">{pick}{C._btn("Copy", "res_copy", "ui-btn cv-small", face=c.face["id"], mid=mid, src=src, include=f"#cv-mv-{abs(hash(mid))}", title="A copy sent straight from the machine that has it; checked once there")}{C._btn("Move", "res_copy", "ui-btn cv-small", face=c.face["id"], mid=mid, src=src, move="1", include=f"#cv-mv-{abs(hash(mid))}", title="Copied, checked, then removed where it was")}</form>""" if pick else ""
+        def rm(g, n):
+            last = len(have) == 1
+            return C._btn(f"""Remove {"the last copy" if last else "copy"} on {C._esc(next((x["name"] for x in machines if x["id"] == g), g))}""", "res_remove", "ui-btn cv-small", face=c.face["id"], mid=mid, grp=g, name=n, last="1" if last else "", confirm=f"""Remove the ONLY copy of {n}? Nothing else holds this model; it would have to be downloaded again.""" if last else f"""Remove the copy of {n} on that machine? Other copies stay.""")
+        return f"""<details class="cv-dim"><summary>manage</summary>{moves}<div class="row" style="flex-wrap:wrap">{"".join(rm(g, n) for g, n in have.items())}</div><div class="cv-dim">To bring a new model onto a machine: Settings &gt; Machines &gt; Files brought onto machines.</div></details>"""
     def mrow(m):
         fx, here = m["facts"], {cp["grp"] for cp in m["copies"]}
         names = ", ".join(sorted({cp["name"] for cp in m["copies"]}))
         kv = figs.get(m["id"], {}).get("kv_bytes_per_token_f16", {})
         cells = "".join(f"""<td{' class="cv-dim"' if g["id"] not in here else ""} title="{"a copy is here" if g["id"] in here else "no copy here: it would be carried first"}">{speed(m, g)}</td>""" for g in machines)
         unread = f"""<br><span class="cv-dim" title="{C._esc(fx["unread"])}">header not read (hover: why)</span>""" if fx.get("unread") else ""
-        return f"""<tr><td class="mono">{C._esc(names)}{unread}</td><td>{C._esc(str(fx.get("general.architecture") or "-"))}</td><td>{_num(fx.get("params_b"), "B")}{f' <span class="cv-dim">{fx["experts_used"]}/{fx["experts"]} experts</span>' if fx.get("experts") else ""}</td><td>{_num(fx.get("bpw"))}</td><td>{_num(round(m["size"] / 1e9, 1), "GB")}</td><td>{_fig(kv, "B") if kv else "-"}</td><td>{_num(fx.get("context_length"))}</td>{cells}</tr>"""
+        return f"""<tr><td class="mono">{C._esc(names)}{unread}{manage(m) if admin else ""}</td><td>{C._esc(str(fx.get("general.architecture") or "-"))}</td><td>{_num(fx.get("params_b"), "B")}{f' <span class="cv-dim">{fx["experts_used"]}/{fx["experts"]} experts</span>' if fx.get("experts") else ""}</td><td>{_num(fx.get("bpw"))}</td><td>{_num(round(m["size"] / 1e9, 1), "GB")}</td><td>{_fig(kv, "B") if kv else "-"}</td><td>{_num(fx.get("context_length"))}</td>{cells}</tr>"""
     mhead = f"""<tr><th>model (names it has)</th><th>architecture</th><th>parameters</th><th>bits/weight</th><th>size</th><th title="computed from the header for an f16 cache; to be verified by test">KV per token</th><th>trained context</th>{"".join(f'<th>{C._esc(g["name"])} t/s</th>' for g in machines)}</tr>"""
     def path(a, b):
         if a["id"] == b["id"]: return '<td class="cv-dim">-</td>'
@@ -76,7 +87,31 @@ def tests_html() -> str:
 
 # --- Handlers ---
 
+def _p(gid: str) -> dict: return C.AV.lib.get("provider", gid)
+
+async def _h_copy(request, payload, imr):
+    """A copy (or a move: copy, check, then remove where it was) in the background, followed on this page."""
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin copies or moves models.", True), "cv-msg")
+    R, mid, src, dst = C.AV.resources, payload["mid"], _p(payload["src"]), _p(payload["dst"])
+    name = next(cp["name"] for cp in R.copies(mid) if cp["grp"] == src["id"])
+    TESTS[f"model {name}"] = t = {"running": True, "notes": [f"""{"moving" if payload.get("move") else "copying"} to {dst.get("name") or dst["id"]}"""]}
+    async def go():
+        try:
+            got = await R.copy(mid, src, name, dst, t["notes"].append)
+            if payload.get("move") and got["copied"]: t["notes"].append(f"""removed where it was: {(await R.remove(mid, src, name))}""")
+        except C.PROV.ProviderError as e: t["notes"].append(f"stopped: {e}")
+        t["running"] = False
+    asyncio.create_task(go())
+    return await C._refresh(request, imr, payload["face"], C._note(f"""{"Moving" if payload.get("move") else "Copying"} {C._esc(name)}: this page follows it."""))
+
+async def _h_remove(request, payload, imr):
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin removes models.", True), "cv-msg")
+    try: got = await C.AV.resources.remove(payload["mid"], _p(payload["grp"]), payload["name"], bool(payload.get("last")))
+    except C.PROV.ProviderError as e: got = {"removed": False, "why": str(e)}
+    return await C._refresh(request, imr, payload["face"], C._note(f"""Removed: {got["freed_gb"]} GB freed.""" if got["removed"] else f"""Not removed: {got["why"]}""", not got["removed"]))
+
 async def _h_sync(request, payload, imr):
+    C.PROV.forget()   # asked by a person: machines that were silent are tried again now
     got = await C.AV.resources.sync()
     bad = [f"""{r["group"]}: {r["error"]}""" for r in got if r.get("error")]
     return await C._refresh(request, imr, payload["face"], C._note("Read again." + (" Not reached: " + "; ".join(bad) if bad else ""), bool(bad)))

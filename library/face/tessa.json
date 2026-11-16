@@ -61,8 +61,9 @@
    "main": [
     {
      "panel": "runs",
-     "title": "Agents: a model that uses pipelines as tools",
+     "title": "Agents: tasks worked with tools until finished; what they propose waits for review",
      "pipelines": [
+      "agent_task",
       "agent_turn",
       "web_research"
      ],
@@ -70,6 +71,10 @@
     }
    ],
    "right": [
+    {
+     "panel": "review",
+     "title": "Proposed changes to review"
+    },
     {
      "panel": "library",
      "title": "Modes",

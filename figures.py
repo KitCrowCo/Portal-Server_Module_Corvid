@@ -105,7 +105,7 @@ async def _fits_html(face_id: str, p: dict, assets: list, admin: bool) -> str:
             try: return a, await C.PROV.machine(p, "POST", "/plan", {"capability": a["capabilities"][0], "model": a["name"]}, timeout=60.0), ""
             except C.PROV.ProviderError as e: return a, None, C.older(e, "say what a model would take")
     got = await asyncio.gather(*(one(a) for a in assets if _starts(a)))
-    chip = {"yes": ("cv-ok", "fits"), "yes_if": ("cv-mid", "fits if changed"), "no": ("cv-bad", "does not fit")}
+    chip = {"yes": ("cv-ok", "fits"), "wait": ("cv-mid", "fits when its work in progress ends"), "yes_if": ("cv-mid", "fits if changed"), "no": ("cv-bad", "does not fit")}
     def row(a, pl, err):
         if not pl: return f"""<tr><td class="mono">{C._esc(a["name"])}</td><td colspan="4">{C._note(err, True)}</td></tr>"""
         ways = "".join(C._btn(C._esc(w["label"]), "fits_apply", "ui-btn cv-small", face=face_id, pid=p["id"], set=json.dumps(w["set"]), confirm=f"""Change this machine's settings so it fits? {w.get("cost", "")}""") for w in pl.get("ways", []) if admin and w.get("fits") and not w.get("auto") and w.get("set"))

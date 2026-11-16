@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse
 
 MODULE_META = {"label": "Corvid", "icon": "&#x1F426;", "description": "Faces of Aviary: converse, hand off work, see and steer what runs", "persistence": "user"}
 router = APIRouter(redirect_slashes=False)
-ENV, UI, BI, WS, IM, TM, CM, AV, PROV, ROLES, DATA, _P = {}, None, None, None, None, None, None, None, None, None, None, "/module/corvid"
+ENV, UI, BI, WS, IM, TM, CM, AV, PROV, ROLES, SEEN, DATA, _P = {}, None, None, None, None, None, None, None, None, None, None, None, "/module/corvid"
 LIVE, _STATE = ("running", "stopping"), {"done": "cv-ok", "running": "cv-mid", "stopping": "cv-mid", "interrupted": "cv-mid", "next": "cv-mid", "held": "cv-bad", "failed": "cv-bad", "unplaced": "cv-bad"}
 REGIONS = {"main": "cv-workspace", "left": "cv-left", "right": "cv-right"}
 CM_OPTS, CMS = {}, {}   # the chat interface's settings in Corvid, and one chat interface per face setting that differs from them
@@ -26,7 +26,7 @@ def _beside(name: str):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
-BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf", "resources_view")}   # media: gallery and voice; assets: what providers hold (assets, records, graph); machines: each provider's programs, services, locations and own code; figures: what runs measured (chart, usage); shelf: providers, bindings, guide, limits and the library
+BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf", "resources_view", "needs_view", "prompts_view", "loading_view", "status_view")}   # media: gallery and voice; assets: what providers hold (assets, records, graph); machines: each provider's programs, services, locations and own code; figures: what runs measured (chart, usage); shelf: providers, bindings, guide, limits and the library
 MEDIA, ASSETS, MACHINES, FIGURES, SHELF = BESIDE["media"], BESIDE["assets"], BESIDE["machines"], BESIDE["figures"], BESIDE["shelf"]
 
 # --- Parts ---
@@ -81,15 +81,18 @@ def _group(fields: list):
 
 # --- What providers offer (asked for at most every few seconds, all at once) ---
 
-_OFFERS = {"t": 0.0, "rows": []}
+OFFER_S = 30.0   # what a machine offers is asked again in the background once its last answer is this old (Aviary's seen); nothing waits for it
 
-async def _offers() -> list:
-    """[{"p": provider, "assets": [its assets], "error": why it did not answer}] for every provider in the library."""
-    async def one(p):
-        try: return {"p": p, "assets": await PROV.assets(p, timeout=4.0), "error": "", "down": False}
-        except PROV.ProviderError as e: return {"p": p, "assets": [], "error": str(e), "down": isinstance(e, PROV.Unreachable)}
-    if time.time() - _OFFERS["t"] > 5: _OFFERS.update(t=time.time(), rows=list(await asyncio.gather(*(one(p) for p in AV.lib.list("provider")))))
-    return _OFFERS["rows"]
+async def _offers() -> list: return _offers_now()
+
+def _offers_now() -> list:
+    """[{"p": provider, "assets": what it last said it offers, "error": why the last ask failed, "down": it was not reached, "pending": never answered yet, "age": how old the answer is, "asking"}] for every provider in the library, from what each last answered (Aviary's seen, kept across restarts). Nothing here waits on a machine: one asked again shows its last answer meanwhile."""
+    def row(p):
+        r = AV.seen.get(f"""{p["id"]}:assets""", lambda: PROV.assets(p, timeout=8.0), OFFER_S)
+        return {"p": p, "assets": r["value"] or [], "error": r["error"], "down": r["away"], "pending": not r["t"] and not r["error"], "age": SEEN.age(r), "asking": r["asking"]}
+    return [row(p) for p in AV.lib.list("provider")]
+
+def _recheck(pid: str = ""): AV.seen.forget(f"{pid}:" if pid else "")   # after a change on a machine (an install, a copy, a new connection): asked again on the next look
 
 def _mine(request, offers: list) -> list: return [{**o, "assets": [a for a in o["assets"] if AV.access.allowed(AV.lib, _user(request), o["p"]["id"], a["name"])]} for o in offers]   # what providers offer, less what a pool keeps from this person
 def _usable(request, pid: str, asset: str) -> bool: return AV.access.allowed(AV.lib, _user(request), pid, asset)
@@ -124,8 +127,8 @@ def older(e: Exception, what: str) -> str:
 
 def _unreached(offers: list) -> str:
     """Machines not answering now (asleep, off, away) in one quiet line: what they offer is left out, nothing else is held up. Any other answer from a machine (a fault) stays a warning."""
-    down = [o["p"].get("name") or o["p"]["id"] for o in offers if o.get("down")]
-    return (_dim(f"""Not answering now, so left out until they do: {_esc(", ".join(down))}""") if down else "") + "".join(_note(o["error"], True) for o in offers if o["error"] and not o.get("down"))
+    down, asked = [o["p"].get("name") or o["p"]["id"] for o in offers if o.get("down")], [o["p"].get("name") or o["p"]["id"] for o in offers if o.get("pending")]
+    return (_dim(f"""Still being asked (shown when this opens again): {_esc(", ".join(asked))}""") if asked else "") + (_dim(f"""Not answering now, so left out until they do (tried again after a while, longer while they stay silent): {_esc(", ".join(down))}""") if down else "") + "".join(_note(o["error"], True) for o in offers if o["error"] and not o.get("down"))
 def _all_roles() -> dict:
     """Every role any pipeline in the library names, with what they say of it together: the capabilities any of them needs, every fact any of them works out for its cases, what each says it is for."""
     out = {}
@@ -171,10 +174,12 @@ def _code_steps(plan: dict) -> list:
     for st in plan.get("steps", []): out += ([st] if st.get("type") == "python" else []) + _code_steps(st) + _code_steps((st.get("config") or {}).get("plan") or {})
     return out
 def _param_fields(pl: dict, assets: dict = None) -> list:
-    """A pipeline's parameters as form fields. "pick_from": [[value, label]] a fixed choice; "pick": <library kind> makes one a choice among that kind's objects (a space, a prompt, ...), with "many": true a tick list of them. "type": "options" with "of": <role> stands for the options the asset filling that role lists for its own program: one field each (_option_fields). assets: {role: that asset, as its provider lists it} (_role_assets)."""
+    """A pipeline's parameters as form fields. "pick_from": [[value, label]] a fixed choice; "pick": <library kind> makes one a choice among that kind's objects (a space, a prompt, ...), with "many": true a tick list of them. "pick_assets": <capability> a tick list of what the machines offer under that capability (LoRAs: "lora"), by name. "type": "options" with "of": <role> stands for the options the asset filling that role lists for its own program: one field each (_option_fields). assets: {role: that asset, as its provider lists it} (_role_assets)."""
     picks = lambda p: [(o["id"], o.get("name") or o["id"]) for o in AV.lib.list(p["pick"])]
     def one(k, p):
         if p.get("pick_from"): return [BI.SettingField(k, p.get("label") or k, "select", default=p.get("default"), options=[tuple(o) for o in p["pick_from"]], hint=p.get("hint", ""))]   # a fixed choice: [[value, label], ...]
+        if p.get("type") == "mask": return []   # drawn over its picture by _masks, not a field of its own
+        if p.get("pick_assets"): return [BI.SettingField(k, p.get("label") or k, "checklist", default=p.get("default") or [], options=sorted({(x["name"], x["name"], "on " + ", ".join(sorted(o["p"].get("name") or o["p"]["id"] for o in _offers_now() for y in o["assets"] if y["name"] == x["name"]))) for o in _offers_now() for x in o["assets"] if p["pick_assets"] in (x.get("capabilities") or [])}), hint=p.get("hint", "") or f"""What the machines that answer offer as {p["pick_assets"]}.""")]   # files a machine offers by name (LoRAs, voices ...), ticked instead of typed
         if p.get("pick") and p.get("many"): return [BI.SettingField(k, p.get("label") or k, "checklist", default=p.get("default") or [], options=[(o["id"], o.get("name") or o["id"], o.get("about", "")) for o in AV.lib.list(p["pick"])], hint=p.get("hint", ""))]   # several of a kind, ticked
         return [BI.SettingField(k, p.get("label") or k, "select" if p.get("pick") else _FIELD.get(p.get("type"), "text"), default=p.get("default"), options=([("", "(none)")] if p.get("default") == "" else []) + picks(p) if p.get("pick") else None, hint=p.get("hint", ""), step=1 if p.get("type") == "integer" else None)]   # a pick whose default is empty may be left unchosen
     return [f for k, p in (pl.get("params") or {}).items() for f in (_option_fields(k, (assets or {}).get(p.get("of")) or {}) if p.get("type") == "options" else one(k, p))]
@@ -222,8 +227,9 @@ def _about(r) -> str:
 def _run_row(face_id: str, r) -> str:
     v, st = r.view(), r.meta["state"]
     acts = _btn("Open", "run_view", id=r.id) + (_btn("Stop", "run_stop", face=face_id, id=r.id, title="No further steps start; those working finish") + _btn("Stop now", "run_stop", "ui-btn cv-danger", face=face_id, id=r.id, now="1", title="Steps working are cut off too; what they had not kept is done again if it goes on") if st in LIVE else (_btn("Go on", "run_go", face=face_id, id=r.id) if st != "done" else "") + _btn("Again", "run_again", face=face_id, id=r.id, title="A new run with the same inputs: syncs the same files again, asks the same again") + _btn("&#x2715;", "run_remove", "ui-btn cv-small", face=face_id, id=r.id, confirm="Remove this run and its records?"))
-    info = " | ".join(x for x in (f"""{len(r.plan["steps"])} steps""" if st == "done" else f"""{len(v["done"])} of {len(r.plan["steps"])} steps""", ", ".join(v["busy"]), _esc(r.meta.get("error", ""))[:200], _when(r.meta["created"]), _esc(r.meta.get("owner", ""))) if x)
-    return f"""<div class="list-row"><div class="row"><b>{_esc(r.plan.get("name") or r.id)}</b><span class="chip {_STATE.get(st, "")}">{_esc(st)}</span><span class="grow">{_esc(_about(r))}</span>{acts}</div>{_dim(info)}</div>"""
+    info = " | ".join(x for x in (f"""{len(r.plan["steps"])} steps""" if st == "done" else f"""{len(v["done"])} of {len(r.plan["steps"])} steps""", ", ".join(v["busy"]), _when(r.meta["created"]), _esc(r.meta.get("owner", ""))) if x)
+    err = f"""<div class="cv-bad" style="white-space:pre-wrap;overflow-wrap:anywhere">{_esc(r.meta["error"])}</div>""" if r.meta.get("error") else ""   # in full: what stands in the way is the part worth reading
+    return f"""<div class="list-row"><div class="row"><b>{_esc(r.plan.get("name") or r.id)}</b><span class="chip {_STATE.get(st, "")}">{_esc(st)}</span><span class="grow">{_esc(_about(r))}</span>{acts}</div>{_dim(info)}{err}</div>"""
 
 def _run_list(request, face: dict, key: str) -> str:
     """The runs this person may see here (their own; an admin: everyone's), of the groups the panel shows, newest first. Polls itself while one is under way."""
@@ -257,7 +263,8 @@ async def _run_form_html(request, face_id: str, pid: str, key: str, picked: dict
     items = next((k for k, p in params.items() if p.get("type") == "items"), None)
     fm = AV.space(values[params[items]["space_from"]])[0] if items else None
     role_level = show.get("roles", show.get("*", "shown"))
-    roles = "" if role_level == "fixed" else _exposed(_role_fields(pl.get("roles") or {}, offers, "(as the profile says)"), {r: role_level for r in pl.get("roles") or {}}, _role_values(pins or {}), "r_", "cv-run-f")
+    levels = {r: show.get(f"role.{r}", role_level) for r in pl.get("roles") or {}}   # "role.<name>": one role's own level (a role the face fills from elsewhere is "fixed")
+    roles = "" if all(v == "fixed" for v in levels.values()) else _exposed(_role_fields(pl.get("roles") or {}, offers, "(placed when it starts)"), levels, _role_values(pins or {}), "r_", "cv-run-f")
     code, sure = _code_steps(pl), ""
     if code and not {"python" if _free_code(pl) else "python_fixed"} <= set(_may(request)): sure = _note("This pipeline runs " + ("Python code of your own choosing" if _free_code(pl) else "the Python code written into it") + ", and you are not among those who may on this portal. The owner decides who may: Settings, Limits.", True)
     elif code and not _free_code(pl): sure = _dim("Runs the Python code written into this pipeline: " + ", ".join(st["id"] for st in code) + ".") + "".join(f"""<details><summary class="cv-dim">step {_esc(st["id"])}: the code</summary><div class="quote-block mono cv-log">{_esc(st["config"]["script"])}</div></details>""" for st in code)
@@ -265,18 +272,62 @@ async def _run_form_html(request, face_id: str, pid: str, key: str, picked: dict
         shown = "".join(f"""<details><summary class="cv-dim">step {_esc(st["id"])}: the code</summary><div class="quote-block mono cv-log">{_esc((st.get("config") or {}).get("script") or "given when it runs (a parameter or a file)")}</div></details>""" for st in code)
         sure = f"""<div class="cv-err">This pipeline runs Python code as the portal itself: it can read, change and delete anything the portal can, and reach the network. Nothing limits it once started.{shown}<label><input type="checkbox" name="sure" value="1"> I have looked at what it runs and want it to run</label></div>"""
     upload = f"""<form class="cv-form" hx-post="{_P}/upload" hx-encoding="multipart/form-data" hx-target="#cv-run-form" hx-swap="innerHTML"><b>Bring files into {_esc(AV.lib.get("space", values[params[items]["space_from"]]).get("name") or values[params[items]["space_from"]])}</b>{_dim("From this computer, into a folder of the space; they are then ticked above.")}<input type="hidden" name="face" value="{_esc(face_id)}"><input type="hidden" name="pid" value="{_esc(pid)}"><input type="hidden" name="key" value="{_esc(key)}"><input type="hidden" name="space" value="{_esc(values[params[items]["space_from"]])}"><input type="hidden" name="field" value="{_esc(items)}">{_dim("Into the folder ticked here (the space itself when none is):")}{fm.folder_picker_html()}<div class="row"><input name="new_folder" class="module-select grow" placeholder="a new folder inside it (optional)"></div><div class="row"><input type="file" name="files" multiple class="module-select grow"><button type="submit" class="ui-btn">Upload</button></div></form>""" if items else ""
-    return f"""<form class="cv-form" id="cv-run-f" onsubmit="return false"><div class="row"><b class="grow">{_esc(pl.get("name") or pl["id"])}</b>{_btn("Start", "run_start", face=face_id, id=pl["id"], key=key, include="#cv-run-f")}{_btn("Close", "run_form", face=face_id, close="1")}</div>{_dim(_esc(pl.get("objective", "")))}{_setup_row(face_id, pl, key, setup)}{_exposed(_param_fields(pl, assets), _levels(show, params), _spread(values, params), "p_", "cv-run-f", fm)}{_unreached(offers) if pl.get("roles") else ""}{roles}{sure}</form>{upload}"""
+    return f"""<form class="cv-form" id="cv-run-f" onsubmit="return false"><div class="row"><b class="grow">{_esc(pl.get("name") or pl["id"])}</b><label class="cv-dim" title="Started with priority: a machine whose memory is held by other work stops giving that work new requests, so this starts as soon as what it is doing now has ended (without it, the machine waits up to its longest wait first - Asio, Loading)"><input type="checkbox" name="first" value="1"> go first</label>{_btn("Start", "run_start", face=face_id, id=pl["id"], key=key, include="#cv-run-f")}{_btn("Close", "run_form", face=face_id, close="1")}</div>{_dim(_esc(pl.get("objective", "")))}{_setup_row(face_id, pl, key, setup)}{_exposed(_param_fields(pl, assets), _levels(show, params), _spread(values, params), "p_", "cv-run-f", fm)}{_masks(params, values, show)}{_unreached(offers) if pl.get("roles") else ""}{roles}{sure}</form>{upload}"""
+
+def _masks(params: dict, values: dict, show: dict) -> str:
+    """Each "mask" parameter as a drawing over the picture its "over" parameter picked: white is painted again, the rest is kept. The drawing travels as a PNG data URI in a hidden field, so the form gathers it like any other value."""
+    out = ""
+    for k, p in params.items():
+        if p.get("type") != "mask" or show.get(k) == "fixed": continue
+        cid, space = f"cv-mask-{k}", values.get(params[p["over"]].get("space_from", ""), "media")
+        out += f"""<div class="cv-form"><b>{_esc(p.get("label") or k)}</b>{_dim(_esc(p.get("hint", "Paint over what should change. White is painted again; the rest of the picture is kept.")))}
+               <div class="row"><label class="cv-dim">brush <input type="range" min="4" max="160" value="40" id="{cid}-size"></label><button type="button" class="ui-btn cv-small" onclick="cvMask.clear('{cid}')">Clear</button><button type="button" class="ui-btn cv-small" onclick="cvMask.erase('{cid}', this)">Erase</button></div>
+               <div style="position:relative;display:inline-block;max-width:100%"><img id="{cid}-img" style="max-width:100%;display:block" alt=""><canvas id="{cid}" style="position:absolute;left:0;top:0;width:100%;height:100%;opacity:.55;cursor:crosshair;touch-action:none"></canvas></div>
+               <input type="hidden" name="p_{k}" id="{cid}-v"><span class="cv-dim" id="{cid}-none">Pick the picture above first.</span>
+               <script>cvMask.init("{cid}", "p_{p["over"]}", "{_P}/media/{quote(space)}/")</script></div>"""
+    return (_MASK_JS + out) if out else ""
+
+_MASK_JS = """<script>window.cvMask = window.cvMask || {
+  init(id, over, base) {
+    const cv = document.getElementById(id), img = document.getElementById(id + "-img"), val = document.getElementById(id + "-v"), none = document.getElementById(id + "-none"), form = cv.closest("form");
+    const pick = () => { const c = form.querySelector('[name="' + over + '"]:checked') || form.querySelector('[name="' + over + '"]'), v = c ? c.value : ""; if (!v.startsWith("[")) return v; try { return JSON.parse(v).find(x => /\\.(png|jpe?g|webp|gif|bmp)$/i.test(x)) || ""; } catch (e) { return ""; } };
+    const load = () => { const p = pick(); if (!p) return; none.style.display = "none"; img.onload = () => { cv.width = img.naturalWidth; cv.height = img.naturalHeight; const x = cv.getContext("2d"); x.fillStyle = "#000"; x.fillRect(0, 0, cv.width, cv.height); val.value = ""; }; img.src = base + p.split("/").map(encodeURIComponent).join("/"); };
+    let last = pick();
+    form.addEventListener("change", e => { if (e.target.name === over) { last = pick(); load(); } });
+    const watch = setInterval(() => { if (!document.body.contains(cv)) return clearInterval(watch); const p = pick(); if (p !== last) { last = p; load(); } }, 700);   // a tree picker writes its hidden value without a change event
+    let down = false;
+    const at = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; };
+    const dot = e => { if (!down || !cv.width) return; const x = cv.getContext("2d"), [px, py] = at(e), s = document.getElementById(id + "-size").value * cv.width / cv.getBoundingClientRect().width; x.fillStyle = cv.dataset.erase ? "#000" : "#fff"; x.beginPath(); x.arc(px, py, s / 2, 0, 7); x.fill(); };
+    cv.addEventListener("pointerdown", e => { down = true; cv.setPointerCapture(e.pointerId); dot(e); });
+    cv.addEventListener("pointermove", dot);
+    cv.addEventListener("pointerup", () => { down = false; val.value = cv.toDataURL("image/png"); });
+    load();
+  },
+  clear(id) { const cv = document.getElementById(id), x = cv.getContext("2d"); x.fillStyle = "#000"; x.fillRect(0, 0, cv.width, cv.height); document.getElementById(id + "-v").value = ""; },
+  erase(id, b) { const cv = document.getElementById(id); cv.dataset.erase = cv.dataset.erase ? "" : "1"; b.textContent = cv.dataset.erase ? "Paint" : "Erase"; }
+};</script>"""
 
 async def _h_run_form(request, payload, imr):
     if payload.get("close"): return imr.oob("", "cv-run-form")
     return imr.oob(await _run_form_html(request, payload["face"], payload["id"], payload.get("key", "")), "cv-run-form")
 
+CHOSEN: dict = {}   # name -> fn(request) -> value: what a person has chosen on a panel (prompts_view: "prompt"), for a run form whose spec says "inputs_from": {input: name}
+
 async def _run_given(request, payload: dict, pl: dict, face: dict) -> tuple:
     """(inputs, pins) as a submitted run form holds them: what the form did not hold is the panel's own value, else the pipeline's default."""
     spec, held, params, pins = _run_spec(payload), _held(payload, "p_"), pl.get("params") or {}, _picked(payload, pl.get("roles") or {}, "r_")
     assets = _role_assets(pl, _mine(request, await _offers()), face.get("profiles", []), pins)
-    form = _gathered({k: v for k, v in _group(_param_fields(pl, assets)).parse(payload, "p_").items() if k in held}, params, assets)
-    return {**{k: v for k, v in spec.get("inputs", {}).items() if k in params}, **{k: v for k, v in form.items() if v not in ("", None, {}, [])}}, pins
+    form = {**_gathered({k: v for k, v in _group(_param_fields(pl, assets)).parse(payload, "p_").items() if k in held}, params, assets), **{k: payload.get(f"p_{k}", "") for k, p in params.items() if p.get("type") == "mask"}}   # a drawn mask is its own hidden field (_masks), not one of the form's fields
+    given, chosen_pins = _spec_given(request, spec, pl)
+    out = {**given, **{k: v for k, v in form.items() if v not in ("", None, {}, [])}}
+    for k, why in (spec.get("requires") or {}).items():   # what a panel says must be there before its run starts (Sunbird: the chosen prompt's encoding - painting there never encodes)
+        if out.get(k) in ("", None, [], {}): raise ValueError(why)
+    return out, {**chosen_pins, **pins}   # who fills a role: the form's choice, else the panel's
+
+def _spec_given(request, spec: dict, pl: dict) -> tuple:
+    """(inputs, pins) a panel's spec gives a run of pl: its fixed "inputs", then what is chosen elsewhere on the face ("inputs_from", "pins_from": the prompt chosen on the left, its own encoder), as it stands at this moment."""
+    params, roles_ = pl.get("params") or {}, pl.get("roles") or {}
+    return {**{k: v for k, v in spec.get("inputs", {}).items() if k in params}, **{k: CHOSEN[src](request) for k, src in spec.get("inputs_from", {}).items() if k in params}}, {r: v for r, src in spec.get("pins_from", {}).items() if r in roles_ and (v := CHOSEN[src](request))}
 
 async def _h_run_setup(request, payload, imr):
     """A saved set-up loaded into the run form, the form saved as one, or one removed. Saving over or removing someone else's is an admin's to do; the library keeps the version before every save and removal."""
@@ -301,7 +352,7 @@ async def _h_run_start(request, payload, imr):
     if _free_code(pl) and not payload.get("sure"): return imr.oob(_note("Not started: it runs Python code, and the box saying you have looked at it is not ticked.", True), "cv-msg")
     try:
         given, pins = await _run_given(request, payload, pl, face)
-        rid = await AV.start(pl, given, owner=_user(request), profiles=face.get("profiles", []), pins=pins, may=_may(request))
+        rid = await AV.start(pl, given, owner=_user(request), profiles=face.get("profiles", []), pins=pins, priority=1 if payload.get("first") else 0, may=_may(request))
     except ValueError as e: return imr.oob(_note(f"Not started: {e}", True), "cv-msg")
     return await _refresh(request, imr, face["id"], _note(f"Started as {rid}."))
 
@@ -333,7 +384,7 @@ def _run_view(r) -> str:
     v, have = r.view(), set(r.data)
     nxt, kept = set(v["course"][0]) if v["course"] else set(), {unquote(f.stem) for f in (r.dir / "kept").glob("*.json")}
     def where(s): return "done" if "@" + s["id"] in have or (r.meta["state"] == "done" and s["id"] not in v["unreached"]) else "running" if s["id"] in v["busy"] else "unreached" if s["id"] in v["unreached"] else "next" if s["id"] in nxt else "waiting"   # a finished run read back from disk has only what its plan kept: its other steps were done all the same
-    bound = "".join(f"""<div class="cv-dim"><b>{_esc(role)}</b>: <span class="mono">{_esc(b.get("asset"))}</span> on {_esc(b.get("provider"))}. {_esc(b.get("will", ""))}</div>""" for role, b in (r.meta.get("bound") or {}).items())
+    bound = "".join(f"""<div class="cv-dim"><b>{_esc(role)}</b>: <span class="mono">{_esc(b.get("asset"))}</span> on {_esc(b.get("provider"))}. {_esc(b.get("will", ""))}</div>""" for role, b in (r.meta.get("bound") or {}).items() if b)
     steps = "".join(f"""<tr><td class="mono">{_esc(s["id"])}</td><td>{_esc(s["type"])}</td><td class="{_STATE.get(where(s), "")}">{where(s)}</td><td>{"kept" if "@" + s["id"] in kept else ""}</td></tr>""" for s in r.plan["steps"])
     start = set(r.plan.get("params") or {}) | set(r.plan.get("data") or {})
     keys = "".join(f"""<tr><td class="mono">{_esc(k)}</td><td>{_esc(_shown(val)[:400])}</td></tr>""" for k, val in r.data.items() if not k.startswith("@") and k not in start)
@@ -392,7 +443,7 @@ def _stop_vals(cid: str) -> dict: return {"type": "corvid_stop", "cid": cid, "lv
 
 async def p_conversation(c) -> str:
     t = _current(c.request, c.face, c.tab)
-    head = f"""<b>{_esc(t["title"])}</b>"""
+    head = f"""<b>{_esc(t["title"])}</b> {BESIDE["status_view"].prepare(c.face["id"], t["id"])}"""
     return f"""<div class="cv-chat">{_cm(c.face["id"]).shell(t["id"], t["messages"], user=c.request.state.user, header_html=head, is_working=_working(t), stop_intent=_stop_vals(t["id"]))}</div>"""
 
 async def p_conversations(c) -> str:
@@ -405,9 +456,11 @@ async def p_roles(c) -> str:
     conv, t = _conv_spec(c.face), _current(c.request, c.face, c.tab)
     pl, offers = AV.lib.get("pipeline", _pipe(conv, t)) if AV.lib.has("pipeline", _pipe(conv, t)) else None, _mine(c.request, await _offers())
     if not pl: return _no_pipelines()
+    NV = BESIDE["needs_view"]
+    got = {r: await NV.now(pl["id"], r, need, _user(c.request), c.face.get("profiles", [])) for r, need in (pl.get("roles") or {}).items()}
     def usual(r):
-        cs = _cands(r, c.face.get("profiles", []))
-        return "not pinned: " + ("; ".join((x.get("asset") or "any of the pool " + x.get("pool", "?")) + (" when " + x["when"] if x.get("when") else "") for x in cs) if cs else "nothing yet - set it in Settings")
+        g = got[r]
+        return "placed when it starts (being placed now ...)" if g.get("pending") else "placed when it starts: nothing can do it now" if g.get("error") else f"""placed when it starts (now: {g["asset"]} on {(AV.lib.get("provider", g["provider"]) if AV.lib.has("provider", g["provider"]) else {}).get("name") or g["provider"]})"""
     fields = _role_fields(pl.get("roles") or {}, offers, "")
     for f in fields: f.options, f.hx_intent, f.hx_target = [("", usual(f.name)), *f.options[1:]] if f.type == "select" else f.options, "corvid_pin", "none"
     return f"""{_unreached(offers)}<form onsubmit="return false"><input type="hidden" name="cid" value="{_esc(t["id"])}"><input type="hidden" name="pipeline" value="{_esc(pl["id"])}">{_group(fields).render(_role_values(_pins(conv, t)), name_prefix="r_")}</form>{_dim("A choice here is a pin: it holds for this conversation and nothing switches it.")}"""
@@ -555,18 +608,25 @@ async def _h_msg_edit_save(request, payload, imr):
         await _shown_everywhere(t, user)
     return imr.oob(_msgs_html(t, user), "cm-msgs-" + t["id"])
 
+def _turn_inputs(spec: dict, t: dict, user: str, think: bool = False) -> dict:
+    """A turn's inputs: the face's and the conversation's values, the talk so far, and its session - a machine that keeps a model's state per piece of work keeps this conversation's apart from the others."""
+    return {**_base(spec, t), **t.get("inputs", {}), "messages": [{"role": m["role"], "content": m["content"]} for m in t["messages"] if m["role"] in ("user", "assistant")], **({"think": True} if think else {}), **({"session": f"""{user}-{t["id"]}"""} if "session" in (AV.lib.get("pipeline", _pipe(spec, t)).get("params") or {}) else {})}
+
 async def _turn(user: str, t: dict, think: bool, may: list, spoken: bool = False):
     """One turn, for a talk whose last message is the person's: the face's pipeline runs with the talk so far and the inputs that hold for it (the face's, then the conversation's own), what its steps report is shown as it comes, and its answer (or why there is none) joins the talk with ways to open the run and to have it answered again."""
     face, cid, seen = AV.lib.get("face", t["face"]), t["id"], {"text": "", "thinking": "", "sent": 0.0}
     spec, cm = _conv_spec(face), _cm(t["face"])
     async def push(html_): await WS.send_personal_message(html_, user)
+    sp = MEDIA.Speaker(user, t, face, spec, uuid.uuid4().hex[:8], may) if MEDIA.speaks(spec, t, spoken) else None   # the answer is said sentence by sentence while it is written
     def watch(step, ev):
         if ev.get("type") not in ("text", "thinking"): return
         seen[ev["type"]] += ev["text"]
+        if sp and ev["type"] == "text": sp.feed(ev["text"])
         if time.time() - seen["sent"] > 0.12: seen["sent"] = time.time(); asyncio.ensure_future(push(cm.stream_content_html(cid, seen["text"], seen["thinking"][-2000:])))
-    inputs = {**_base(spec, t), **t.get("inputs", {}), "messages": [{"role": m["role"], "content": m["content"]} for m in t["messages"] if m["role"] in ("user", "assistant")], **({"think": True} if think else {}), **({"session": f"{user}-{cid}"} if "session" in (AV.lib.get("pipeline", _pipe(spec, t)).get("params") or {}) else {})}   # session: a machine that keeps a model's state per piece of work keeps this conversation's apart from the others
+    inputs = _turn_inputs(spec, t, user, think)
     try: rid = await AV.start(_pipe(spec, t), inputs, owner=user, profiles=face.get("profiles", []), pins=_pins(spec, t), watch=watch, may=may, case=face.get("case"))
     except (ValueError, KeyError) as e:
+        if sp: sp.cancel()
         t["messages"].append(note := _msg("system", f"No answer: {e}"))
         _talk_save(user, {**t, "changed": time.time()})
         return await push(cm.append_message_html(cid, note, viewer_name=user) + cm.working_hide_html(cid))
@@ -578,7 +638,8 @@ async def _turn(user: str, t: dict, think: bool, may: list, spoken: bool = False
     t["messages"].append({**out, "id": mid})
     _talk_save(user, {**t, "pending": "", "changed": time.time()})
     await push(cm.append_message_html(cid, t["messages"][-1], viewer_name=user) + cm.stream_clear_html(cid) + cm.working_hide_html(cid) + (f"""<div id="cv-run-view" hx-swap-oob="innerHTML">{_run_view(r)}</div>""" if state != "done" else ""))
-    if state == "done" and spec.get("speak") and (spoken or spec.get("speak_typed")): asyncio.create_task(MEDIA.say(user, t, mid, t["messages"][-1]["content"], may))   # an answer to spoken words is spoken; "speak_typed" speaks every answer
+    if sp and state == "done": asyncio.create_task(MEDIA.spoken(user, t, mid, sp, t["messages"][-1]["content"]))   # what is left is said; the joined recording stays on the answer, for its player
+    elif sp: sp.cancel()
 
 def _office(): return ENV["tools"].get("office_files") if hasattr(ENV["tools"].get("office_files"), "md_to_docx") else None   # the portal's Office Files tool, when it is installed and writes Word files
 
@@ -608,7 +669,7 @@ async def _h_msg_delete(request, payload, imr):
             await _shown_everywhere(t, user)
     return imr.oob("", f"""cm-msg-{payload["id"]}""", swap="delete")
 
-PANELS = {"providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources}
+PANELS = {"needs": BESIDE["needs_view"].p_needs, "status": BESIDE["status_view"].p_status, "loading": BESIDE["loading_view"].p_loading, "prompts": BESIDE["prompts_view"].p_prompts, "prompt": BESIDE["prompts_view"].p_prompt, "make": BESIDE["prompts_view"].p_make, "latest": BESIDE["prompts_view"].p_latest, "progress": BESIDE["prompts_view"].p_progress, "providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "speech": MEDIA.p_speech, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources}
 
 # --- The face shell: faces are tabs; the active one's panels fill the workspace and the two side toolbars ---
 
@@ -619,9 +680,20 @@ def _tabs(state: dict) -> dict:
     if state.get("active") not in state["tabs"]: state["active"] = faces[0]["id"]
     return state
 
+SLOW_S = 0.5   # a panel slower than this is named in the server log
+INLINE = {"conversation"}   # panels drawn with the page; every other panel is drawn after it, on its own, so nothing on a page waits for a slow one ("inline": true on a panel's spec draws it with the page too)
+
+def _later(face_id: str, vid: str, region: str, n: int, host: str) -> str:
+    """A panel's place, filled as soon as the page is shown: it asks for the panel by itself (GET /panel), so the page and every other panel are there first."""
+    return f"""<div hx-get="{_P}/panel?face={quote(face_id)}&amp;view={quote(vid)}&amp;region={region}&amp;n={n}&amp;host={quote(host)}" hx-trigger="load" hx-swap="outerHTML"><span class="cv-dim">&#x23F3; being asked ...</span></div>"""
+
 async def _panel(c) -> str:
     """One panel drawn. A panel that fails says so in its own place, with the error (the traceback goes to the server log), and the rest of the face is drawn: one failing panel does not take the page, and the way to another view, with it."""
-    try: return await PANELS[c.spec["panel"]](c)
+    t0 = time.perf_counter()
+    try:
+        html = await PANELS[c.spec["panel"]](c)
+        if (dt := time.perf_counter() - t0) > SLOW_S: print(f"""[corvid] panel {c.spec["panel"]} on {c.face["id"]} took {dt:.1f} s""")   # what makes a page slow, in the server log
+        return html
     except Exception as e:
         traceback.print_exc()
         return _note(f"""The panel "{c.spec["panel"]}" failed: {type(e).__name__}: {e}. The server log has the traceback.""", True)
@@ -637,7 +709,7 @@ async def _region(request, state: dict, region: str, msg: str = "") -> str:
     face = guest if guest and region == "main" else host
     lay = _layout(face, {"view": gview} if face is guest else tab)
     vid = lay["id"] if face.get("views") else ""
-    parts = [(spec, await _panel(SimpleNamespace(request=request, face=face, spec=spec, key=f"{vid}:{region}.{n}", tab=tab, host=host["id"]))) for n, spec in enumerate(lay.get(region, []))]
+    parts = [(spec, await _panel(SimpleNamespace(request=request, face=face, spec=spec, key=f"{vid}:{region}.{n}", tab=tab, host=host["id"])) if spec["panel"] in INLINE or spec.get("inline") else _later(face["id"], vid, region, n, host["id"])) for n, spec in enumerate(lay.get(region, []))]
     bar = ""
     if region == "main":
         hosted = [(host.get("name") or host["id"], not guest, {"embed": ""})] + [(f.get("name") or f["id"], bool(guest) and guest["id"] == f["id"], {"embed": f["id"] + ":"}) for f in _faces() if f["id"] in host.get("embeds", [])]
@@ -679,7 +751,7 @@ async def _refresh(request, imr, face_id: str, msg: str = ""):
 async def root(request: Request):
     state = _tabs(await TM._load(request))
     bars = {"top": UI.toolbar(side="top", content=await TM.tab_bar_fn(state, "cv-tab-bar", "corvid", 1, allow_new=False, closable=False), size="2.5rem", id="cv-top", nesting_level=1, start_open=True, resizable=False),
-            "left": UI.toolbar(side="left", content=f"""<div id="cv-left">{await _region(request, state, "left")}</div>""", size="14rem", id="cv-leftbar", nesting_level=1, phone_closed=True, close_on_select=True, start_open=bool(_layout(AV.lib.get("face", state["active"]), state["tabs"][state["active"]]).get("left")), resizable=True),
+            "left": UI.toolbar(side="left", content=f"""<div id="cv-left">{await _region(request, state, "left")}</div>""", size="14rem", id="cv-leftbar", nesting_level=1, phone_closed=True, close_on_select=False, start_open=bool(_layout(AV.lib.get("face", state["active"]), state["tabs"][state["active"]]).get("left")), resizable=True),
             "right": UI.toolbar(side="right", content=f"""<div id="cv-right">{await _region(request, state, "right")}</div>""", size="19rem", id="cv-rightbar", nesting_level=1, phone_closed=True, start_open=True, resizable=True)}
     return ENV["templates"].TemplateResponse(name="base.html", request=request, context={"request": request, "user": request.state.user, "nesting_level": 1, "shell_id": IM.branch_id, "content": f"""<div id="cv-workspace">{await _region(request, state, "main")}</div>""", "extra_css": CSS + CM.CSS, "extra_script": CM.SCRIPT, "toolbars": bars})
 
@@ -705,6 +777,32 @@ async def install(pid: str, name: str): return HTMLResponse(MACHINES.install_vie
 @router.get("/now", response_class=HTMLResponse)
 async def now(request: Request, face: str): return HTMLResponse(await FIGURES.now_html(request, face))
 
+@router.get("/panel", response_class=HTMLResponse)
+async def panel(request: Request, face: str, view: str, region: str, n: int, host: str):
+    """One panel of a face's view, drawn on its own (see _later)."""
+    f, state = AV.lib.get("face", face), _tabs(await TM._load(request))
+    return HTMLResponse(await _panel(SimpleNamespace(request=request, face=f, spec=_layout(f, {"view": view})[region][n], key=f"{view}:{region}.{n}", tab=state["tabs"].get(host, {}), host=host)))
+
+@router.get("/offer_status", response_class=HTMLResponse)
+async def offer_status(request: Request, pid: str): return HTMLResponse(BESIDE["shelf"].offer_status(next(o for o in _offers_now() if o["p"]["id"] == pid)))   # one connection as last heard, asked for by itself while it is asked again
+
+@router.get("/machines_grid", response_class=HTMLResponse)
+async def machines_grid(request: Request, face: str):
+    looks = [await MACHINES._look(o["p"]) for o in _offers_now() if not o["p"].get("speaks")]
+    return HTMLResponse(MACHINES.grid_box(face, looks, MACHINES._source()))
+
+@router.get("/machine_section", response_class=HTMLResponse)
+async def machine_section(request: Request, face: str, pid: str, open: str = ""): return HTMLResponse(await MACHINES.section(face, _admin(request), await MACHINES._look(AV.lib.get("provider", pid)), MACHINES._source(), bool(open)))
+
+@router.get("/machine_age", response_class=HTMLResponse)
+async def machine_age(request: Request, face: str, pid: str, t: float): return HTMLResponse(MACHINES.age_chip(face, pid, {**(AV.seen.rows.get(f"{pid}:modules") or {"t": 0.0, "error": ""}), "t": t}))
+
+@router.get("/loading", response_class=HTMLResponse)
+async def loading_row(request: Request, pid: str): return HTMLResponse(await BESIDE["loading_view"].row(AV.lib.get("provider", pid)))
+
+@router.get("/prompts", response_class=HTMLResponse)
+async def prompts_list(request: Request, face: str): return HTMLResponse(await BESIDE["prompts_view"].p_prompts(SimpleNamespace(request=request, face=AV.lib.get("face", face), key="", spec={})))
+
 @router.get("/res_tests", response_class=HTMLResponse)
 async def res_tests(request: Request): return HTMLResponse(BESIDE["resources_view"].tests_html())
 
@@ -712,10 +810,10 @@ async def res_tests(request: Request): return HTMLResponse(BESIDE["resources_vie
 async def runs(request: Request, face: str, key: str): return HTMLResponse(_run_list(request, AV.lib.get("face", face), key))
 
 def init_module(env: dict):
-    global UI, BI, WS, IM, TM, CM, AV, PROV, ROLES, DATA
+    global UI, BI, WS, IM, TM, CM, AV, PROV, ROLES, SEEN, DATA
     ENV.update(env)
     BI, WS, UI = env["tools"]["built_ins"], env["ws"], env["templates"].env.globals["UI"]
-    AV, PROV, ROLES, DATA = env["tools"]["aviary"].AVIARY, env["tools"]["aviary"].providers, env["tools"]["aviary"].roles, Path(env["data_dir"])
+    AV, PROV, ROLES, SEEN, DATA = env["tools"]["aviary"].AVIARY, env["tools"]["aviary"].providers, env["tools"]["aviary"].roles, env["tools"]["aviary"].seen, Path(env["data_dir"])
     AV.lib.shipped.append(Path(__file__).parent / "library")
     IM = env["InterfaceManager"](nesting_level=1, db_path=f"""{env["data_dir"]}/im_registry.db""")
     TM = BI.TabManager(namespace="corvid", tab_bar_id="cv-tab-bar", content_id="cv-workspace", render_content_fn=_tab_content, intent_prefix="corvid", IM=IM, scope="user", allow_new=False, closable=False)

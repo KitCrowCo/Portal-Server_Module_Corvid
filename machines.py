@@ -1,7 +1,7 @@
 """machines.py - Corvid's Machines panel, beside corvid.py: each provider's own programs as it lists them (what is active, installed, could be installed, and doing it), the programs it has running (stop, kill, start again, log), the node's restart, where it keeps things (a folder browser over the machine's own folders, and the same places given to other machines), and Magpie's own code (compared with the portal's copy, brought up to date, or back to the version before).
 Everything shown is the machine's own answer; nothing here names a program.
 C is a live view of corvid.py's globals, set when Corvid starts."""
-import json, base64, asyncio, hashlib
+import os, json, base64, asyncio, hashlib
 from pathlib import Path
 from urllib.parse import quote
 
@@ -19,12 +19,20 @@ def install_view(pid: str, name: str) -> str:
     hide = f"""<div class="row"><span class="grow"></span>{C._btn("Hide", "machine_seen", "ui-btn cv-small", pid=pid, name=name)}</div>""" if rec["done"] else ""
     return f"""<div {poll}>{head}<details{"" if rec["done"] and rec["ok"] else " open"}><summary class="cv-dim">its last lines</summary><div class="quote-block mono cv-log">{C._esc(chr(10).join(rec["lines"][-14:]))}</div></details>{hide}</div>"""
 
+LOOK_S = 20.0   # what a machine said of itself is asked again in the background once this old; nothing here waits for it
+
+async def _heard(p: dict, what: str, path: str) -> dict:
+    """What the machine last answered to GET path, kept (Aviary's seen) and asked again in the background when older than LOOK_S. Right after a change made from here (C._recheck) the page waits up to 3 s for the new answer, so it shows the change."""
+    key = f"""{p["id"]}:{what}"""
+    return await C.AV.seen.fresh(key, lambda: C.PROV.machine(p, "GET", path, timeout=20.0), LOOK_S, 3.0 if (C.AV.seen.rows.get(key) or {}).get("asked") == 0.0 else 0.0)
+
 async def _look(p: dict) -> tuple:
-    """What a machine says of itself, asked at once: its programs, what it is doing, its code. A part it cannot answer is None with why."""
-    async def ask(path):
-        try: return await C.PROV.machine(p, "GET", path, timeout=8.0), ""
-        except C.PROV.ProviderError as e: return None, str(e)
-    return p, *await asyncio.gather(ask("/modules"), ask("/control/status"), ask("/node/code"))
+    """What a machine last said of itself: its programs, what it is doing, its code - each (the answer or None, why the last ask failed, the kept entry)."""
+    return p, *[(r["value"], r["error"], r) for r in [await _heard(p, w, path) for w, path in (("modules", "/modules"), ("status", "/control/status"), ("code", "/node/code"))]]
+
+def _as_of(r: dict) -> str:
+    """How old a kept answer is, and why it is not newer when the last ask failed."""
+    return f"""as of {C.SEEN.age(r)}""" + (f"""; not reached since ({C._esc(r["error"])})""" if r["error"] and r["t"] else "")
 
 def _grid(looks: list, src: dict) -> str:
     """Every machine on one line, then every program by machine: the state of each where it is known."""
@@ -38,6 +46,7 @@ def _grid(looks: list, src: dict) -> str:
         busy = len([j for j in (st[0] or {}).get("requests") or [] if j["capability"] != "warm"])
         up = ", ".join(s["name"] for s in (st[0] or {}).get("services") or [] if s.get("pid")) or "-"
         reach = """<span class="chip cv-ok">yes</span>""" if mods[0] or st[0] or "answered" in mods[1] or "answered" in mods[1] else f"""<span class="chip cv-bad" title="{C._esc(mods[1])}">no</span>"""
+        reach += f""" <span class="cv-dim">{"being asked ..." if mods[2]["asking"] and not mods[2]["t"] else C._esc(C.SEEN.age(mods[2]))}</span>"""
         return f"""<tr><td><b>{C._esc(p.get("name") or p["id"])}</b></td><td>{reach}</td><td>{C._esc(code(node[0]))}</td><td>{f'{m.get("ram_avail_gb")} / {m.get("ram_total_gb")} GB' if m else "-"}</td><td>{busy} running, {len((st[0] or {}).get("queued") or [])} waiting</td><td class="cv-dim">{C._esc(up)}</td></tr>"""
     heads = "".join(f"""<th>{C._esc(p.get("name") or p["id"])}</th>""" for p, *_ in looks)
     states = {(p["id"], m["name"]): m["state"] for p, mods, *_ in looks for m in (mods[0] or {}).get("modules", [])}
@@ -47,30 +56,47 @@ def _grid(looks: list, src: dict) -> str:
     return f"""<table class="cv-tbl"><tr><th>machine</th><th>reached</th><th>Magpie</th><th>memory free</th><th>work</th><th>programs up</th></tr>{"".join(line(*x) for x in looks)}</table><details><summary class="cv-dim">Programs by machine</summary><div class="scroll-pane"><table class="cv-tbl"><tr><th>program</th>{heads}</tr>{progs}</table></div></details>"""
 
 async def p_machines(c) -> str:
-    out, src, shown = "", _source(), OPEN.get(C._user(c.request), "")
-    offers = await C._offers()
-    looks = await asyncio.gather(*(_look(o["p"]) for o in offers if not o["p"].get("speaks")))
-    seen = {p["id"]: mods for p, mods, *_ in looks}
-    for o in offers:
-        p, pname = o["p"], o["p"].get("name") or o["p"]["id"]
-        if p.get("speaks"):
-            out += C._dim(f"""{C._esc(pname)} speaks {C._esc(p["speaks"])}: its programs are managed where it runs.""")
-            continue
-        d, said = (seen[p["id"]][0], "") if seen[p["id"]][0] else ({"modules": []}, C._note(C.older(C.PROV.ProviderError(seen[p["id"]][1]), "list its programs"), True))   # the rest of what the machine answers (running programs, where it keeps things) is still shown
-        def row(m):
-            st, pid, name = m["state"], p["id"], m["name"]
-            acts = (C._btn("Deactivate", "machine_act", face=c.face["id"], pid=pid, name=name, verb="deactivate", confirm="Stop offering what it does, now? Its files stay.") if st == "active"
-                    else C._btn("Activate", "machine_act", face=c.face["id"], pid=pid, name=name, verb="activate") if st == "installed" else "")
-            acts += C._btn("Install" if st not in ("active", "installed") else "Install again", "machine_form", pid=pid, name=name) if m.get("plan") else ""
-            acts += C._btn("Remove", "machine_act", "ui-btn cv-danger", face=c.face["id"], pid=pid, name=name, verb="remove", confirm="Remove its installed program and environment from that machine? Models and results stay.") if m.get("installed") and st != "active" else ""
-            live = install_view(pid, name) if (pid, name) in INSTALLS else ""
-            err = C._note(m["error"], True) if m.get("error") else ""
-            return f"""<div class="list-row"><div class="row"><b>{C._esc(m.get("label") or name)}</b><span class="chip {"cv-ok" if st == "active" else "cv-mid" if st == "installed" else ""}">{C._esc(st)}</span><span class="cv-dim grow">{C._esc(", ".join(m.get("provides") or []))}</span>{acts}</div>{err}<div id="cv-mod-{C._esc(pid)}-{C._esc(name)}">{live}</div></div>"""
-        order = {"active": 0, "installed": 1}
-        rows = "".join(row(m) for m in sorted(d["modules"], key=lambda m: (order.get(m["state"], 2), m["name"])))
-        on = sum(m["state"] == "active" for m in d["modules"])
-        out += f"""<details class="cv-machine"{" open" if p["id"] == shown else ""}><summary><b>{C._esc(pname)}</b> <span class="cv-dim">{C._esc(p["url"])} | {on} active, {sum(m["state"] == "installed" for m in d["modules"])} installed, {len(d["modules"])} known</span></summary>{said}{await _code(c.face["id"], p, src, C._admin(c.request))}{rows}{await _services(c.face["id"], p)}{await _locations(c.face["id"], p)}<div class="cv-role"><div class="row"><b class="grow">Its settings</b>{C._btn("Show", "knobs_form", face=c.face["id"], pid=p["id"], title="Every value this machine lets a manager set, by program")}</div><div id="cv-knobs-{C._esc(p["id"])}"></div></div></details>"""
-    return f"""{_grid(looks, src)}{C._dim("Below, each machine in full: its programs, as it lists them. Installed means present; active means offered. Installing shows the program's options and what it needs from the system before anything is done; it is done by the machine itself, which downloads what the program names.")}{_source_row(c.face["id"], src) if C._admin(c.request) else ""}{out or C._dim("no provider yet")}"""
+    src, shown, admin = _source(), OPEN.get(C._user(c.request), ""), C._admin(c.request)
+    offers = C._offers_now()
+    looks = [await _look(o["p"]) for o in offers if not o["p"].get("speaks")]
+    for skip in {json.dumps(node[0]["skip"], sort_keys=True) for *_, node in looks if src and node[0]}: await asyncio.to_thread(_code_files, src["folder"], json.loads(skip))   # hashed off the event loop (once per change), so the comparisons below only read it
+    speaking = "".join(C._dim(f"""{C._esc(o["p"].get("name") or o["p"]["id"])} speaks {C._esc(o["p"]["speaks"])}: its programs are managed where it runs.""") for o in offers if o["p"].get("speaks"))
+    out = speaking + "".join([await section(c.face["id"], admin, look, src, look[0]["id"] == shown) for look in looks])
+    return f"""{grid_box(c.face["id"], looks, src)}{C._dim("Below, each machine in full: its programs, as it lists them. Installed means present; active means offered. Installing shows the program's options and what it needs from the system before anything is done; it is done by the machine itself, which downloads what the program names. Each shows what it last said, and how long ago; one that is away holds up nothing else.")}{_source_row(c.face["id"], src) if admin else ""}{out or C._dim("no provider yet")}"""
+
+def grid_box(face_id: str, looks: list, src: dict) -> str:
+    """Every machine on one line, as last heard; while any is being asked it draws itself again every 3 s (GET /machines_grid), and stops once all have answered."""
+    poll = f"""hx-get="{C._P}/machines_grid?face={C.quote(face_id)}" hx-trigger="every 3s" hx-swap="outerHTML" """ if any(x[2]["asking"] for _, *parts in looks for x in parts) else ""
+    return f"""<div id="cv-mgrid" {poll}>{_grid(looks, src)}</div>"""
+
+async def section(face_id: str, admin: bool, look: tuple, src: dict, opened: bool = False) -> str:
+    """One machine in full, from what it last said. Never heard from yet: a placeholder that asks for itself until it has an answer (GET /machine_section). Heard from: its programs, code, running programs and folders, with how old that is; a newer answer coming in is offered (Show newer) rather than drawn over what is open."""
+    p, mods, st, node = look
+    pname = p.get("name") or p["id"]
+    if mods[0] is None and not mods[1]: return f"""<details class="cv-machine" hx-get="{C._P}/machine_section?face={C.quote(face_id)}&amp;pid={C.quote(p["id"])}" hx-trigger="every 2s" hx-swap="outerHTML"><summary><b>{C._esc(pname)}</b> <span class="chip">being asked ...</span></summary></details>"""
+    d, said = (mods[0], "") if mods[0] else ({"modules": []}, C._note(C.older(C.PROV.ProviderError(mods[1]), "list its programs"), True))   # the rest of what the machine answered (running programs, where it keeps things) is still shown
+    def row(m):
+        st_, pid, name = m["state"], p["id"], m["name"]
+        acts = (C._btn("Deactivate", "machine_act", face=face_id, pid=pid, name=name, verb="deactivate", confirm="Stop offering what it does, now? Its files stay.") if st_ == "active"
+                else C._btn("Activate", "machine_act", face=face_id, pid=pid, name=name, verb="activate") if st_ == "installed" else "")
+        acts += C._btn("Install" if st_ not in ("active", "installed") else "Install again", "machine_form", pid=pid, name=name) if m.get("plan") else ""
+        acts += C._btn("Remove", "machine_act", "ui-btn cv-danger", face=face_id, pid=pid, name=name, verb="remove", confirm="Remove its installed program and environment from that machine? Models and results stay.") if m.get("installed") and st_ != "active" else ""
+        live = install_view(pid, name) if (pid, name) in INSTALLS else ""
+        err = C._note(m["error"], True) if m.get("error") else ""
+        behind = C._dim(C._esc("Its install changed since it was installed, in ways only installing again takes: " + "; ".join(m["installed"]["behind"]))) if (m.get("installed") or {}).get("behind") else ""
+        return f"""<div class="list-row"><div class="row"><b>{C._esc(m.get("label") or name)}</b><span class="chip {"cv-ok" if st_ == "active" else "cv-mid" if st_ in ("installed", "updating") else ""}">{C._esc(st_)}</span><span class="cv-dim grow">{C._esc(", ".join(m.get("provides") or []))}</span>{acts}</div>{err}{behind}<div id="cv-mod-{C._esc(pid)}-{C._esc(name)}">{live}</div></div>"""
+    order = {"active": 0, "updating": 1, "installed": 1}
+    rows = "".join(row(m) for m in sorted(d["modules"], key=lambda m: (order.get(m["state"], 2), m["name"])))
+    on = sum(m["state"] == "active" for m in d["modules"])
+    return f"""<details class="cv-machine"{" open" if opened else ""}><summary><b>{C._esc(pname)}</b> <span class="cv-dim">{C._esc(p["url"])} | {on} active, {sum(m["state"] == "installed" for m in d["modules"])} installed, {len(d["modules"])} known | </span>{age_chip(face_id, p["id"], mods[2])}</summary>{said}{await _code(face_id, p, src, admin)}{rows}{await _services(face_id, p)}{await _locations(face_id, p)}<div class="cv-role"><div class="row"><b class="grow">Its settings</b>{C._btn("Show", "knobs_form", face=face_id, pid=p["id"], title="Every value this machine lets a manager set, by program")}</div><div id="cv-knobs-{C._esc(p["id"])}"></div></div></details>"""
+
+def age_chip(face_id: str, pid: str, drawn: dict) -> str:
+    """How old the drawn answer is. While the machine is asked again it asks for itself (GET /machine_age); when a newer answer is in, it offers to show it."""
+    r = C.AV.seen.rows.get(f"{pid}:modules") or drawn
+    if r["t"] > drawn["t"] + 0.5: return f"""<button class="ui-btn cv-small" hx-get="{C._P}/machine_section?face={C.quote(face_id)}&amp;pid={C.quote(pid)}&amp;open=1" hx-target="closest details" hx-swap="outerHTML" title="It answered again; this shows that answer here (anything open in this section closes)">newer answer: show</button>"""
+    asking = C.AV.seen.asking(f"{pid}:modules")
+    poll = f"""hx-get="{C._P}/machine_age?face={C.quote(face_id)}&amp;pid={C.quote(pid)}&amp;t={drawn["t"]}" hx-trigger="every 2s" hx-swap="outerHTML" """ if asking else ""
+    return f"""<span class="cv-dim" {poll}>{_as_of(drawn)}{" - asking again ..." if asking else ""}</span>"""
 
 # --- A machine's settings: every value it lets a manager set, as it lists them (its /knobs), changed one by one (PATCH /settings) ---
 
@@ -106,6 +132,7 @@ async def _h_knobs_save(request, payload, imr):
         changed = {k["key"]: v for k in knobs if f"""k_{k["key"]}""" in payload and (v := _knob_value(k, got[k["key"]])) != (None if k["value"] in ("", [], {}) else k["value"])}   # an empty value that stays empty is no change
         for key, v in changed.items(): await C.PROV.machine(p, "PATCH", "/settings", {"path": key, "value": v, "source": f"{C._user(request)} from the portal"}, timeout=30.0)
     except (C.PROV.ProviderError, C.BI.SettingsError, ValueError) as e: return imr.oob(C._note(f"Not all saved: {e}", True), "cv-msg")
+    C._recheck(p["id"])
     return await C._refresh(request, imr, payload["face"], C._note(f"""{p.get("name") or p["id"]}: """ + (", ".join(f"{k} = {C._shown(v) if v is not None else 'its own again'}" for k, v in changed.items()) if changed else "nothing was changed") + "."))
 
 # --- Magpie's own code: the portal's copy (a Tool Library folder, kept from git or uploaded) against each machine's ---
@@ -117,13 +144,17 @@ def _source() -> dict:
     t = next((t for t in lib["list"]() if t["name"] == rec.get("tool")), None) if lib and rec.get("tool") else None
     return {**t, "tool": t["name"], "folder": lib["folder"](t["name"])} if t else {}
 
+_HASHED: dict = {}   # (folder, skip rule) -> (signature, {path: sha256}): files are hashed again only when one of them changed (newest change time and count), not on every page
+
 def _code_files(folder: Path, skip: dict) -> dict:
-    """{relative path: sha256} of the code files in folder, by the rule the machine itself answers with (which folders, names and endings are not code)."""
-    out = {}
-    for f in sorted(folder.rglob("*")):
-        rel = f.relative_to(folder)
-        if f.is_file() and not f.is_symlink() and not (set(rel.parts[:-1]) & set(skip["dirs"]) or rel.name in skip["names"] or rel.suffix in skip["suffixes"]): out[rel.as_posix()] = hashlib.sha256(f.read_bytes()).hexdigest()
-    return out
+    """{relative path: sha256} of the code files in folder, by the rule the machine itself answers with (which folders, names and endings are not code). Skipped folders are not walked into."""
+    files = []
+    for root, dirs, names in os.walk(folder):
+        dirs[:] = [d for d in dirs if d not in skip["dirs"]]
+        files += [Path(root) / n for n in names if n not in skip["names"] and Path(n).suffix not in skip["suffixes"] and not (Path(root) / n).is_symlink()]
+    key, sig = (str(folder), json.dumps(skip, sort_keys=True)), (len(files), max((f.stat().st_mtime for f in files), default=0))
+    if key not in _HASHED or _HASHED[key][0] != sig: _HASHED[key] = (sig, {f.relative_to(folder).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(files)})
+    return _HASHED[key][1]
 
 def _differ(src: dict, node: dict) -> dict:
     """What updating would do: files that differ, files only the source has, files only the machine has."""
@@ -142,8 +173,7 @@ def _source_row(face_id: str, src: dict) -> str:
 
 async def _code(face_id: str, p: dict, src: dict, admin: bool) -> str:
     """The machine's Magpie compared with the source, with the way to bring it up to date and back."""
-    try: node = await C.PROV.machine(p, "GET", "/node/code", timeout=20.0)
-    except C.PROV.ProviderError as e: return C._note(C.older(e, "show or take its own code") + " Bring it up to date once by hand; from then on it is done from here.", True)
+    if (node := (r := await _heard(p, "code", "/node/code"))["value"]) is None: return C._note(C.older(C.PROV.ProviderError(r["error"]), "show or take its own code") + " Bring it up to date once by hand; from then on it is done from here.", True) if r["error"] else C._dim("its code: being asked ...")
     back = C._btn("Back to the version before", "code_rollback", "ui-btn cv-danger", face=face_id, pid=p["id"], confirm=f"""Put back the code this machine had before its last update ({node["kept"][0]["before"]})? It starts again with it.""") if node["kept"] and admin else ""
     if not src: return f"""<div class="row cv-role"><b>Magpie</b><span class="cv-dim grow">its code is {C._esc(node["fingerprint"])}. To compare and update it from here, choose "Magpie's source" at the top of this panel first.</span>{back}</div>"""
     d = await asyncio.to_thread(_differ, src, node)
@@ -182,8 +212,9 @@ async def _h_code_update(request, payload, imr):
     except C.PROV.ProviderError as e: return imr.oob(C._note(C.older(e, "show its own code"), True), f"""cv-code-{p["id"]}""")
     files = {r: base64.b64encode((src["folder"] / r).read_bytes()).decode() for r in [*d["changed"], *d["new"]]}
     try: got = await C.PROV.machine(p, "PUT", "/node/code", {"files": files, "remove": d["only_there"] if payload.get("remove") else [], "from": f"""{src["tool"]} ({src.get("git") or "uploaded"}), by {C._user(request)} from the portal"""}, timeout=1900.0)
-    except C.PROV.ProviderError as e: return imr.oob(C._note(str(e)[:1500], True), f"""cv-code-{p["id"]}""")
+    except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), f"""cv-code-{p["id"]}""")
     said = f"""{p.get("name") or p["id"]}: {len(got["replaced"])} replaced, {len(got["added"])} new, {len(got["removed"])} removed ({got["before"]} -> {got["after"]}). """ + (f"""It is starting again ({got["by"]}).""" if got["restarting"] else got.get("note", "")) + (f""" {got["requirements"]}.""" if got.get("requirements") else "")
+    C._recheck(p["id"])
     return await C._refresh(request, imr, payload["face"], C._note(said))
 
 async def _h_code_rollback(request, payload, imr):
@@ -191,12 +222,13 @@ async def _h_code_rollback(request, payload, imr):
     p = C.AV.lib.get("provider", payload["pid"])
     try: got = await C.PROV.machine(p, "POST", "/node/code/rollback", {}, timeout=1900.0)
     except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
+    C._recheck(p["id"])
     return await C._refresh(request, imr, payload["face"], C._note(f"""{p.get("name") or p["id"]} is back to {got["back_to"]}""" + (f""", starting again ({got["by"]}).""" if got["restarting"] else ": start it again for that code to run.")))
 
 async def _services(face_id: str, p: dict) -> str:
     """The programs the machine has running or has run (its services), each stopped, killed or started again from here, with its log; and the node itself restarted."""
-    try: svcs = (await C.PROV.machine(p, "GET", "/services", timeout=8.0))["services"]
-    except C.PROV.ProviderError as e: return C._dim(f"its running programs: {C._esc(e)}")
+    if (got := (r := await _heard(p, "services", "/services"))["value"]) is None: return C._dim(f"""its running programs: {C._esc(r["error"]) or "being asked ..."}""")
+    svcs = got["services"]
     def row(sv):
         kw = {"face": face_id, "pid": p["id"], "asset": sv["name"], "svc": sv["name"]}
         up = sv["status"] not in ("stopped",) and not sv["status"].startswith("exited")
@@ -204,7 +236,7 @@ async def _services(face_id: str, p: dict) -> str:
         acts = (C._btn("Stop", "program", verb="stop", title="Finishes what it is doing, then stops", **kw) + C._btn("Kill", "program", "ui-btn cv-danger", verb="kill", confirm=f"""Kill {sv["name"]} at once? Work under way is lost.""", **kw) if up else "") + C._btn("Restart" if up else "Start", "program", verb="restart" if up else "start", **kw) + C._btn("Log", "svc_log", pid=p["id"], svc=sv["name"])
         return f"""<div class="list-row"><div class="row"><span class="mono cv-key">{C._esc(sv["name"])}</span><span class="chip {"cv-ok" if sv["status"] == "up" else "cv-bad" if "fail" in sv["status"] or "exit" in sv["status"] else ""}">{C._esc(sv["status"])}</span><span class="cv-dim grow">{said}</span>{acts}</div><div id="cv-log-{C._esc(p["id"])}-{C._elid(sv["name"])}"></div></div>"""
     restart = C._btn("Restart the node", "program", "ui-btn cv-danger", face=face_id, pid=p["id"], asset="the node", node="1", confirm="Restart this machine's node? Work under way ends; what supervises it starts it again with its current settings and programs.")
-    return f"""<div class="cv-role"><div class="row"><b class="grow">Running programs</b>{restart}</div>{"".join(row(sv) for sv in svcs) or C._dim("none has run since the node started")}</div>"""
+    return f"""<div class="cv-role"><div class="row"><b class="grow">Running programs</b><span class="cv-dim">{_as_of(r)}</span>{restart}</div>{"".join(row(sv) for sv in svcs) or C._dim("none has run since the node started")}</div>"""
 
 async def _h_svc_log(request, payload, imr):
     el = f"""cv-log-{payload["pid"]}-{C._elid(payload["svc"])}"""
@@ -215,8 +247,8 @@ async def _h_svc_log(request, payload, imr):
 
 async def _locations(face_id: str, p: dict) -> str:
     """Where the machine keeps each kind of thing (models, results, logs...), as it lists them, each changeable from here."""
-    try: locs = (await C.PROV.machine(p, "GET", "/locations", timeout=8.0))["locations"]
-    except C.PROV.ProviderError as e: return C._dim(f"where it keeps things: {C._esc(C.older(e, 'list where it keeps things'))}")
+    if (got := (r := await _heard(p, "locations", "/locations"))["value"]) is None: return C._dim(f"""where it keeps things: {C._esc(C.older(C.PROV.ProviderError(r["error"]), "list where it keeps things")) if r["error"] else "being asked ..."}""")
+    locs = got["locations"]
     def row(l):
         free = f"""{l["disk"]["free_gb"]} of {l["disk"]["total_gb"]} GB free""" if l.get("disk") else ""
         return f"""<div class="list-row"><div class="row"><b class="cv-key">{C._esc(l["name"])}</b><span class="mono grow">{C._esc(l["path"])}</span><span class="cv-dim">{C._esc(l.get("kind", ""))} | {free}{"" if l.get("exists") else " | missing"}</span>{C._btn("Change", "loc_form", face=face_id, pid=p["id"], name=l["name"], at=l["path"])}</div><div id="cv-loc-{C._esc(p["id"])}-{C._esc(l["name"])}"></div></div>"""
@@ -250,6 +282,7 @@ async def _h_loc_copy(request, payload, imr):
         o = C.AV.lib.get("provider", pid)
         try: done.append(f"""{o.get("name") or pid}: """ + ", ".join([(await C.PROV.machine(o, "PUT", f"/locations/{n}", {"path": at}, timeout=60.0))["name"] for n, at in places.items()]))
         except C.PROV.ProviderError as e: done.append(f"""{o.get("name") or pid}: {C.older(e, "take a place given from here")}""")
+    C._recheck()
     return await C._refresh(request, imr, payload["face"], C._note("Given: " + " | ".join(done)))
 
 async def _h_loc_form(request, payload, imr):
@@ -274,6 +307,7 @@ async def _h_loc_save(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin changes where a machine keeps things.", True), "cv-msg")
     try: got = await C.PROV.machine(C.AV.lib.get("provider", payload["pid"]), "PUT", f"""/locations/{payload["name"]}""", {"path": payload["path"].strip(), "move": bool(payload.get("move"))}, timeout=3600.0)
     except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
+    C._recheck(payload["pid"])
     return await C._refresh(request, imr, payload["face"], C._note(f"""{payload["name"]} is now kept in {got["path"]}""" + (f""" ({got["moved"]} moved along""" + (f""", {got["same"]} already there""" if got.get("same") else "") + (f""", {got["replaced"]} differed: the newer is in place, the older kept in {got["kept_in"]}""" if got.get("replaced") else "") + ")" if "moved" in got else "") + ". Programs that use it see it at their next start."))
 
 async def _h_machine_form(request, payload, imr):
@@ -299,7 +333,7 @@ async def _install_task(p: dict, name: str, body: dict):
             rec["ok"] = rec["ok"] or ln.get("status") in ("active", "success")   # "success": the install went through (a module already active is not activated again); "active": it was also turned on
     except C.PROV.ProviderError as e: rec["lines"].append(str(e))
     rec["done"] = True
-    C._OFFERS["t"] = 0
+    C._recheck(p["id"])
 
 async def _h_machine_seen(request, payload, imr):
     """A finished install's lines put away."""
@@ -326,7 +360,7 @@ async def _h_machine_act(request, payload, imr):
     p, name, verb = C.AV.lib.get("provider", payload["pid"]), payload["name"], payload["verb"]
     try: await (C.PROV.machine(p, "DELETE", f"/modules/{name}?confirm=1") if verb == "remove" else C.PROV.machine(p, "POST", f"/modules/{name}/{verb}"))
     except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
-    C._OFFERS["t"] = 0
+    C._recheck(p["id"])
     return await C._refresh(request, imr, payload["face"], C._note(f"{name}: {verb} done."))
 
 def init(c):
