@@ -20,7 +20,7 @@ def init(c):
 def _len(p: dict) -> int: return int(p.get("max_len") or MAX_LEN)
 def _ready(p: dict) -> list: return [e] if (e := C.STEPS.kept_encoding(p, p.get("text", ""), _len(p), MAX_LEN)) else []   # Aviary's own rule (steps.kept_encoding): the same one a picture run asks, so "ready" here means that run will not encode
 
-def _encoding_runs(pid: str) -> list: return [r for r in C.AV.director.runs.values() if r.plan.get("id") in ("image_encode", "image_make", "image_change") and r.data.get("saved") == pid and r.meta["state"] in C.LIVE]
+def _encoding_runs(pid: str, plans=("image_encode", "image_make", "image_change", "image_inpaint")) -> list: return [r for r in C.AV.director.runs.values() if r.plan.get("id") in plans and r.data.get("saved") == pid and r.meta["state"] in C.LIVE]
 
 def _failed(pid: str):
     """The newest encode run of this prompt, when it failed: its error."""
@@ -29,8 +29,9 @@ def _failed(pid: str):
 
 def state(p: dict) -> tuple:
     """(word, colour class, detail) for a prompt now: encoding, ready, failed, or not encoded (for this text)."""
-    if _encoding_runs(p["id"]): return "encoding", "cv-mid", "a run is encoding it now"
-    if r := _ready(p): return "ready", "cv-ok", f"""{_tokens(r[-1])} tokens, {r[-1].get("encoder", "?")} on {_machine(r[-1].get("at", ""))}"""
+    if _encoding_runs(p["id"], ("image_encode",)): return "encoding", "cv-mid", "a run is encoding it now"
+    if r := _ready(p): return "ready", "cv-ok", f"""{_tokens(r[-1])} tokens, {r[-1].get("encoder", "?")} on {_machine(r[-1].get("at", ""))}""" + (" - a picture is being painted from it" if _encoding_runs(p["id"]) else "")   # a picture run of a ready prompt paints from the kept encoding (steps.kept_encoding); it does not encode
+    if _encoding_runs(p["id"]): return "encoding", "cv-mid", "a picture run is encoding it first"
     if e := _failed(p["id"]): return "failed", "cv-bad", e
     return "not encoded", "cv-dim", "older encodings are of an earlier text" if p.get("encodings") else "never encoded"
 

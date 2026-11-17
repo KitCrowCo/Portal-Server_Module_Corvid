@@ -27,6 +27,11 @@ async def media_file(request: Request, space: str, path: str):
     if not f.is_file(): return C.HTMLResponse("not found", status_code=404)
     return FileResponse(f)
 
+async def thumb_file(request: Request, space: str, path: str):
+    """A small picture of one file of a space (made once and kept in the space's .thumbs folder, as the portal's gallery does), for pickers."""
+    if not (f := C.BI.ensure_thumb_cached(C.AV.space(space)[0], path)): return C.HTMLResponse("no picture", status_code=404)
+    return FileResponse(f, headers={"Cache-Control": "private, max-age=86400"})
+
 # --- Voice: heard before a turn, said after it ---
 
 def _audio_dir(user: str) -> Path: return C.DATA / "audio" / Path(user).name

@@ -74,7 +74,8 @@ async def p_resources(c) -> str:
     paths = f"""<b>Paths between machines</b> <span class="cv-dim">row to column, as measured by Test on either one</span><div class="scroll-pane"><table class="cv-tbl"><tr><th>from &#x2192; to</th>{"".join(f'<th>{C._esc(g["name"])}</th>' for g in machines)}</tr>{"".join(f'<tr><td><b>{C._esc(a["name"])}</b></td>{"".join(path(a, b) for b in machines)}</tr>' for a in machines)}</table></div>""" if len(machines) > 1 else ""
     poll = f"""<div id="cv-res-tests" hx-get="{C._P}/res_tests" hx-trigger="load, every 3s" hx-swap="innerHTML"></div>""" if TESTS else ""
     every = C._btn("Test every machine", "res_test_all", face=c.face["id"], title="Each machine in turn, never two at once (so one test's traffic does not slow another's): the machine, its paths, its chat models. Takes a while; work running on a machine waits its turn while its models are tested.") if admin and not any(t.get("running") for t in TESTS.values()) else ""
-    top = f"""<div class="row">{C._btn("Read the machines again", "res_sync", face=c.face["id"], title="Asks every machine for its parts, places and models. Measurements are kept.")}{every}<span class="grow"></span></div>"""
+    some = f"""<details><summary class="cv-dim">Test a set of machines (the paths among them)</summary><form class="row" style="flex-wrap:wrap" id="cv-test-set" onsubmit="return false">{"".join(f'<label class="chip"><input type="checkbox" name="ids" value="{C._esc(g["provider"])}"> {C._esc(g["name"])}</label>' for g in machines if g.get("provider") and C.AV.lib.has("provider", g["provider"]) and not C.AV.lib.get("provider", g["provider"]).get("speaks"))}<label class="cv-dim" title="Also load and time each ticked machine's chat models (slow); without it only the machines and the paths between them are measured"><input type="checkbox" name="models" value="1"> their models too</label>{C._btn("Test these", "res_test_all", "ui-btn cv-small", face=c.face["id"], include="#cv-test-set")}</form>{C._dim("For a group that will work together (one split model, a pipeline across machines): each ticked machine in turn measures its path to every other ticked one, so the table below fills for that group only.")}</details>""" if every else ""
+    top = f"""<div class="row">{C._btn("Read the machines again", "res_sync", face=c.face["id"], title="Asks every machine for its parts, places and models. Measurements are kept.")}{every}<span class="grow"></span></div>{some}"""
     return f"""{poll}{top}{C._dim("Bold: measured (number of tests). Grey 'says': what it reports or what follows from its labels. ~: an estimate from what was measured elsewhere. A test replaces nothing: each one is added to the figures.")}
                <div class="scroll-pane"><table class="cv-tbl">{head}{"".join(mline(g) for g in machines) or '<tr><td colspan="9" class="cv-dim">no machine yet</td></tr>'}</table></div>
                {paths}
@@ -170,10 +171,11 @@ def _models_on(p: dict) -> list:
     """The chat models on a machine that are on (not standby), as (name there, model id)."""
     return [(cp["name"], m["id"]) for m in C.AV.resources.models() for cp in m["copies"] if cp["grp"] == p["id"] and "chat" in m["facts"].get("capabilities", []) and not cp["location"]]
 
-async def _run(p: dict):
-    """One machine's tests, followed in TESTS; a stop keeps what was measured before it."""
-    TESTS[p["id"]] = t = {"running": True, "notes": [f"""testing: the machine, its paths, {len(_models_on(p))} model(s)"""]}
-    try: t["result"] = await C.AV.resources.characterize(p, _models_on(p), t["notes"].append)
+async def _run(p: dict, among: list = None, models: bool = True):
+    """One machine's tests, followed in TESTS; a stop keeps what was measured before it. among: only the paths to these machines; models False: no model is loaded (paths and the machine only)."""
+    ms = _models_on(p) if models else []
+    TESTS[p["id"]] = t = {"running": True, "notes": [f"""testing: the machine, its paths{f" to {len(among)} other(s)" if among is not None else ""}, {len(ms)} model(s)"""]}
+    try: t["result"] = await C.AV.resources.characterize(p, ms, t["notes"].append, among)
     except C.PROV.ProviderError as e: t["notes"].append(f"stopped: {e}")
     t["running"] = False
 
@@ -185,12 +187,15 @@ async def _h_test(request, payload, imr):
     return await C._refresh(request, imr, payload["face"], C._note(f"""Testing {C._esc(p.get("name") or p["id"])}: this page follows it."""))
 
 async def _h_test_all(request, payload, imr):
-    """Every machine that speaks the node contract, one after another, in the background."""
+    """Every machine that speaks the node contract, one after another, in the background - or only those ticked ("ids"), with the paths among them alone, and their models only when asked ("models")."""
     if not C._admin(request): return imr.oob(C._note("Only a portal admin starts tests: they load models on the machines.", True), "cv-msg")
-    ps = [p for p in C.AV.lib.list("provider") if not p.get("speaks")]
+    ids = payload.get("ids") or []
+    ids = [ids] if isinstance(ids, str) else ids
+    ps = [p for p in C.AV.lib.list("provider") if not p.get("speaks") and (not ids or p["id"] in ids)]
+    if ids and len(ps) < 2: return imr.oob(C._note("Tick at least two machines: the test measures the paths between them.", True), "cv-msg")
     for p in ps: TESTS[p["id"]] = {"running": True, "notes": ["waiting its turn"]}
     async def go():
         await C.AV.resources.sync()
-        for p in ps: await _run(p)
+        for p in ps: await (_run(p, [q["id"] for q in ps], bool(payload.get("models"))) if ids else _run(p))
     asyncio.create_task(go())
     return await C._refresh(request, imr, payload["face"], C._note(f"""Testing {len(ps)} machine(s) one after another: this page follows them."""))

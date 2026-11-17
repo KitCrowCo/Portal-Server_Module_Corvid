@@ -72,7 +72,7 @@ async def _h_asset_save(request, payload, imr):
     p, kind = C.AV.lib.get("provider", payload["pid"]), payload["kind"]
     kinds = (await C.PROV.manage(p, "GET"))["kinds"]
     k = kinds[kind]
-    name = payload.get("name") or (payload.get("new_name", "").strip() if k.get("plain_names") else C._slug(payload.get("new_name", "")))   # a kind whose names are something's real name (a file's) takes them as written; the provider says what a name may be
+    name = payload.get("name") or (payload.get("new_name", "").strip() if k.get("plain_names") else C._slug(payload.get("new_name", ""), bool(k.get("keep_case"))))   # a kind whose names are something's real name (a file's) takes them as written; the provider says what a name may be
     body = {key: v for key, v in C._group(_asset_fields(k, [], False)).parse(payload).items() if v not in ("", None)}
     if not name: return imr.oob(C._note("It needs a name.", True), "cv-msg")
     try: await C.PROV.manage(p, "PUT", kind, name, await _from_elsewhere(p, kinds, body))
@@ -130,10 +130,18 @@ async def p_records(c) -> str:
         if rid in going: return f"""<tr class="cv-dim"><td colspan="{len(cols)}" style="text-decoration:line-through">{C._esc(C._shown(d.get(next(iter(cols.values()))))[:160])}</td><td><span class="chip cv-mid" title="Asked to be removed; the program is busy adding, so the removal is kept and done as soon as it is free">removal waiting</span></td></tr>"""
         see = C._btn("Open", "record_open", "ui-btn cv-small", pid=p["id"], asset=name, cap=c.spec["open"], rid=rid, shown=C._shown(d.get(next(iter(cols.values()))))[:120]) if c.spec.get("open") else ""
         return f"""<tr>{cells}<td>{see}{C._btn("&#x2715;", "record_del", "ui-btn cv-small", face=c.face["id"], pid=p["id"], asset=name, cap=c.spec["remove"], rid=rid, confirm="Remove this from what it holds?", title="Remove from the group (while it is busy adding, the removal is kept and done when it is free)") if c.spec.get("remove") else ""}</td></tr>"""
-    counts = " | ".join(f"{k}: {v}" for k, v in (status.get("counts") or {}).items()) + (" | working on what was added" + (f""": {C._shown(status["doing"])[:200]}""" if status.get("doing") else "") if status.get("busy") else "") + (f""" | {len(status["queued"])} waiting until it is free: """ + ", ".join(C._esc(str(q["capability"]).replace("knowledge_", "")) for q in status["queued"][:6]) if status.get("queued") else "")
+    counts = " | ".join(f"{k}: {v}" for k, v in (status.get("counts") or {}).items()) + (" | working on what was added" + (f""": {C._shown(status["doing"])}""" if status.get("doing") else "") if status.get("busy") else "") + (f""" | {len(status["queued"])} waiting until it is free: """ + ", ".join(C._esc(str(q["capability"]).replace("knowledge_", "")) for q in status["queued"][:6]) if status.get("queued") else "")
     heads = "".join(f"""<th>{C._esc(h)}</th>""" for h in cols)
     held = C._note(f"""{len(waiting)} request(s) wait until the program is free, in this order: """ + "; ".join(f"""{str(q.get("capability", "")).replace("knowledge_", "")}{" of " + str(len(q["body"]["ids"])) + " record(s)" if (q.get("body") or {}).get("ids") else ""}""" for q in waiting) + ". Nothing is lost: each is sent as soon as the program takes it.") if waiting else ""
-    return f"""{chips}{held}<div class="row">{C._dim(C._esc(counts))}<span class="grow"></span>{_program_btns(c, p, name)}</div><table class="cv-tbl"><tr>{heads}<th></th></tr>{"".join(row(d) for d in recs)}</table>{"" if recs else C._dim("it holds nothing yet")}<div id="cv-record-view"></div>"""
+    return f"""{chips}{held}<div class="row">{C._dim(C._esc(counts))}<span class="grow"></span>{_program_btns(c, p, name)}</div>{_progress(status)}<table class="cv-tbl"><tr>{heads}<th></th></tr>{"".join(row(d) for d in recs)}</table>{"" if recs else C._dim("it holds nothing yet")}<div id="cv-record-view"></div>"""
+
+def _progress(status: dict) -> str:
+    """While the program works: its job, the batch it is on, and its own recent messages in full (they name the file and the chunk: "Chunk 3 of 12 extracted ..."). Nothing when it is idle or says none of this."""
+    g = status.get("progress") or {}
+    if not status.get("busy") or not g: return ""
+    head = " | ".join(x for x in (str(g.get("job_name") or ""), f"""batch {g["cur_batch"]} of {g["batchs"]}""" if g.get("batchs") else "", f"""{g["docs"]} document(s) in this job""" if g.get("docs") else "", f"""since {str(g["job_start"])[:19].replace("T", " ")}""" if g.get("job_start") else "") if x)
+    said = [str(m) for m in (g.get("history_messages") or [])][-12:]
+    return f"""<details class="sec" open><summary>{C._esc(head or "working")}</summary><div class="pre-wrap mono cv-dim">{C._esc(chr(10).join(said))}</div></details>""" if said or head else ""
 
 def _dig(d, path: str):
     for k in path.split("."): d = d.get(k) if isinstance(d, dict) else None

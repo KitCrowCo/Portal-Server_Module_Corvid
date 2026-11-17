@@ -40,7 +40,7 @@ def _note_oob(text: str, bad: bool = True) -> str: return f"""<div id="cv-msg" h
 def _note(text: str, bad: bool = False) -> str: return f"""<div class="{"cv-err" if bad else "cv-note"}">{_esc(text)}</div>"""
 def _shown(v) -> str: return "" if v is None else v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
 def _elid(s: str) -> str: return re.sub(r"[^\w-]", "_", s)   # a name made fit for an element id
-def _slug(s: str) -> str: return re.sub(r"[^\w.-]", "", re.sub(r"[\s-]+", "-", s.strip().lower()))
+def _slug(s: str, case: bool = False) -> str: return re.sub(r"[^\w.-]", "", re.sub(r"[\s-]+", "-", s.strip() if case else s.strip().lower()))   # case: capitals kept (a kind that says "keep_case")
 def _when(t) -> str: return time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else ""
 def _user(request) -> str: return request.state.user.username
 def _admin(request) -> bool: return getattr(request.state.user, "role", "") == "admin"
@@ -87,9 +87,10 @@ async def _offers() -> list: return _offers_now()
 
 def _offers_now() -> list:
     """[{"p": provider, "assets": what it last said it offers, "error": why the last ask failed, "down": it was not reached, "pending": never answered yet, "age": how old the answer is, "asking"}] for every provider in the library, from what each last answered (Aviary's seen, kept across restarts). Nothing here waits on a machine: one asked again shows its last answer meanwhile."""
-    def row(p):
+    ours = {re.sub(r"[^A-Za-z0-9_-]", "_", q["id"])[:40] for q in AV.lib.list("provider")}   # the names a node gives the routes this portal makes to its other machines (assets._from_elsewhere)
+    def row(p):   # what a machine only passes on from another machine of this portal is shown where it is kept, once; a run placed on the passing machine still finds it there (placement asks the machine itself)
         r = AV.seen.get(f"""{p["id"]}:assets""", lambda: PROV.assets(p, timeout=8.0), OFFER_S)
-        return {"p": p, "assets": r["value"] or [], "error": r["error"], "down": r["away"], "pending": not r["t"] and not r["error"], "age": SEEN.age(r), "asking": r["asking"], "health": SEEN.health(r)}
+        return {"p": p, "assets": [a for a in r["value"] or [] if a.get("source") not in ours], "error": r["error"], "down": r["away"], "pending": not r["t"] and not r["error"], "age": SEEN.age(r), "asking": r["asking"], "health": SEEN.health(r)}
     return [row(p) for p in AV.lib.list("provider")]
 
 def _recheck(pid: str = ""): AV.seen.forget(f"{pid}:" if pid else "")   # after a change on a machine (an install, a copy, a new connection): asked again on the next look
@@ -179,7 +180,7 @@ def _param_fields(pl: dict, assets: dict = None) -> list:
     def one(k, p):
         if p.get("pick_from"): return [BI.SettingField(k, p.get("label") or k, "select", default=p.get("default"), options=[tuple(o) for o in p["pick_from"]], hint=p.get("hint", ""))]   # a fixed choice: [[value, label], ...]
         if p.get("type") == "mask": return []   # drawn over its picture by _masks, not a field of its own
-        if p.get("pick_assets") and p.get("strengths") and (offered := sorted({x["name"] for o in _offers_now() for x in o["assets"] if p["pick_assets"] in (x.get("capabilities") or [])})): return [BI.SettingField(f"{k}.{n}", f"""{p.get("label") or k}: {n}""" if i == 0 else n, "number", default=(p.get("default") or {}).get(n), step=0.05, hint=p.get("hint", "") if i == 0 else "") for i, n in enumerate(offered)]   # "strengths": true - a number beside each offered file instead of a tick ("<parameter>.<file>"); gathered into {file: strength} (_gathered)
+        if p.get("pick_assets") and p.get("strengths") and (offered := sorted({x["name"] for o in _offers_now() for x in o["assets"] if p["pick_assets"] in (x.get("capabilities") or [])})): return [BI.SettingField(f"{k}.{n}", n, "number", default=(p.get("default") or {}).get(n), step=0.05, hint=p.get("hint", "") if i == 0 else "", section=p.get("label") or k) for i, n in enumerate(offered)]   # "strengths": true - a number beside each offered file instead of a tick ("<parameter>.<file>"); gathered into {file: strength} (_gathered)
         if p.get("pick_assets"): return [BI.SettingField(k, p.get("label") or k, "checklist", default=p.get("default") or [], options=sorted({(x["name"], x["name"], "on " + ", ".join(sorted(o["p"].get("name") or o["p"]["id"] for o in _offers_now() for y in o["assets"] if y["name"] == x["name"]))) for o in _offers_now() for x in o["assets"] if p["pick_assets"] in (x.get("capabilities") or [])}), hint=p.get("hint", "") or f"""What the machines that answer offer as {p["pick_assets"]}.""")]   # files a machine offers by name (LoRAs, voices ...), ticked instead of typed
         if p.get("pick") and p.get("many"): return [BI.SettingField(k, p.get("label") or k, "checklist", default=p.get("default") or [], options=[(o["id"], o.get("name") or o["id"], o.get("about", "")) for o in AV.lib.list(p["pick"])], hint=p.get("hint", ""))]   # several of a kind, ticked
         return [BI.SettingField(k, p.get("label") or k, "select" if p.get("pick") else _FIELD.get(p.get("type"), "text"), default=p.get("default"), options=([("", "(none)")] if p.get("default") == "" else []) + picks(p) if p.get("pick") else None, hint=p.get("hint", ""), step=1 if p.get("type") == "integer" else None)]   # a pick whose default is empty may be left unchosen
@@ -229,7 +230,7 @@ def _about(r) -> str:
 
 def _run_row(face_id: str, r) -> str:
     v, st = r.view(), r.meta["state"]
-    acts = _btn("Open", "run_view", id=r.id) + (_btn("Stop", "run_stop", face=face_id, id=r.id, title="No further steps start; those working finish") + _btn("Stop now", "run_stop", "ui-btn cv-danger", face=face_id, id=r.id, now="1", title="Steps working are cut off too; what they had not kept is done again if it goes on") if st in LIVE else (_btn("Go on", "run_go", face=face_id, id=r.id) if st != "done" else "") + _btn("Again", "run_again", face=face_id, id=r.id, title="A new run with the same inputs: syncs the same files again, asks the same again") + _btn("&#x2715;", "run_remove", "ui-btn cv-small", face=face_id, id=r.id, confirm="Remove this run and its records?"))
+    acts = _btn("Open", "run_view", id=r.id) + (_btn("Stop", "run_stop", face=face_id, id=r.id, title="No further steps start; those working finish") + _btn("Stop now", "run_stop", "ui-btn cv-danger", face=face_id, id=r.id, now="1", title="Steps working are cut off too; what they had not kept is done again if it goes on") if st in LIVE else (_btn("Go on", "run_go", face=face_id, id=r.id) if st != "done" else "") + _btn("Again", "run_again", face=face_id, id=r.id, title="A new run with the same inputs: syncs the same files again, asks the same again") + _btn("Change, then again", "run_edit", face=face_id, id=r.id, title="Its form, filled with what it was given: change what you want, then Start") + _btn("&#x2715;", "run_remove", "ui-btn cv-small", face=face_id, id=r.id, confirm="Remove this run and its records?"))
     info = " | ".join(x for x in (f"""{len(r.plan["steps"])} steps""" if st == "done" else f"""{len(v["done"])} of {len(r.plan["steps"])} steps""", ", ".join(v["busy"]), _when(r.meta["created"]), _esc(r.meta.get("owner", ""))) if x)
     err = f"""<div class="cv-bad" style="white-space:pre-wrap;overflow-wrap:anywhere">{_esc(r.meta["error"])}</div>""" if r.meta.get("error") else ""   # in full: what stands in the way is the part worth reading
     return f"""<div class="list-row"><div class="row"><b>{_esc(r.plan.get("name") or r.id)}</b><span class="chip {_STATE.get(st, "")}">{_esc(st)}</span><span class="grow">{_esc(_about(r))}</span>{acts}</div>{_dim(info)}{err}</div>"""
@@ -275,7 +276,13 @@ async def _run_form_html(request, face_id: str, pid: str, key: str, picked: dict
         shown = "".join(f"""<details><summary class="cv-dim">step {_esc(st["id"])}: the code</summary><div class="quote-block mono cv-log">{_esc((st.get("config") or {}).get("script") or "given when it runs (a parameter or a file)")}</div></details>""" for st in code)
         sure = f"""<div class="cv-err">This pipeline runs Python code as the portal itself: it can read, change and delete anything the portal can, and reach the network. Nothing limits it once started.{shown}<label><input type="checkbox" name="sure" value="1"> I have looked at what it runs and want it to run</label></div>"""
     upload = f"""<form class="cv-form" hx-post="{_P}/upload" hx-encoding="multipart/form-data" hx-target="#cv-run-form" hx-swap="innerHTML"><b>Bring files into {_esc(AV.lib.get("space", values[params[items]["space_from"]]).get("name") or values[params[items]["space_from"]])}</b>{_dim("From this computer, into a folder of the space; they are then ticked above.")}<input type="hidden" name="face" value="{_esc(face_id)}"><input type="hidden" name="pid" value="{_esc(pid)}"><input type="hidden" name="key" value="{_esc(key)}"><input type="hidden" name="space" value="{_esc(values[params[items]["space_from"]])}"><input type="hidden" name="field" value="{_esc(items)}">{_dim("Into the folder ticked here (the space itself when none is):")}{fm.folder_picker_html()}<div class="row"><input name="new_folder" class="module-select grow" placeholder="a new folder inside it (optional)"></div><div class="row"><input type="file" name="files" multiple class="module-select grow"><button type="submit" class="ui-btn">Upload</button></div></form>""" if items else ""
-    return f"""<form class="cv-form" id="cv-run-f" onsubmit="return false"><div class="row"><b class="grow">{_esc(pl.get("name") or pl["id"])}</b><label class="cv-dim" title="Started with priority: a machine whose memory is held by other work stops giving that work new requests, so this starts as soon as what it is doing now has ended (without it, the machine waits up to its longest wait first - Asio, Loading)"><input type="checkbox" name="first" value="1"> go first</label>{_btn("Start", "run_start", face=face_id, id=pl["id"], key=key, include="#cv-run-f")}{_btn("Close", "run_form", face=face_id, close="1")}</div>{_dim(_esc(pl.get("objective", "")))}{_setup_row(face_id, pl, key, setup)}{_exposed(_param_fields(pl, assets), _levels(show, params), _spread(values, params), "p_", "cv-run-f", fm)}{_masks(params, values, show)}{_unreached(offers) if pl.get("roles") else ""}{roles}{sure}</form>{upload}"""
+    return f"""<form class="cv-form" id="cv-run-f" onsubmit="return false"><div class="row"><b class="grow">{_esc(pl.get("name") or pl["id"])}</b><label class="cv-dim" title="Started with priority: a machine whose memory is held by other work stops giving that work new requests, so this starts as soon as what it is doing now has ended (without it, the machine waits up to its longest wait first - Asio, Loading)"><input type="checkbox" name="first" value="1"> go first</label>{_btn("Start", "run_start", face=face_id, id=pl["id"], key=key, include="#cv-run-f")}{_btn("Close", "run_form", face=face_id, close="1")}</div>{_dim(_esc(pl.get("objective", "")))}{_setup_row(face_id, pl, key, setup)}{_exposed(_thumbed(_param_fields(pl, assets), values[params[items]["space_from"]] if items else ""), _levels(show, params), _spread(values, params), "p_", "cv-run-f", fm)}{_masks(params, values, show)}{_unreached(offers) if pl.get("roles") else ""}{roles}{sure}</form>{upload}"""
+
+def _thumbed(fields: list, space: str) -> list:
+    """Picture files in a field's tree of a space shown as small pictures (built_ins items picker, thumb_url); loaded only when their folder is open."""
+    for f in fields:
+        if f.type == "items" and space: f.thumb_url = lambda rel, s=space: f"{_P}/thumb/{quote(s)}/{quote(rel)}"
+    return fields
 
 def _masks(params: dict, values: dict, show: dict) -> str:
     """Each "mask" parameter as a drawing over the picture its "over" parameter picked: white is painted again, the rest is kept. The drawing travels as a PNG data URI in a hidden field, so the form gathers it like any other value."""
@@ -351,13 +358,26 @@ async def _h_run_setup(request, payload, imr):
 
 async def _h_run_start(request, payload, imr):
     face, pl = AV.lib.get("face", payload["face"]), AV.lib.get("pipeline", payload["id"])
-    if _code_steps(pl) and ("python" if _free_code(pl) else "python_fixed") not in _may(request): return imr.oob(_note("Not started: it runs Python code, and you are not among those who may start that here (Settings, Limits).", True), "cv-msg")
-    if _free_code(pl) and not payload.get("sure"): return imr.oob(_note("Not started: it runs Python code, and the box saying you have looked at it is not ticked.", True), "cv-msg")
+    if _code_steps(pl) and ("python" if _free_code(pl) else "python_fixed") not in _may(request): return _refused(imr, ("Not started: it runs Python code, and you are not among those who may start that here (Settings, Limits)."))
+    if _free_code(pl) and not payload.get("sure"): return _refused(imr, ("Not started: it runs Python code, and the box saying you have looked at it is not ticked."))
     try:
         given, pins = await _run_given(request, payload, pl, face)
         rid = await AV.start(pl, given, owner=_user(request), profiles=face.get("profiles", []), pins=pins, priority=1 if payload.get("first") else 0, may=_may(request))
-    except ValueError as e: return imr.oob(_note(f"Not started: {e}", True), "cv-msg")
+    except ValueError as e: return _refused(imr, (f"Not started: {e}"))
     return await _refresh(request, imr, face["id"], _note(f"Started as {rid}."))
+
+def _refused(imr, text: str):
+    """Why a run did not start, at the top of the workspace and in an open "Change, then again" window (which would otherwise hide it)."""
+    return imr.oob(_note(text, True), "cv-msg").oob(_note(text, True), "cv-edit-msg")
+
+async def _h_run_edit(request, payload, imr):
+    """The form of an ended run's pipeline in a window, filled with what that run was given and who filled its roles: changed there, then started as a new run."""
+    old = _run(request, payload["id"])
+    pid = old.plan["id"] if old.plan.get("id") and AV.lib.has("pipeline", old.plan["id"]) else ""
+    if not pid: return imr.oob(_note("Its pipeline is no longer in the library, so there is no form for it: Again runs it as it was.", True), "cv-msg")
+    given = {k: old.data[k] for k in (AV.lib.get("pipeline", pid).get("params") or {}) if k in old.data}
+    form = await _run_form_html(request, payload["face"], pid, payload.get("key", ""), given, old.meta.get("pins", {}))
+    return imr.oob(UI.modal("cv-edit", "Change, then run again", f"""<div id="cv-edit-msg"></div>{_dim("What the run was given, filled in. Start makes a new run; the old one stays as it was.")}<div id="cv-run-form">{form}</div>""", width="95%", max_width="60rem"), "cv-modal")
 
 async def _h_run_again(request, payload, imr):
     """A new run of the same pipeline (as the library holds it now) with the same inputs, profiles and pins: a sync done again, a question asked again."""
@@ -721,7 +741,7 @@ async def _region(request, state: dict, region: str, msg: str = "") -> str:
         if host.get("embeds"): bar = _folded(host, tab, guest, face, vid) if tab.get("rows") == "folded" else f"""<div class="row cv-rows"><div class="grow">{bar}</div><span class="chip cv-link" title="Fold these rows away; what is shown stays" {_act("open_tab", id=host["id"], rows="folded")}>&#x25B4;</span></div>"""
     if region == "main" and len(parts) == 1 and parts[0][0]["panel"] == "conversation": return bar + parts[0][1]   # a conversation alone fills the workspace
     body = "".join(_sec(spec.get("title", ""), html_) for spec, html_ in parts)
-    top = f"""{_dim(_esc(face.get("about", "")))}<div id="cv-msg">{msg}</div>""" if region == "main" else ""
+    top = f"""{_dim(_esc(face.get("about", "")))}<div id="cv-msg">{msg}</div><div id="cv-modal"></div>""" if region == "main" else ""   # cv-modal: a window opened over the workspace (UI.modal); redrawing the workspace closes it
     return f"""{bar}<div class="scroll-pane cv">{top}{body}{"<div id='cv-run-view'></div>" if region == "right" else ""}</div>"""
 
 async def _tab_content(request, state: dict):
@@ -772,6 +792,9 @@ async def upload(request: Request):
 
 @router.get("/media/{space}/{path:path}")
 async def media_file(request: Request, space: str, path: str): return await MEDIA.media_file(request, space, path)
+
+@router.get("/thumb/{space}/{path:path}")
+async def thumb_file(request: Request, space: str, path: str): return await MEDIA.thumb_file(request, space, path)
 
 @router.get("/audio/{name}")
 async def audio_file(request: Request, name: str): return await MEDIA.audio_file(request, name)
@@ -825,7 +848,7 @@ def init_module(env: dict):
     for intent in ("open", "focus"): IM.scripts[f"corvid_{intent}_tab"] = [_with_sides(getattr(TM, f"_{intent}"))]
     CM_OPTS.update(namespace="corvid", view_style="bubble", stream_toggle=False, think_toggle=True, stop_enabled=True, pin_enabled=True, allow_edit=True, allow_delete=True, allow_copy=True, show_info=True, show_model=True, markdown_mode="standard", action_intent_prefix="corvid", branch_id=IM.branch_id, nesting_level=1, IM=IM, intent_name="corvid_say", on_submit=_h_say, placeholder="Say something… (Ctrl+Enter to send)")
     CM = BI.ChatManager(**CM_OPTS)
-    IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"run_form": _h_run_form, "run_setup": _h_run_setup, "run_start": _h_run_start, "run_go": _h_run_go, "run_stop": _h_run_stop, "run_view": _h_run_view, "run_decide": _h_run_decide, "review": _h_review, "pin": _h_pin, "talk_new": _h_talk_new, "talk_del": _h_talk_del, "stop": _h_stop, "msg_delete": _h_msg_delete, "msg_retry": _h_msg_retry, "msg_edit_form": _h_msg_edit_form, "msg_edit_save": _h_msg_edit_save, "msg_docx": _h_msg_docx, "param_save": _h_param_save, "talk_pipe": _h_talk_pipe, "talk_mode": _h_talk_mode, "mode_save": _h_mode_save, "run_remove": _h_run_remove, "run_again": _h_run_again}.items()})
+    IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"run_form": _h_run_form, "run_edit": _h_run_edit, "run_setup": _h_run_setup, "run_start": _h_run_start, "run_go": _h_run_go, "run_stop": _h_run_stop, "run_view": _h_run_view, "run_decide": _h_run_decide, "review": _h_review, "pin": _h_pin, "talk_new": _h_talk_new, "talk_del": _h_talk_del, "stop": _h_stop, "msg_delete": _h_msg_delete, "msg_retry": _h_msg_retry, "msg_edit_form": _h_msg_edit_form, "msg_edit_save": _h_msg_edit_save, "msg_docx": _h_msg_docx, "param_save": _h_param_save, "talk_pipe": _h_talk_pipe, "talk_mode": _h_talk_mode, "mode_save": _h_mode_save, "run_remove": _h_run_remove, "run_again": _h_run_again}.items()})
     for mod in BESIDE.values(): mod.init(_Live())
     print(f"""[corvid] ready | faces: {[f["id"] for f in _faces()]}""")
 
