@@ -89,6 +89,10 @@
    "name": "Build",
    "main": [
     {
+     "panel": "flow",
+     "title": "A pipeline as a picture"
+    },
+    {
      "panel": "library",
      "title": "Pipelines and what they use",
      "kinds": [

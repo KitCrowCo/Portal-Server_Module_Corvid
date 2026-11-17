@@ -26,7 +26,7 @@ def _beside(name: str):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
-BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf", "resources_view", "needs_view", "prompts_view", "loading_view", "status_view")}   # media: gallery and voice; assets: what providers hold (assets, records, graph); machines: each provider's programs, services, locations and own code; figures: what runs measured (chart, usage); shelf: providers, bindings, guide, limits and the library
+BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf", "resources_view", "needs_view", "prompts_view", "loading_view", "status_view", "flow_view")}   # media: gallery and voice; assets: what providers hold (assets, records, graph); machines: each provider's programs, services, locations and own code; figures: what runs measured (chart, usage); shelf: providers, bindings, guide, limits and the library
 MEDIA, ASSETS, MACHINES, FIGURES, SHELF = BESIDE["media"], BESIDE["assets"], BESIDE["machines"], BESIDE["figures"], BESIDE["shelf"]
 
 # --- Parts ---
@@ -263,7 +263,8 @@ async def _run_form_html(request, face_id: str, pid: str, key: str, picked: dict
     pl, offers, spec = AV.lib.get("pipeline", pid), _mine(request, await _offers()), _run_spec({"face": face_id, "key": key})
     show = {**spec.get("show", {}), **spec.get("show_for", {}).get(pl["id"], {})}   # the panel's levels for every pipeline it lists, then those it gives for this one
     params, assets = pl.get("params") or {}, _role_assets(pl, offers, AV.lib.get("face", face_id).get("profiles", []), pins)
-    values = {**{k: spec.get("inputs", {}).get(k, p.get("default")) for k, p in params.items()}, **(picked or {})}
+    draft, dpins = DRAFTS.get((_user(request), face_id, pid), ({}, {}))   # what this person last filled in on this form, on any tab, until a run starts from it
+    values, pins = {**{k: spec.get("inputs", {}).get(k, p.get("default")) for k, p in params.items()}, **draft, **(picked or {})}, pins if pins is not None else dpins or None
     items = next((k for k, p in params.items() if p.get("type") == "items"), None)
     fm = AV.space(values[params[items]["space_from"]])[0] if items else None
     role_level = show.get("roles", show.get("*", "shown"))
@@ -276,7 +277,7 @@ async def _run_form_html(request, face_id: str, pid: str, key: str, picked: dict
         shown = "".join(f"""<details><summary class="cv-dim">step {_esc(st["id"])}: the code</summary><div class="quote-block mono cv-log">{_esc((st.get("config") or {}).get("script") or "given when it runs (a parameter or a file)")}</div></details>""" for st in code)
         sure = f"""<div class="cv-err">This pipeline runs Python code as the portal itself: it can read, change and delete anything the portal can, and reach the network. Nothing limits it once started.{shown}<label><input type="checkbox" name="sure" value="1"> I have looked at what it runs and want it to run</label></div>"""
     upload = f"""<form class="cv-form" hx-post="{_P}/upload" hx-encoding="multipart/form-data" hx-target="#cv-run-form" hx-swap="innerHTML"><b>Bring files into {_esc(AV.lib.get("space", values[params[items]["space_from"]]).get("name") or values[params[items]["space_from"]])}</b>{_dim("From this computer, into a folder of the space; they are then ticked above.")}<input type="hidden" name="face" value="{_esc(face_id)}"><input type="hidden" name="pid" value="{_esc(pid)}"><input type="hidden" name="key" value="{_esc(key)}"><input type="hidden" name="space" value="{_esc(values[params[items]["space_from"]])}"><input type="hidden" name="field" value="{_esc(items)}">{_dim("Into the folder ticked here (the space itself when none is):")}{fm.folder_picker_html()}<div class="row"><input name="new_folder" class="module-select grow" placeholder="a new folder inside it (optional)"></div><div class="row"><input type="file" name="files" multiple class="module-select grow"><button type="submit" class="ui-btn">Upload</button></div></form>""" if items else ""
-    return f"""<form class="cv-form" id="cv-run-f" onsubmit="return false"><div class="row"><b class="grow">{_esc(pl.get("name") or pl["id"])}</b><label class="cv-dim" title="Started with priority: a machine whose memory is held by other work stops giving that work new requests, so this starts as soon as what it is doing now has ended (without it, the machine waits up to its longest wait first - Asio, Loading)"><input type="checkbox" name="first" value="1"> go first</label>{_btn("Start", "run_start", face=face_id, id=pl["id"], key=key, include="#cv-run-f")}{_btn("Close", "run_form", face=face_id, close="1")}</div>{_dim(_esc(pl.get("objective", "")))}{_setup_row(face_id, pl, key, setup)}{_exposed(_thumbed(_param_fields(pl, assets), values[params[items]["space_from"]] if items else ""), _levels(show, params), _spread(values, params), "p_", "cv-run-f", fm)}{_masks(params, values, show)}{_unreached(offers) if pl.get("roles") else ""}{roles}{sure}</form>{upload}"""
+    return f"""<form class="cv-form" id="cv-run-f" onsubmit="return false" {_act("run_draft", face=face_id, id=pid, key=key)} hx-trigger="change delay:400ms" hx-disinherit="*"><div class="row"><b class="grow">{_esc(pl.get("name") or pl["id"])}</b><label class="cv-dim" title="Started with priority: a machine whose memory is held by other work stops giving that work new requests, so this starts as soon as what it is doing now has ended (without it, the machine waits up to its longest wait first - Asio, Loading)"><input type="checkbox" name="first" value="1"> go first</label>{_btn("Start", "run_start", face=face_id, id=pl["id"], key=key, include="#cv-run-f")}{_btn("Close", "run_form", face=face_id, close="1")}</div>{_dim(_esc(pl.get("objective", "")))}{_setup_row(face_id, pl, key, setup)}{_exposed(_thumbed(_param_fields(pl, assets), values[params[items]["space_from"]] if items else ""), _levels(show, params), _spread(values, params), "p_", "cv-run-f", fm)}{_masks(params, values, show)}{_unreached(offers) if pl.get("roles") else ""}{roles}{sure}</form>{upload}"""
 
 def _thumbed(fields: list, space: str) -> list:
     """Picture files in a field's tree of a space shown as small pictures (built_ins items picker, thumb_url); loaded only when their folder is open."""
@@ -364,7 +365,19 @@ async def _h_run_start(request, payload, imr):
         given, pins = await _run_given(request, payload, pl, face)
         rid = await AV.start(pl, given, owner=_user(request), profiles=face.get("profiles", []), pins=pins, priority=1 if payload.get("first") else 0, may=_may(request))
     except ValueError as e: return _refused(imr, (f"Not started: {e}"))
+    DRAFTS.pop((_user(request), face["id"], pl["id"]), None)   # started: the form opens with its defaults again
     return await _refresh(request, imr, face["id"], _note(f"Started as {rid}."))
+
+DRAFTS: dict = {}   # (user, face, pipeline) -> (form values, role picks): a run form as last filled in, kept in memory while the portal runs
+
+async def _h_run_draft(request, payload, imr):
+    """Keeps what a run form holds as it is filled in, so leaving the tab and coming back (or opening the same form elsewhere on the face) finds it as it was. A drawn mask is not kept."""
+    pl = AV.lib.get("pipeline", payload["id"])
+    held, params, pins = _held(payload, "p_"), pl.get("params") or {}, _picked(payload, pl.get("roles") or {}, "r_")
+    assets = _role_assets(pl, _mine(request, await _offers()), AV.lib.get("face", payload["face"]).get("profiles", []), pins)
+    try: DRAFTS[(_user(request), payload["face"], pl["id"])] = (_gathered({k: v for k, v in _group(_param_fields(pl, assets)).parse(payload, "p_").items() if k in held and params.get(k, {}).get("type") != "mask"}, params, assets), pins)
+    except BI.SettingsError: pass   # a field still being typed (half-written JSON): the last draft that read stays; Start reports the field
+    return imr
 
 def _refused(imr, text: str):
     """Why a run did not start, at the top of the workspace and in an open "Change, then again" window (which would otherwise hide it)."""
@@ -402,11 +415,17 @@ async def _h_run_remove(request, payload, imr):
         except (ValueError, KeyError) as e: return imr.oob(_note(str(e), True), "cv-msg")
     return await _refresh(request, imr, payload["face"])
 
-def _run_view(r) -> str:
-    """One run, whatever its pipeline: who fills its roles, each step and where it stands, what exists of its results, the last of its journal."""
+def _step_states(r) -> dict:
+    """{step id: "done" | "running" | "unreached" | "next" | "waiting"}: where each step of a run stands. A finished run read back from disk has only what its plan kept: its other steps were done all the same."""
     v, have = r.view(), set(r.data)
-    nxt, kept = set(v["course"][0]) if v["course"] else set(), {unquote(f.stem) for f in (r.dir / "kept").glob("*.json")}
-    def where(s): return "done" if "@" + s["id"] in have or (r.meta["state"] == "done" and s["id"] not in v["unreached"]) else "running" if s["id"] in v["busy"] else "unreached" if s["id"] in v["unreached"] else "next" if s["id"] in nxt else "waiting"   # a finished run read back from disk has only what its plan kept: its other steps were done all the same
+    nxt = set(v["course"][0]) if v["course"] else set()
+    return {s["id"]: "done" if "@" + s["id"] in have or (r.meta["state"] == "done" and s["id"] not in v["unreached"]) else "running" if s["id"] in v["busy"] else "unreached" if s["id"] in v["unreached"] else "next" if s["id"] in nxt else "waiting" for s in r.plan["steps"]}
+
+def _run_view(r, request=None) -> str:
+    """One run, whatever its pipeline: who fills its roles, its picture, each step and where it stands, what exists of its results, the last of its journal."""
+    states = _step_states(r)
+    kept = {unquote(f.stem) for f in (r.dir / "kept").glob("*.json")}
+    where = lambda s: states[s["id"]]
     bound = "".join(f"""<div class="cv-dim"><b>{_esc(role)}</b>: <span class="mono">{_esc(b.get("asset"))}</span> on {_esc(b.get("provider"))}. {_esc(b.get("will", ""))}</div>""" for role, b in (r.meta.get("bound") or {}).items() if b)
     steps = "".join(f"""<tr><td class="mono">{_esc(s["id"])}</td><td>{_esc(s["type"])}</td><td class="{_STATE.get(where(s), "")}">{where(s)}</td><td>{"kept" if "@" + s["id"] in kept else ""}</td></tr>""" for s in r.plan["steps"])
     start = set(r.plan.get("params") or {}) | set(r.plan.get("data") or {})
@@ -414,15 +433,15 @@ def _run_view(r) -> str:
     again = _btn("It may run again", "run_decide", id=r.id, step=r.meta.get("held_at", "")) if r.meta["state"] == "held" else ""
     subs = "".join(f"""<div class="row cv-dim"><span class="mono grow">{_esc(c.id.split("~", 1)[1])}</span><span class="chip {_STATE.get(c.meta["state"], "")}">{_esc(c.meta["state"])}</span>{_btn("Open", "run_view", "ui-btn cv-small", id=c.id)}</div>""" for c in sorted(AV.director.runs.values(), key=lambda c: c.meta["created"]) if c.meta.get("parent") == r.id)
     up = _btn("Up", "run_view", id=r.meta["parent"]) if r.meta.get("parent") else ""
-    return f"""<div class="cv-sec"><div class="row"><b class="grow">{_esc(r.plan.get("name") or r.id)}</b><span class="chip {_STATE.get(r.meta["state"], "")}">{_esc(r.meta["state"])}</span></div><div class="row">{again}{up}{_btn("Refresh", "run_view", id=r.id)}{_btn("Close", "run_view", id=r.id, close="1")}</div>{_dim(_esc(r.id) + " | " + _esc(r.meta.get("owner", "")))}{_note(r.meta["error"], True) if r.meta.get("error") else ""}<b>Roles</b>{bound or _dim("none placed yet")}<b>Steps</b><table class="cv-tbl"><tr><th>step</th><th>type</th><th>state</th><th></th></tr>{steps}</table>{"<b>Runs its steps made</b>" if subs else ""}{subs}<b>What exists of its results</b><table class="cv-tbl">{keys}</table><b>Journal</b><div class="quote-block mono cv-log">{_esc(chr(10).join((r.dir / "journal.jsonl").read_text().splitlines()[-12:]))}</div></div>"""
+    return f"""<div class="cv-sec"><div class="row"><b class="grow">{_esc(r.plan.get("name") or r.id)}</b><span class="chip {_STATE.get(r.meta["state"], "")}">{_esc(r.meta["state"])}</span></div><div class="row">{again}{up}{_btn("Refresh", "run_view", id=r.id)}{_btn("Close", "run_view", id=r.id, close="1")}</div>{_dim(_esc(r.id) + " | " + _esc(r.meta.get("owner", "")))}{_note(r.meta["error"], True) if r.meta.get("error") else ""}<b>Roles</b>{bound or _dim("none placed yet")}{BESIDE["flow_view"].run_picture(request, r) if request else ""}<b>Steps</b><table class="cv-tbl"><tr><th>step</th><th>type</th><th>state</th><th></th></tr>{steps}</table>{"<b>Runs its steps made</b>" if subs else ""}{subs}<b>What exists of its results</b><table class="cv-tbl">{keys}</table><b>Journal</b><div class="quote-block mono cv-log">{_esc(chr(10).join((r.dir / "journal.jsonl").read_text().splitlines()[-12:]))}</div></div>"""
 
-async def _h_run_view(request, payload, imr): return imr.oob("" if payload.get("close") else _run_view(_run(request, payload["id"])), "cv-run-view")
+async def _h_run_view(request, payload, imr): return imr.oob("" if payload.get("close") else _run_view(_run(request, payload["id"]), request), "cv-run-view")
 
 async def _h_run_decide(request, payload, imr):
     r = _run(request, payload["id"])
     AV.director.decide(r.id, payload["step"], again=True)
     await AV.go(r.id)
-    return imr.oob(_run_view(r), "cv-run-view")
+    return imr.oob(_run_view(r, request), "cv-run-view")
 
 # --- Panel: review (what work proposed to change in a space; nothing there changes until it is accepted) ---
 
@@ -692,7 +711,7 @@ async def _h_msg_delete(request, payload, imr):
             await _shown_everywhere(t, user)
     return imr.oob("", f"""cm-msg-{payload["id"]}""", swap="delete")
 
-PANELS = {"needs": BESIDE["needs_view"].p_needs, "status": BESIDE["status_view"].p_status, "loading": BESIDE["loading_view"].p_loading, "prompts": BESIDE["prompts_view"].p_prompts, "prompt": BESIDE["prompts_view"].p_prompt, "make": BESIDE["prompts_view"].p_make, "latest": BESIDE["prompts_view"].p_latest, "progress": BESIDE["prompts_view"].p_progress, "providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "speech": MEDIA.p_speech, "models": BESIDE["resources_view"].p_models, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources}
+PANELS = {"needs": BESIDE["needs_view"].p_needs, "status": BESIDE["status_view"].p_status, "loading": BESIDE["loading_view"].p_loading, "prompts": BESIDE["prompts_view"].p_prompts, "prompt": BESIDE["prompts_view"].p_prompt, "make": BESIDE["prompts_view"].p_make, "latest": BESIDE["prompts_view"].p_latest, "progress": BESIDE["prompts_view"].p_progress, "providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "speech": MEDIA.p_speech, "models": BESIDE["resources_view"].p_models, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources, "flow": BESIDE["flow_view"].p_flow}
 
 # --- The face shell: faces are tabs; the active one's panels fill the workspace and the two side toolbars ---
 
@@ -848,7 +867,7 @@ def init_module(env: dict):
     for intent in ("open", "focus"): IM.scripts[f"corvid_{intent}_tab"] = [_with_sides(getattr(TM, f"_{intent}"))]
     CM_OPTS.update(namespace="corvid", view_style="bubble", stream_toggle=False, think_toggle=True, stop_enabled=True, pin_enabled=True, allow_edit=True, allow_delete=True, allow_copy=True, show_info=True, show_model=True, markdown_mode="standard", action_intent_prefix="corvid", branch_id=IM.branch_id, nesting_level=1, IM=IM, intent_name="corvid_say", on_submit=_h_say, placeholder="Say something… (Ctrl+Enter to send)")
     CM = BI.ChatManager(**CM_OPTS)
-    IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"run_form": _h_run_form, "run_edit": _h_run_edit, "run_setup": _h_run_setup, "run_start": _h_run_start, "run_go": _h_run_go, "run_stop": _h_run_stop, "run_view": _h_run_view, "run_decide": _h_run_decide, "review": _h_review, "pin": _h_pin, "talk_new": _h_talk_new, "talk_del": _h_talk_del, "stop": _h_stop, "msg_delete": _h_msg_delete, "msg_retry": _h_msg_retry, "msg_edit_form": _h_msg_edit_form, "msg_edit_save": _h_msg_edit_save, "msg_docx": _h_msg_docx, "param_save": _h_param_save, "talk_pipe": _h_talk_pipe, "talk_mode": _h_talk_mode, "mode_save": _h_mode_save, "run_remove": _h_run_remove, "run_again": _h_run_again}.items()})
+    IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"run_form": _h_run_form, "run_edit": _h_run_edit, "run_draft": _h_run_draft, "run_setup": _h_run_setup, "run_start": _h_run_start, "run_go": _h_run_go, "run_stop": _h_run_stop, "run_view": _h_run_view, "run_decide": _h_run_decide, "review": _h_review, "pin": _h_pin, "talk_new": _h_talk_new, "talk_del": _h_talk_del, "stop": _h_stop, "msg_delete": _h_msg_delete, "msg_retry": _h_msg_retry, "msg_edit_form": _h_msg_edit_form, "msg_edit_save": _h_msg_edit_save, "msg_docx": _h_msg_docx, "param_save": _h_param_save, "talk_pipe": _h_talk_pipe, "talk_mode": _h_talk_mode, "mode_save": _h_mode_save, "run_remove": _h_run_remove, "run_again": _h_run_again}.items()})
     for mod in BESIDE.values(): mod.init(_Live())
     print(f"""[corvid] ready | faces: {[f["id"] for f in _faces()]}""")
 

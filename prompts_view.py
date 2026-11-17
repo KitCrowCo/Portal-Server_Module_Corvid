@@ -12,7 +12,7 @@ KIND, MAX_LEN = "image_prompt", 512   # tokens kept when a prompt says nothing e
 def init(c):
     global C
     C = c
-    C.CHOSEN.update({"prompt": lambda request: (_chosen(C._user(request)) or {}).get("id", ""), "prompt.max_len": lambda request: _len(_chosen(C._user(request)) or {}), "prompt.truncate": lambda request: bool((_chosen(C._user(request)) or {}).get("truncate", True)), "prompt.encoder": lambda request: (_chosen(C._user(request)) or {}).get("encoder")})
+    C.CHOSEN.update({"prompt": lambda request: (_chosen(C._user(request)) or {}).get("id", ""), "prompt.max_len": lambda request: _len(_chosen(C._user(request)) or {}), "prompt.truncate": lambda request: bool((_chosen(C._user(request)) or {}).get("truncate", True)), "prompt.encoder": lambda request: (_chosen(C._user(request)) or {}).get("encoder"), "prompt.text": lambda request: (_chosen(C._user(request)) or {}).get("text", "")})   # prompt.text: the words themselves, for a pipeline that takes them and has no kept encoding to use (clips)
     C.IM.scripts.update({"corvid_prompt_pick": [_h_pick], "corvid_prompt_new": [_h_new], "corvid_prompt_save": [_h_save], "corvid_prompt_encode": [_h_encode], "corvid_prompt_remove": [_h_remove]})
 
 # --- State of a prompt ---

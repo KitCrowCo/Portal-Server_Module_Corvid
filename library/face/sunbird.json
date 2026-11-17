@@ -129,11 +129,6 @@
      "groups": [
       "images"
      ]
-    },
-    {
-     "panel": "gallery",
-     "title": "Made",
-     "space": "media"
     }
    ]
   },
@@ -256,11 +251,6 @@
      "groups": [
       "images"
      ]
-    },
-    {
-     "panel": "gallery",
-     "title": "Made",
-     "space": "media"
     }
    ]
   },
@@ -269,21 +259,29 @@
    "name": "Clips",
    "main": [
     {
-     "panel": "runs",
-     "title": "Clips: from words, or from a start frame (and an end frame) picked from the gallery",
+     "panel": "make",
+     "title": "Make a clip from the chosen prompt: from words, or from a start frame (and an end frame)",
+     "pipeline": "clip_make",
      "groups": [
       "images"
      ],
+     "inputs_from": {
+      "prompt": "prompt.text"
+     },
      "show": {
       "roles": "advanced",
       "space": "advanced",
       "folder": "advanced",
       "seed": "advanced",
-      "from_space": "advanced"
-     },
-     "pipelines": [
-      "clip_make"
-     ]
+      "from_space": "advanced",
+      "prompt": "fixed"
+     }
+    },
+    {
+     "panel": "latest",
+     "title": "Latest",
+     "space": "media",
+     "folder": "clips"
     }
    ],
    "right": [
@@ -313,9 +311,21 @@
      "warm": false
     },
     {
-     "panel": "gallery",
-     "title": "Made",
-     "space": "media"
+     "panel": "progress",
+     "title": "Under way and done",
+     "groups": [
+      "images"
+     ]
+    }
+   ],
+   "left": [
+    {
+     "panel": "prompts",
+     "title": "Prompts"
+    },
+    {
+     "panel": "prompt",
+     "title": "The chosen prompt"
     }
    ]
   },
@@ -328,7 +338,8 @@
      "title": "Made",
      "space": "media"
     }
-   ]
+   ],
+   "right": []
   },
   {
    "id": "library",
@@ -341,7 +352,8 @@
       "image_prompt"
      ]
     }
-   ]
+   ],
+   "right": []
   }
  ]
 }

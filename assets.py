@@ -14,7 +14,7 @@ def _asset_fields(kind: dict, assets: list, new: bool, elsewhere: list = ()) -> 
         cap = f.get("pick", "").partition(":")[2]
         here = [(a["name"], a["name"]) for a in assets if cap in a.get("capabilities", [])]
         there = [(f"""@{q["id"]}|{a["name"]}""", f"""{a["name"]} - done on {q.get("name") or q["id"]}""") for q, theirs in elsewhere for a in theirs if cap in a.get("capabilities", []) and "/" not in a["name"]]   # a machine's own models: one it only passes on from a third is picked where it runs
-        sf = C.BI.SettingField(f["name"], f.get("label") or f["name"], "select" if cap else C._FIELD.get(f.get("type"), "text"), default=f.get("default"), options=[("", "(choose)")] + here + there if cap else None, hint=f.get("hint", "") + (" A model on another machine: the work is sent there, and this machine only keeps what comes of it." if cap and there else ""))
+        sf = C.BI.SettingField(f["name"], f.get("label") or f["name"], "select" if cap else C._FIELD.get(f.get("type"), "text"), default=f.get("default"), options=[("", "(choose)")] + here + there if cap else None, hint=(f"""Not used on this machine yet: {f["unavailable"]}. """ if f.get("unavailable") else "") + f.get("hint", "") + (" A model on another machine: the work is sent there, and this machine only keeps what comes of it." if cap and there else ""))   # unavailable: the machine says it cannot act on this choice yet, and why; the choice is still kept
         sf.advanced = bool(f.get("advanced"))   # a kind's deeper settings ("advanced": true) are drawn folded under the main ones
         return sf
     return ([C.BI.SettingField("new_name", "Name", "text", hint="Short, without spaces; it is how it is named everywhere from here on.")] if new else []) + [field(f) for f in kind["fields"]]   # the new one's name is "new_name": the button's own values carry the name of the one being changed
@@ -65,7 +65,8 @@ async def _h_asset_form(request, payload, imr):
     elsewhere = [(o["p"], o["assets"]) for o in await C._offers() if o["p"]["id"] != p["id"]]
     fields, vals = _asset_fields(k, assets, not name, elsewhere), {f["name"]: cur.get(f["name"], f.get("default")) for f in k["fields"]}
     deeper = f"""<details><summary class="cv-dim">Program settings</summary>{C._dim("Left empty: the program's own default.")}{C._group([f for f in fields if f.advanced]).render(vals)}</details>""" if any(f.advanced for f in fields) else ""
-    return imr.oob(f"""<form class="cv-form" id="cv-asset-f" onsubmit="return false"><b>{head}</b>{C._group([f for f in fields if not f.advanced]).render(vals)}{deeper}<div class="row"><span class="grow"></span>{C._btn("Save", "asset_save", face=payload["face"], pid=p["id"], kind=kind, name=name, include="#cv-asset-f")}{C._btn("Cancel", "asset_form", close="1")}</div></form>""", "cv-asset-form")
+    rename = f"""<details><summary class="cv-dim">Rename</summary><form class="row" id="cv-asset-rn" onsubmit="return false"><input name="to" class="module-select grow" value="{C._esc(name)}" title="Letters, digits, - and _. What it holds moves with it; its program stops and starts again under the new name.">{C._btn("Rename", "asset_rename", "ui-btn cv-small", face=payload["face"], pid=p["id"], kind=kind, name=name, include="#cv-asset-rn", confirm=f"Rename {name}? Its program stops while what it holds is moved.")}</form></details>""" if name and k.get("renames") else ""
+    return imr.oob(f"""{rename}<form class="cv-form" id="cv-asset-f" onsubmit="return false"><b>{head}</b>{C._group([f for f in fields if not f.advanced]).render(vals)}{deeper}<div class="row"><span class="grow"></span>{C._btn("Save", "asset_save", face=payload["face"], pid=p["id"], kind=kind, name=name, include="#cv-asset-f")}{C._btn("Cancel", "asset_form", close="1")}</div></form>""", "cv-asset-form")
 
 async def _h_asset_save(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin makes or changes things on a provider.", True), "cv-msg")
@@ -79,6 +80,18 @@ async def _h_asset_save(request, payload, imr):
     except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
     C._recheck(p["id"])
     return await C._refresh(request, imr, payload["face"], C._note(f"Saved {name}."))
+
+async def _h_asset_rename(request, payload, imr):
+    """The thing under a new name on its machine, what it holds kept (the machine moves it). Capitals are kept as typed when the kind keeps case."""
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin renames things on a provider.", True), "cv-msg")
+    p, kind = C.AV.lib.get("provider", payload["pid"]), payload["kind"]
+    k = (await C.PROV.manage(p, "GET"))["kinds"][kind]
+    to = payload.get("to", "").strip() if k.get("plain_names") else C._slug(payload.get("to", ""), bool(k.get("keep_case")))
+    if not to or to == payload["name"]: return imr.oob(C._note("Give it a different name.", True), "cv-msg")
+    try: await C.PROV.manage(p, "POST", kind, f"""{payload["name"]}/rename""", {"to": to})
+    except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
+    C._recheck(p["id"])
+    return await C._refresh(request, imr, payload["face"], C._note(f"""Renamed {payload["name"]} to {to}. Pipelines and set-ups that named the old name need it chosen again."""))
 
 async def _h_asset_del(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin removes things from a provider.", True), "cv-msg")
@@ -190,4 +203,4 @@ def init(c):
         """What an asset holds is shown and changed only for those its pools allow (the request names the asset)."""
         async def go(request, payload, imr): return await fn(request, payload, imr) if not (payload.get("pid") and payload.get("asset")) or C._usable(request, payload["pid"], payload["asset"]) else imr.oob(C._note(C.AV.access.why_not(C.AV.lib, C._user(request), payload["pid"], payload["asset"]), True), "cv-msg")
         return go
-    C.IM.scripts.update({f"corvid_{k}": [kept(fn)] for k, fn in {"asset_form": _h_asset_form, "asset_save": _h_asset_save, "asset_del": _h_asset_del, "record_del": _h_record_del, "record_open": _h_record_open, "program": _h_program}.items()})
+    C.IM.scripts.update({f"corvid_{k}": [kept(fn)] for k, fn in {"asset_form": _h_asset_form, "asset_save": _h_asset_save, "asset_del": _h_asset_del, "asset_rename": _h_asset_rename, "record_del": _h_record_del, "record_open": _h_record_open, "program": _h_program}.items()})

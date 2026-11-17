@@ -13,6 +13,13 @@ def init(c):
 
 # --- Figures as text ---
 
+def _disks(places: list) -> str:
+    """Each disk once: its free and total space, how much is used, and the places on it. Places share a disk when the machine says so (dev); a machine that does not say is grouped by equal free and total space."""
+    disks = {}
+    for p in places: disks.setdefault(p["attrs"].get("dev") or (p["attrs"].get("free_gb"), p["attrs"].get("total_gb")), []).append(p)
+    one = lambda ps: f"""<div title="{C._esc(chr(10).join(f'{p["name"]}: {p["attrs"].get("path", "")}' for p in ps))}"><b>{_num(ps[0]["attrs"].get("free_gb"))}</b> free of {_num(ps[0]["attrs"].get("total_gb"))} GB ({_num(round((ps[0]["attrs"].get("total_gb") or 0) - (ps[0]["attrs"].get("free_gb") or 0), 1))} used) <span class="cv-dim">{C._esc(", ".join(p["name"] for p in ps))}</span></div>"""
+    return "".join(one(ps) for ps in disks.values()) or '<span class="cv-dim">not read yet</span>'
+
 def _num(v, unit: str = "") -> str: return "-" if v is None else f"""{v:,.1f}{" " + unit if unit else ""}""" if isinstance(v, float) else f"""{v:,}{" " + unit if unit else ""}"""
 
 def _fig(f: dict, unit: str = "") -> str:
@@ -33,7 +40,7 @@ async def p_resources(c) -> str:
     def mline(g):
         gid, parts = g["id"], R.parts(g["id"])
         cpu, ram = figs.get(f"{gid}/cpu", {}), figs.get(f"{gid}/ram", {})
-        store = " | ".join(f"""{C._esc(p["name"])} {_num(p["attrs"].get("free_gb"))}/{_num(p["attrs"].get("total_gb"))} GB""" for p in parts if p["kind"] == "storage" and p["name"] in ("models", "image_models", "audio_models", "knowledge", "vault"))
+        store = _disks([p for p in parts if p["kind"] == "storage"])
         link = figs.get(f"portal~{gid}", {})
         t = TESTS.get(gid, {})
         test = f"""<span class="cv-dim">{C._esc(t["notes"][-1] if t.get("notes") else "testing ...")}</span>""" if t.get("running") else C._btn("Test", "res_test", "ui-btn cv-small", face=c.face["id"], pid=gid, title="Measures the machine (processor, memory, disk), the path to it from this portal and to each other machine, and each chat model on it (speed, and memory held once loaded). Models load one after another; work running there waits its turn.") if admin and gid in provs else ""
