@@ -3,12 +3,13 @@ Part of Corvid, loaded beside corvid.py (_beside); C is the live view of corvid'
 import asyncio
 
 C = None
+PULLS = set()   # pulls under way: the event loop holds its tasks only weakly
 TESTS = {}   # provider id -> {"running": bool, "notes": [...], "result": {...}}: what a test started from this page is doing
 
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({"corvid_res_sync": [_h_sync], "corvid_res_test": [_h_test], "corvid_res_test_all": [_h_test_all], "corvid_res_copy": [_h_copy], "corvid_res_remove": [_h_remove]})
+    C.IM.scripts.update({"corvid_res_sync": [_h_sync], "corvid_res_test": [_h_test], "corvid_res_test_all": [_h_test_all], "corvid_res_copy": [_h_copy], "corvid_res_remove": [_h_remove], "corvid_res_pull": [_h_pull]})
 
 # --- Figures as text ---
 
@@ -57,7 +58,7 @@ async def p_resources(c) -> str:
         def rm(g, n):
             last = len(have) == 1
             return C._btn(f"""Remove {"the last copy" if last else "copy"} on {C._esc(next((x["name"] for x in machines if x["id"] == g), g))}""", "res_remove", "ui-btn cv-small", face=c.face["id"], mid=mid, grp=g, name=n, last="1" if last else "", confirm=f"""Remove the ONLY copy of {n}? Nothing else holds this model; it would have to be downloaded again.""" if last else f"""Remove the copy of {n} on that machine? Other copies stay.""")
-        return f"""<details class="cv-dim"><summary>manage</summary>{moves}<div class="row" style="flex-wrap:wrap">{"".join(rm(g, n) for g, n in have.items())}</div><div class="cv-dim">To bring a new model onto a machine: Settings &gt; Machines &gt; Files brought onto machines.</div></details>"""
+        return f"""<details class="cv-dim"><summary>manage</summary>{moves}<div class="row" style="flex-wrap:wrap">{"".join(rm(g, n) for g, n in have.items())}</div><div class="cv-dim">To bring a new model onto a machine: Settings &gt; Machines &gt; Download a model file onto a machine.</div></details>"""
     def mrow(m):
         fx, here = m["facts"], {cp["grp"] for cp in m["copies"]}
         names = ", ".join(sorted({cp["name"] for cp in m["copies"]}))
@@ -99,7 +100,10 @@ async def p_models(c) -> str:
         for a in o["assets"]: does.setdefault(a["name"], set()).update(a.get("capabilities") or [])
     def cell(m, g):
         cp = next((x for x in m["copies"] if x["grp"] == g["id"]), None)
-        if g["kind"] == "server": return f"""<td><span class="chip cv-ok" title="{C._esc(cp["location"])}">here</span></td>""" if cp else """<td class="cv-dim">-</td>"""
+        if g["kind"] == "server":
+            if not cp: return """<td class="cv-dim" title="A server that keeps its own files: a model comes onto it by its own pull (below the table)">-</td>"""
+            rm = C._btn("remove", "res_remove", "ui-btn cv-small cv-danger", face=c.face["id"], mid=m["id"], grp=g["id"], name=cp["name"], last="1" if len(m["copies"]) == 1 else "", confirm=f"""Remove {cp["name"]} from {g["name"]}? The server deletes it itself.{" This is the only copy anywhere." if len(m["copies"]) == 1 else ""}""") if admin else ""
+            return f"""<td><span class="chip cv-ok" title="{C._esc(cp["location"])}">here</span> {rm}</td>"""
         if cp:
             only = len(m["copies"]) == 1
             rm = C._btn("remove", "res_remove", "ui-btn cv-small cv-danger", face=c.face["id"], mid=m["id"], grp=g["id"], name=cp["name"], last="1" if only else "", confirm=f"""Remove {cp["name"]} from {g["name"]}?{" This is the only copy anywhere: it will be gone." if only else " Other copies stay."}""") if admin else ""
@@ -114,9 +118,12 @@ async def p_models(c) -> str:
         return f"""<tr><td class="mono" style="overflow-wrap:anywhere">{C._esc(", ".join(nm))}</td><td class="cv-dim">{C._esc(", ".join(kinds) or "-")}</td><td>{_num(round(m["size"] / 1e9, 1), "GB")}</td>{"".join(cell(m, g) for g in machines)}</tr>"""
     poll = f"""<div id="cv-res-tests" hx-get="{C._P}/res_tests" hx-trigger="load, every 3s" hx-swap="innerHTML"></div>""" if TESTS else ""
     head = f"""<tr><th>model (names it has)</th><th>does</th><th>size</th>{"".join(f"<th>{C._esc(g['name'])}</th>" for g in machines)}</tr>"""
+    servers = [g for g in machines if g["kind"] == "server"]
+    pulls = "".join(f"""<form class="row" style="flex-wrap:wrap" onsubmit="return false" id="cv-pull-{n}"><span class="cv-key">{C._esc(g["name"])}</span><input name="model" class="module-select" placeholder="model name, as its registry names it" title="For example qwen3:8b. The server fetches it itself, from the registry it is set to use (an outside server unless it was pointed elsewhere).">{C._btn("Pull", "res_pull", "ui-btn cv-small", face=c.face["id"], grp=g["id"], include=f"#cv-pull-{n}")}<span class="cv-dim">or on that machine: <span class="mono">ollama pull &lt;name&gt;</span> | <span class="mono">ollama rm &lt;name&gt;</span></span></form>""" for n, g in enumerate(servers)) if admin else ""
+    limits = f"""<div class="sec">Servers that are not nodes</div>{C._dim("They list their models and run them; from here a model can be removed or pulled. They do not say where their files are, so nothing is copied to or from them, and their memory and loading are their own.")}{pulls}""" if servers else ""
     return f"""{poll}<div class="row">{C._btn("Read the machines again", "res_sync", face=c.face["id"], title="Asks every machine for its models now")}<span class="grow"></span></div>
                {C._dim("Every model the machines hold, and where each copy is. A model is one file however many names it has. Which machine runs a piece of work is chosen when the work starts, among the machines that hold the model; who may use which is set under Access.")}
-               <div class="scroll-pane"><table class="cv-tbl">{head}{"".join(row(m) for m in sorted(ms, key=lambda m: sorted(cp["name"] for cp in m["copies"])[:1])) or '<tr><td class="cv-dim">no models listed yet: Read the machines again</td></tr>'}</table></div>"""
+               <div class="scroll-pane"><table class="cv-tbl">{head}{"".join(row(m) for m in sorted(ms, key=lambda m: sorted(cp["name"] for cp in m["copies"])[:1])) or '<tr><td class="cv-dim">no models listed yet: Read the machines again</td></tr>'}</table></div>{limits}"""
 
 async def _h_copy(request, payload, imr):
     """A copy (or a move: copy, check, then remove where it was) in the background, followed on this page."""
@@ -138,6 +145,20 @@ async def _h_remove(request, payload, imr):
     try: got = await C.AV.resources.remove(payload["mid"], _p(payload["grp"]), payload["name"], bool(payload.get("last")))
     except C.PROV.ProviderError as e: got = {"removed": False, "why": str(e)}
     return await C._refresh(request, imr, payload["face"], C._note(f"""Removed: {got["freed_gb"]} GB freed.""" if got["removed"] else f"""Not removed: {got["why"]}""", not got["removed"]))
+
+async def _h_pull(request, payload, imr):
+    """A model pulled onto a server that fetches its own, in the background, followed on this page."""
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin brings models onto a server.", True), "cv-msg")
+    p, name = _p(payload["grp"]), payload.get("model", "").strip()
+    if not name: return imr.oob(C._note("Name the model to pull.", True), "cv-msg")
+    TESTS[f"model {name}"] = t = {"running": True, "notes": [f"""{p.get("name") or p["id"]} is pulling it; nothing is shown of how far it is until it is done"""]}
+    async def go():
+        try: t["notes"].append(f"""done: {await C.AV.resources.pull(p, name)}""")
+        except C.PROV.ProviderError as e: t["notes"].append(f"stopped: {e}")
+        t["running"] = False
+    PULLS.add(task := asyncio.create_task(go()))
+    task.add_done_callback(PULLS.discard)
+    return await C._refresh(request, imr, payload["face"], C._note(f"Pulling {C._esc(name)}: this page follows it."))
 
 async def _h_sync(request, payload, imr):
     C.PROV.forget()   # asked by a person: machines that were silent are tried again now

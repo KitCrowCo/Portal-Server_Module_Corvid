@@ -179,6 +179,7 @@ def _param_fields(pl: dict, assets: dict = None) -> list:
     def one(k, p):
         if p.get("pick_from"): return [BI.SettingField(k, p.get("label") or k, "select", default=p.get("default"), options=[tuple(o) for o in p["pick_from"]], hint=p.get("hint", ""))]   # a fixed choice: [[value, label], ...]
         if p.get("type") == "mask": return []   # drawn over its picture by _masks, not a field of its own
+        if p.get("pick_assets") and p.get("strengths") and (offered := sorted({x["name"] for o in _offers_now() for x in o["assets"] if p["pick_assets"] in (x.get("capabilities") or [])})): return [BI.SettingField(f"{k}.{n}", f"""{p.get("label") or k}: {n}""" if i == 0 else n, "number", default=(p.get("default") or {}).get(n), step=0.05, hint=p.get("hint", "") if i == 0 else "") for i, n in enumerate(offered)]   # "strengths": true - a number beside each offered file instead of a tick ("<parameter>.<file>"); gathered into {file: strength} (_gathered)
         if p.get("pick_assets"): return [BI.SettingField(k, p.get("label") or k, "checklist", default=p.get("default") or [], options=sorted({(x["name"], x["name"], "on " + ", ".join(sorted(o["p"].get("name") or o["p"]["id"] for o in _offers_now() for y in o["assets"] if y["name"] == x["name"]))) for o in _offers_now() for x in o["assets"] if p["pick_assets"] in (x.get("capabilities") or [])}), hint=p.get("hint", "") or f"""What the machines that answer offer as {p["pick_assets"]}.""")]   # files a machine offers by name (LoRAs, voices ...), ticked instead of typed
         if p.get("pick") and p.get("many"): return [BI.SettingField(k, p.get("label") or k, "checklist", default=p.get("default") or [], options=[(o["id"], o.get("name") or o["id"], o.get("about", "")) for o in AV.lib.list(p["pick"])], hint=p.get("hint", ""))]   # several of a kind, ticked
         return [BI.SettingField(k, p.get("label") or k, "select" if p.get("pick") else _FIELD.get(p.get("type"), "text"), default=p.get("default"), options=([("", "(none)")] if p.get("default") == "" else []) + picks(p) if p.get("pick") else None, hint=p.get("hint", ""), step=1 if p.get("type") == "integer" else None)]   # a pick whose default is empty may be left unchosen
@@ -205,9 +206,11 @@ def _spread(values: dict, params: dict) -> dict:
     return {**values, **{f"{k}.{n}": json.dumps(v) if isinstance(v, bool) else v for k, p in params.items() if p.get("type") == "options" for n, v in (values.get(k) or {}).items()}}
 
 def _gathered(vals: dict, params: dict, assets: dict) -> dict:
-    """The form's values with each options parameter gathered back into one object: an option left empty is left out, a yes/no option becomes true or false. A parameter none of whose fields were in the form is left out, so the value that holds without the form stays."""
-    out = {k: v for k, v in vals.items() if "." not in k or params.get(k.split(".")[0], {}).get("type") != "options"}
+    """The form's values with each options parameter gathered back into one object: an option left empty is left out, a yes/no option becomes true or false. A "strengths" parameter likewise: {file: strength} of the ones given a strength. A parameter none of whose fields were in the form is left out, so the value that holds without the form stays."""
+    part = lambda k: "." in k and (params.get(k.split(".")[0], {}).get("type") == "options" or params.get(k.split(".")[0], {}).get("strengths"))   # a field that is one part of a parameter
+    out = {k: v for k, v in vals.items() if not part(k)}
     for k, p in params.items():
+        if p.get("strengths") and any(n.startswith(k + ".") for n in vals): out[k] = {n[len(k) + 1:]: v for n, v in vals.items() if n.startswith(k + ".") and v not in ("", None, 0, "0")}
         kinds = {n: o.get("type") for n, o in ((assets.get(p.get("of")) or {}).get("options") or {}).items()} if p.get("type") == "options" else {}
         if any(f"{k}.{n}" in vals for n in kinds): out[k] = {n: (vals[f"{k}.{n}"] == "true") if kinds[n] == "boolean" else vals[f"{k}.{n}"] for n in kinds if vals.get(f"{k}.{n}") not in ("", None)}
     return out
@@ -737,11 +740,13 @@ def _with_sides(base_fn):
         return imr
     return _h
 
-async def _refresh(request, imr, face_id: str, msg: str = ""):
-    """Everything of the face redrawn, with a message at the top of the workspace."""
+async def _refresh(request, imr, face_id: str, msg: str = "", regions: tuple = ()):
+    """The face redrawn, with a message at the top of the workspace: everything, or only the regions named ("left", "right", "main") - a change beside a form (a prompt chosen on the left) leaves what is being filled in on the form as it is."""
     state = _tabs(await TM._load(request))
     if _guest(AV.lib.get("face", state["active"]), state["tabs"][state["active"]])[0] is None or state["tabs"][state["active"]]["embed"].split(":")[0] != face_id: state["active"] = face_id   # a face shown inside another stays inside it
-    for region, el in REGIONS.items(): imr.oob(await _region(request, state, region, msg), el)
+    for region, el in REGIONS.items():
+        if not regions or region in regions: imr.oob(await _region(request, state, region, msg), el)
+    if regions and "main" not in regions and msg: imr.oob(msg, "cv-msg")
     return imr
 
 # --- Routes and init ---
@@ -751,7 +756,7 @@ async def _refresh(request, imr, face_id: str, msg: str = ""):
 async def root(request: Request):
     state = _tabs(await TM._load(request))
     bars = {"top": UI.toolbar(side="top", content=await TM.tab_bar_fn(state, "cv-tab-bar", "corvid", 1, allow_new=False, closable=False), size="2.5rem", id="cv-top", nesting_level=1, start_open=True, resizable=False),
-            "left": UI.toolbar(side="left", content=f"""<div id="cv-left">{await _region(request, state, "left")}</div>""", size="14rem", id="cv-leftbar", nesting_level=1, phone_closed=True, close_on_select=False, start_open=bool(_layout(AV.lib.get("face", state["active"]), state["tabs"][state["active"]]).get("left")), resizable=True),
+            "left": UI.toolbar(side="left", content=f"""<div id="cv-left">{await _region(request, state, "left")}</div>""", size="min(28rem, 90vw)", id="cv-leftbar", nesting_level=1, phone_closed=True, close_on_select=False, start_open=bool(_layout(AV.lib.get("face", state["active"]), state["tabs"][state["active"]]).get("left")), resizable=True),
             "right": UI.toolbar(side="right", content=f"""<div id="cv-right">{await _region(request, state, "right")}</div>""", size="19rem", id="cv-rightbar", nesting_level=1, phone_closed=True, start_open=True, resizable=True)}
     return ENV["templates"].TemplateResponse(name="base.html", request=request, context={"request": request, "user": request.state.user, "nesting_level": 1, "shell_id": IM.branch_id, "content": f"""<div id="cv-workspace">{await _region(request, state, "main")}</div>""", "extra_css": CSS + CM.CSS, "extra_script": CM.SCRIPT, "toolbars": bars})
 

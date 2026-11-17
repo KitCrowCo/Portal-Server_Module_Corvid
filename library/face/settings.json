@@ -62,12 +62,7 @@
     },
     {
      "panel": "assets",
-     "title": "Model sources each machine uses",
-     "kind": "source"
-    },
-    {
-     "panel": "assets",
-     "title": "Files brought onto machines",
+     "title": "Download a model file onto a machine (from a web address)",
      "kind": "download"
     }
    ],
@@ -86,6 +81,17 @@
     {
      "panel": "models",
      "title": "Models, and where each copy is"
+    }
+   ]
+  },
+  {
+   "id": "routes",
+   "name": "Under the hood",
+   "main": [
+    {
+     "panel": "assets",
+     "title": "Routes a machine uses to pass work on (made by the portal when work is placed elsewhere; nothing to set up)",
+     "kind": "source"
     }
    ]
   },

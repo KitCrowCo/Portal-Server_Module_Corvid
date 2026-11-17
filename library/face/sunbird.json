@@ -22,12 +22,6 @@
    ],
    "main": [
     {
-     "panel": "latest",
-     "title": "Latest",
-     "space": "media",
-     "folder": "images"
-    },
-    {
      "panel": "make",
      "title": "Make an image from the chosen prompt",
      "pipeline": "image_make",
@@ -49,7 +43,6 @@
       "vae_tiling": "advanced",
       "saved": "fixed",
       "prompt": "fixed",
-      "lora_scale": "advanced",
       "role.encoder": "fixed"
      },
      "inputs": {
@@ -63,6 +56,12 @@
      "pins_from": {
       "encoder": "prompt.encoder"
      }
+    },
+    {
+     "panel": "latest",
+     "title": "Latest",
+     "space": "media",
+     "folder": "images"
     }
    ],
    "right": [
@@ -170,13 +169,13 @@
       "max_len": "fixed",
       "truncate": "fixed",
       "shift": "advanced",
-      "offload": "advanced",
+      "offload": "shown",
       "vae_tiling": "advanced",
       "saved": "fixed",
       "prompt": "fixed",
       "from_space": "advanced",
-      "lora_scale": "advanced",
-      "role.encoder": "fixed"
+      "role.encoder": "fixed",
+      "strength": "shown"
      },
      "inputs": {
       "prompt": ""
@@ -296,13 +295,13 @@
       "max_len": "fixed",
       "truncate": "fixed",
       "shift": "advanced",
-      "offload": "advanced",
+      "offload": "shown",
       "vae_tiling": "advanced",
       "saved": "fixed",
       "prompt": "fixed",
       "from_space": "advanced",
-      "lora_scale": "advanced",
-      "role.encoder": "fixed"
+      "role.encoder": "fixed",
+      "strength": "shown"
      },
      "inputs": {
       "prompt": ""

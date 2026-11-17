@@ -6,6 +6,7 @@ import time
 
 C = None
 SEL = {}   # person -> the prompt they have chosen here (kept while the portal runs; the first prompt otherwise)
+SIDES = ("left", "right")   # what a change to a prompt redraws: the form in the workspace takes the chosen prompt when it starts, so what is picked or drawn on it stays
 KIND, MAX_LEN = "image_prompt", 512   # tokens kept when a prompt says nothing else; an encoding counts as ready for the text it was made of at the prompt's length
 
 def init(c):
@@ -103,7 +104,7 @@ async def p_progress(c) -> str:
 
 async def _h_pick(request, payload, imr):
     SEL[C._user(request)] = payload["pid"]
-    return await C._refresh(request, imr, payload["face"])
+    return await C._refresh(request, imr, payload["face"], regions=SIDES)
 
 async def _h_new(request, payload, imr):
     pid = f"""pr-{time.strftime("%Y%m%d-%H%M%S")}"""
@@ -120,7 +121,7 @@ def _save(request, payload) -> dict:
 
 async def _h_save(request, payload, imr):
     _save(request, payload)
-    return await C._refresh(request, imr, payload["face"], C._note("Saved. Nothing was encoded."))
+    return await C._refresh(request, imr, payload["face"], C._note("Saved. Nothing was encoded."), regions=SIDES)
 
 async def _h_encode(request, payload, imr):
     """Saved, then encoded by the pipeline image_encode (its encoder placed as for any run); the encoding is noted on the prompt when it is done."""
@@ -128,7 +129,7 @@ async def _h_encode(request, payload, imr):
     if not p.get("text", "").strip(): return imr.oob(C._note("Nothing to encode: the prompt is empty.", True), "cv-msg")
     try: rid = await C.AV.start("image_encode", {"saved": p["id"], "prompt": "", "max_len": _len(p), "truncate": bool(p.get("truncate", True)), "again": bool(_ready(p))}, owner=C._user(request), profiles=face.get("profiles", []), pins={"encoder": p["encoder"]} if p.get("encoder") else None, may=C._may(request))
     except ValueError as e: return imr.oob(C._note(f"Not started: {e}", True), "cv-msg")
-    return await C._refresh(request, imr, payload["face"], C._note(f"Encoding ({rid}); its state shows in the list."))
+    return await C._refresh(request, imr, payload["face"], C._note(f"Encoding ({rid}); its state shows in the list."), regions=SIDES)
 
 async def _h_remove(request, payload, imr):
     C.AV.lib.remove(KIND, payload["pid"])
