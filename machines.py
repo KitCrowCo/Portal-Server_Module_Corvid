@@ -237,32 +237,47 @@ async def _back(p: dict, after: str, wait_s: float = 240.0) -> bool:
         except C.PROV.ProviderError: pass
     return False
 
+async def _update_noted(p: dict, src: dict, who: str) -> str:
+    """One machine of an update of every machine, its outcome noted on the list: "same" (already the source), "updated" (answering again with the new code), "refused" (it refused or could not be reached before anything changed there: safe to go on with the others), "lost" (it took the new code and has not answered with it for 4 minutes)."""
+    name = p.get("name") or p["id"]
+    try: said, after = await _update_one(p, src, False, who)
+    except C.PROV.ProviderError as e:
+        UPDATES["notes"].append(f"""{name}: not updated, nothing changed there - {e}""")
+        return "refused"
+    UPDATES["notes"].append(said)
+    if after and not await _back(p, after):
+        UPDATES["notes"].append(f"""{name}: took the new code and has not answered with it for 4 minutes. Its earlier code is kept on it (Back to the version before).""")
+        return "lost"
+    C._recheck(p["id"])
+    return "updated" if after else "same"
+
 async def _h_code_update_all(request, payload, imr):
-    """Every Magpie machine brought to the source, one after another in the background: each must answer again with its new code before the next is touched, and the first that refuses or does not come back stops the rest (they are left as they were)."""
+    """Every Magpie machine brought to the source in the background. First one machine at a time until one answers again with the new code (or already runs it): that shows the source starts. Then all the others at once. A machine that refuses or cannot be reached changes nothing and does not stop the others; one that takes the new code and does not come back stops the update while it is still the first (the source itself may be at fault), and is only noted once the source has been shown to start."""
     if not C._admin(request): return imr.oob(C._note("Only a portal admin updates the machines' Magpie.", True), "cv-msg")
     if UPDATES.get("running"): return imr.oob(C._note("An update of every machine is already under way: see its list on this page.", True), "cv-msg")
     src, who, ps = _source(), C._user(request), [p for p in C.AV.lib.list("provider") if not p.get("speaks")]
     UPDATES.clear()
-    UPDATES.update(running=True, notes=[f"""{len(ps)} machine(s), one after another, from {src["tool"]}"""])
+    UPDATES.update(running=True, notes=[f"""{len(ps)} machine(s) from {src["tool"]}: one first, then the rest together"""])
     async def go():
-        for p in ps:
-            name = p.get("name") or p["id"]
-            try: said, after = await _update_one(p, src, False, who)
-            except C.PROV.ProviderError as e:
-                UPDATES["notes"].append(f"""{name}: not updated - {e}. Stopped here: the machines after it were not touched.""")
+        left = list(ps)
+        while left:
+            got = await _update_noted(left.pop(0), src, who)
+            if got == "lost":
+                UPDATES["notes"].append(f"""Stopped: the first machine to take this code did not come back with it. The {len(left)} not reached were left as they were.""")
                 break
-            UPDATES["notes"].append(said)
-            if after and not await _back(p, after):
-                UPDATES["notes"].append(f"""{name}: has not answered for 4 minutes after starting again. Stopped here: the machines after it were not touched. Its earlier code is kept on it (Back to the version before).""")
+            if got in ("updated", "same"):
+                if left: UPDATES["notes"].append(f"""The source starts: the other {len(left)} together now.""")
+                outcomes = await asyncio.gather(*(_update_noted(q, src, who) for q in left))
+                refused, lost = outcomes.count("refused"), outcomes.count("lost")
+                UPDATES["notes"].append(f"""done{f", {refused} refused or out of reach (nothing changed on them: update them again later)" if refused else ""}{f", {lost} did not come back" if lost else ""}""")
                 break
-            C._recheck(p["id"])
-        else: UPDATES["notes"].append("done")
+        else: UPDATES["notes"].append("done: no machine could be updated (each refused or was out of reach; nothing changed on any)")
         UPDATES["running"] = False
     _TASKS.add(task := asyncio.create_task(go()))
     task.add_done_callback(_TASKS.discard)
-    return await C._refresh(request, imr, payload["face"], C._note("Updating every machine, one after another: the list on this page follows it."))
+    return await C._refresh(request, imr, payload["face"], C._note("Updating every machine: the list on this page follows it."))
 
-def _all_row(face_id: str) -> str: return f"""<div class="row">{C._btn("Update every machine", "code_update_all", face=face_id, confirm="Bring every machine's Magpie to the source, one after another? Each starts again with its new code before the next is touched; the first that refuses or does not come back stops the rest.") if not UPDATES.get("running") else ""}<span class="cv-dim grow">One after another, in the background: leave this page if you like. Files only on a machine are kept there (removing them is done per machine).</span></div>"""
+def _all_row(face_id: str) -> str: return f"""<div class="row">{C._btn("Update every machine", "code_update_all", face=face_id, confirm="Bring every machine's Magpie to the source? One goes first; once it answers with the new code the others go together. A machine that refuses or is out of reach is skipped with nothing changed on it.") if not UPDATES.get("running") else ""}<span class="cv-dim grow">In the background: leave this page if you like. Files only on a machine are kept there (removing them is done per machine).</span></div>"""
 
 def updates_html() -> str:
     """The list of the last update of every machine (GET /code_updates); it stops asking once the update has ended."""

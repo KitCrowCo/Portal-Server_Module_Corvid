@@ -1,7 +1,7 @@
 """corvid.py - Corvid: the faces of Aviary. A face is a manifest (library kind "face"): a name and the panels it puts in the page's three regions - "main" (the workspace), "left" and "right" (the side toolbars). This file draws any face from the panels below and holds no face of its own: a new face, or a changed one, is data.
 Built from the portal's own parts: faces are tabs (TabManager) in the top toolbar, a conversation is the portal's chat interface (ChatManager), every form is settings fields (SettingField / SettingsGroup). What is specific to Corvid is only how those are fed from the engine.
 The panels know Aviary (tools/aviary) and nothing under it: no machine, model or program is named here. What a panel shows comes from the library, the providers' own answers and the runs.
-A face may have "views" (each with its own three regions) when one screen is not enough for a focused tool. A face that lists others under "embeds" can show any of their views in its own workspace, beside its own toolbars (Tessa shows the focused tools this way).
+A face may have "views" (each with its own three regions) when one screen is not enough for a focused tool. A face that lists others under "embeds" can show any of their views in its own workspace, beside its own toolbars. A face with "under": <host> is a project of that host: it has no tab of its own, it is shown in the host's row of faces with its own three regions, and it always has a Design view (its pipelines as the designer: list, picture, picked step) after its own views.
 How much a face shows of a pipeline's inputs is data: "show": {input: "shown" | "advanced" | "fixed", "*": the rest, "roles": the role choices}, on a conversation panel or a runs panel ("show_for": {pipeline: {...}} for one pipeline); "inputs" gives the values that hold where nothing is shown.
 Panels: params (the inputs of the conversation's pipeline at their levels: pipeline default, the face's, this conversation's), assets / records (what a provider lets a manager make there, and what such a thing holds), conversation / conversations / roles (a talk whose every turn is a run of the pipeline the face names, with the inputs the face gives it; the talks kept; who fills that pipeline's roles in this talk), runs (start a pipeline, follow and steer its runs), review (what work proposed to change in a space, to accept or reject), providers / bindings / limits / guide / library (where work is done, who fills which role by default, what the owner allows runs beyond the default, what is still missing, the stored objects as they are)."""
 import re, json, html, time, uuid, asyncio, traceback, importlib.util
@@ -50,9 +50,14 @@ def _tab_row(bar_id: str, host_id: str, items: list) -> str:
     return UI.tab_bar("".join(UI.tab(_esc(label), active=on, focus_attrs=_act("open_tab", id=host_id, **kw)) for label, on, kw in items), id=bar_id, nesting_level=2)
 
 def _faces() -> list: return sorted(AV.lib.list("face"), key=lambda f: f.get("order", 50))
+DESIGN = {"id": "design", "name": "Design", "left": [{"panel": "flow", "part": "list", "title": "Pipelines"}], "main": [{"panel": "flow", "part": "picture"}], "right": [{"panel": "flow", "part": "step", "title": "Step"}]}   # the view every project has: tools left, the picture as the workspace, the picked step right
+
+def _views(face: dict) -> list: return [*face.get("views", []), *([DESIGN] if face.get("under") and not any(v["id"] == "design" for v in face.get("views", [])) else [])]
+def _embeds(host: dict) -> list: return [f for f in _faces() if f["id"] in host.get("embeds", []) or f.get("under") == host["id"]]   # the faces a host shows in its row: those it names, and its projects
 def _layout(face: dict, tab: dict) -> dict:
     """The panels of the face's three regions as they are now: the face's own, or those of the view its tab shows when the face has views (a focused tool with more than one screen)."""
-    return next((v for v in face["views"] if v["id"] == tab.get("view")), face["views"][0]) if face.get("views") else face
+    vs = _views(face)
+    return next((v for v in vs if v["id"] == tab.get("view")), vs[0]) if vs else face
 def _spec(face: dict, key: str) -> dict: return _layout(face, {"view": key.split(":")[0]})[key.split(":")[1].split(".")[0]][int(key.split(".")[1])]   # key: "<view id>:<region>.<n>"
 def _conv_spec(face: dict) -> dict: return next(sp for lay in (face.get("views") or [face]) for sp in lay.get("main", []) if sp["panel"] == "conversation")
 def _modes(conv: dict, face_id: str) -> list: return [m for m in AV.lib.list("mode") if AV.lib.has("pipeline", m.get("pipeline", "")) and (conv.get("modes") == "*" or face_id in (m.get("faces") or []))]   # the saved ways of answering (library kind "mode": a pipeline with its inputs and who fills its roles) offered in a face: every one where the face says so ("modes": "*"), else those that name the face
@@ -69,7 +74,7 @@ def _cm(face_id: str):
 def _guest(host: dict, tab: dict) -> tuple:
     """(guest face, its view id) when the host shows another face's view in its workspace, else (None, "")."""
     fid, _, vid = (tab.get("embed") or "").partition(":")
-    return (AV.lib.get("face", fid), vid) if fid in host.get("embeds", []) and AV.lib.has("face", fid) else (None, "")
+    return (AV.lib.get("face", fid), vid) if fid in [f["id"] for f in _embeds(host)] else (None, "")
 
 def _cands(role: str, profiles: list) -> list: return ROLES.candidates(AV.lib, role, [x for x in profiles if AV.lib.has("bindings", x)])
 
@@ -233,7 +238,7 @@ def _run_row(face_id: str, r) -> str:
     acts = _btn("Open", "run_view", id=r.id) + (_btn("Stop", "run_stop", face=face_id, id=r.id, title="No further steps start; those working finish") + _btn("Stop now", "run_stop", "ui-btn cv-danger", face=face_id, id=r.id, now="1", title="Steps working are cut off too; what they had not kept is done again if it goes on") if st in LIVE else (_btn("Go on", "run_go", face=face_id, id=r.id) if st != "done" else "") + _btn("Again", "run_again", face=face_id, id=r.id, title="A new run with the same inputs: syncs the same files again, asks the same again") + _btn("Change, then again", "run_edit", face=face_id, id=r.id, title="Its form, filled with what it was given: change what you want, then Start") + _btn("&#x2715;", "run_remove", "ui-btn cv-small", face=face_id, id=r.id, confirm="Remove this run and its records?"))
     info = " | ".join(x for x in (f"""{len(r.plan["steps"])} steps""" if st == "done" else f"""{len(v["done"])} of {len(r.plan["steps"])} steps""", ", ".join(v["busy"]), _when(r.meta["created"]), _esc(r.meta.get("owner", ""))) if x)
     err = f"""<div class="cv-bad" style="white-space:pre-wrap;overflow-wrap:anywhere">{_esc(r.meta["error"])}</div>""" if r.meta.get("error") else ""   # in full: what stands in the way is the part worth reading
-    return f"""<div class="list-row"><div class="row"><b>{_esc(r.plan.get("name") or r.id)}</b><span class="chip {_STATE.get(st, "")}">{_esc(st)}</span><span class="grow">{_esc(_about(r))}</span>{acts}</div>{_dim(info)}{err}</div>"""
+    return f"""<div class="list-row"><div class="row" style="flex-wrap:wrap"><b class="grow">{_esc(r.plan.get("name") or r.id)}</b><span class="chip {_STATE.get(st, "")}">{_esc(st)}</span>{acts}</div><div class="pre-wrap" style="overflow-wrap:anywhere">{_esc(_about(r)[:300])}</div>{_dim(info)}{err}</div>"""   # what the run is about under its name: a side toolbar keeps its width for the text, and a long input (a picture's data) is cut
 
 def _run_list(request, face: dict, key: str) -> str:
     """The runs this person may see here (their own; an admin: everyone's), of the groups the panel shows, newest first. Polls itself while one is under way."""
@@ -245,7 +250,7 @@ def _run_list(request, face: dict, key: str) -> str:
     return f"""<div id="cv-runs" {poll}>{clear}{"".join(_run_row(face["id"], r) for r in runs) or _dim("nothing has run here yet")}</div>"""
 
 async def p_runs(c) -> str:
-    plans = "".join(f"""<div class="list-row row"><b>{_esc(pl.get("name") or pl["id"])}</b><span class="cv-dim grow">{_esc(pl.get("objective", ""))[:170]}</span>{_btn("Set up", "run_form", face=c.face["id"], id=pl["id"], key=c.key)}</div>""" for pl in AV.lib.list("pipeline") if (not c.spec.get("groups") or pl.get("group") in c.spec["groups"]) and (not c.spec.get("pipelines") or pl["id"] in c.spec["pipelines"]))   # a runs panel offers the pipelines of its groups, or those it names
+    plans = "".join(f"""<div class="list-row"><div class="row"><b class="grow">{_esc(pl.get("name") or pl["id"])}</b>{_btn("Set up", "run_form", face=c.face["id"], id=pl["id"], key=c.key)}</div><div class="cv-dim">{_esc(pl.get("objective", ""))[:170]}</div></div>""" for pl in AV.lib.list("pipeline") if (not c.spec.get("groups") or pl.get("group") in c.spec["groups"]) and (not c.spec.get("pipelines") or pl["id"] in c.spec["pipelines"]))   # a runs panel offers the pipelines of its groups, or those it names
     return f"""{_dim("A pipeline says what is to be done; Aviary decides how, with what is free. A run goes on when this page is closed.")}{plans or _no_pipelines()}<div id="cv-run-form"></div>{_run_list(c.request, c.face, c.key)}"""
 
 def _run_spec(payload: dict) -> dict: return _spec(AV.lib.get("face", payload["face"]), payload["key"]) if payload.get("key") else {}
@@ -724,7 +729,7 @@ PANELS = {"needs": BESIDE["needs_view"].p_needs, "status": BESIDE["status_view"]
 
 def _tabs(state: dict) -> dict:
     """The tab state brought in line with the faces that exist now: one tab per face, in the faces' order; what a tab remembers (the conversation it shows) is kept."""
-    faces, old = _faces(), state.get("tabs", {})
+    faces, old = [f for f in _faces() if not f.get("under")], state.get("tabs", {})   # a project has no tab: it is shown inside its host
     state["tabs"] = {f["id"]: {**old.get(f["id"], {}), "id": f["id"], "label": f.get("name") or f["id"], "icon": f.get("icon", ""), "order": n, "path": f["id"]} for n, f in enumerate(faces)}
     if state.get("active") not in state["tabs"]: state["active"] = faces[0]["id"]
     return state
@@ -749,22 +754,22 @@ async def _panel(c) -> str:
 
 def _folded(host: dict, tab: dict, guest, face: dict, vid: str) -> str:
     """A host face's rows of faces and views, folded: one line naming what is shown, which unfolds them."""
-    shown = " - ".join(x for x in ((guest or host).get("name") or (guest or host)["id"], next((v.get("name") or v["id"] for v in face.get("views", []) if v["id"] == vid), "")) if x)
+    shown = " - ".join(x for x in ((guest or host).get("name") or (guest or host)["id"], next((v.get("name") or v["id"] for v in _views(face) if v["id"] == vid), "")) if x)
     return f"""<div class="row cv-rows"><span class="chip cv-link" title="Show the rows of faces and views" {_act("open_tab", id=host["id"], rows="shown")}>&#x25BE; {_esc(shown)}</span></div>"""
 
 async def _region(request, state: dict, region: str, msg: str = "") -> str:
     host, tab = AV.lib.get("face", state["active"]), state["tabs"][state["active"]]
     guest, gview = _guest(host, tab)
-    face = guest if guest and region == "main" else host
+    face = guest if guest and (region == "main" or guest.get("under")) else host   # a project brings its own toolbars; a face only embedded shows its workspace beside the host's
     lay = _layout(face, {"view": gview} if face is guest else tab)
-    vid = lay["id"] if face.get("views") else ""
+    vid = lay["id"] if _views(face) else ""
     parts = [(spec, await _panel(SimpleNamespace(request=request, face=face, spec=spec, key=f"{vid}:{region}.{n}", tab=tab, host=host["id"])) if spec["panel"] in INLINE or spec.get("inline") else _later(face["id"], vid, region, n, host["id"])) for n, spec in enumerate(lay.get(region, []))]
     bar = ""
     if region == "main":
-        hosted = [(host.get("name") or host["id"], not guest, {"embed": ""})] + [(f.get("name") or f["id"], bool(guest) and guest["id"] == f["id"], {"embed": f["id"] + ":"}) for f in _faces() if f["id"] in host.get("embeds", [])]
-        views = [(v.get("name") or v["id"], v["id"] == vid, {"embed": f"""{guest["id"]}:{v["id"]}"""} if guest else {"view": v["id"]}) for v in face.get("views", [])]
-        bar = (_tab_row("cv-host-tabs", host["id"], hosted) if host.get("embeds") else "") + (_tab_row("cv-view-tabs", host["id"], views) if views else "")
-        if host.get("embeds"): bar = _folded(host, tab, guest, face, vid) if tab.get("rows") == "folded" else f"""<div class="row cv-rows"><div class="grow">{bar}</div><span class="chip cv-link" title="Fold these rows away; what is shown stays" {_act("open_tab", id=host["id"], rows="folded")}>&#x25B4;</span></div>"""
+        hosted = [(host.get("name") or host["id"], not guest, {"embed": ""})] + [(f.get("name") or f["id"], bool(guest) and guest["id"] == f["id"], {"embed": f["id"] + ":"}) for f in _embeds(host)]
+        views = [(v.get("name") or v["id"], v["id"] == vid, {"embed": f"""{guest["id"]}:{v["id"]}"""} if guest else {"view": v["id"]}) for v in _views(face)]
+        bar = (_tab_row("cv-host-tabs", host["id"], hosted) if _embeds(host) else "") + (_tab_row("cv-view-tabs", host["id"], views) if views else "")
+        if _embeds(host): bar = _folded(host, tab, guest, face, vid) if tab.get("rows") == "folded" else f"""<div class="row cv-rows"><div class="grow">{bar}</div><span class="chip cv-link" title="Fold these rows away; what is shown stays" {_act("open_tab", id=host["id"], rows="folded")}>&#x25B4;</span></div>"""
     if region == "main" and len(parts) == 1 and parts[0][0]["panel"] == "conversation": return bar + parts[0][1]   # a conversation alone fills the workspace
     body = "".join(_sec(spec.get("title", ""), html_) for spec, html_ in parts)
     top = f"""{_dim(_esc(face.get("about", "")))}<div id="cv-msg">{msg}</div><div id="cv-modal"></div>""" if region == "main" else ""   # cv-modal: a window opened over the workspace (UI.modal); redrawing the workspace closes it
@@ -789,7 +794,7 @@ def _with_sides(base_fn):
 async def _refresh(request, imr, face_id: str, msg: str = "", regions: tuple = ()):
     """The face redrawn, with a message at the top of the workspace: everything, or only the regions named ("left", "right", "main") - a change beside a form (a prompt chosen on the left) leaves what is being filled in on the form as it is."""
     state = _tabs(await TM._load(request))
-    if _guest(AV.lib.get("face", state["active"]), state["tabs"][state["active"]])[0] is None or state["tabs"][state["active"]]["embed"].split(":")[0] != face_id: state["active"] = face_id   # a face shown inside another stays inside it
+    if _guest(AV.lib.get("face", state["active"]), state["tabs"][state["active"]])[0] is None or state["tabs"][state["active"]]["embed"].split(":")[0] != face_id: state["active"] = (AV.lib.get("face", face_id).get("under") if AV.lib.has("face", face_id) else None) or face_id   # a face shown inside another stays inside it; a project is redrawn in its host
     for region, el in REGIONS.items():
         if not regions or region in regions: imr.oob(await _region(request, state, region, msg), el)
     if regions and "main" not in regions and msg: imr.oob(msg, "cv-msg")
@@ -876,10 +881,11 @@ async def res_tests(request: Request): return HTMLResponse(BESIDE["resources_vie
 async def runs(request: Request, face: str, key: str): return HTMLResponse(_run_list(request, AV.lib.get("face", face), key))
 
 def init_module(env: dict):
-    global UI, BI, WS, IM, TM, CM, AV, PROV, ROLES, SEEN, STEPS, DATA
+    global UI, BI, WS, IM, TM, CM, AV, PROV, ROLES, SEEN, STEPS, DATA, AVP
     ENV.update(env)
     BI, WS, UI = env["tools"]["built_ins"], env["ws"], env["templates"].env.globals["UI"]
     AV, PROV, ROLES, SEEN, STEPS, DATA = env["tools"]["aviary"].AVIARY, env["tools"]["aviary"].providers, env["tools"]["aviary"].roles, env["tools"]["aviary"].seen, env["tools"]["aviary"].steps, Path(env["data_dir"])
+    AVP = env["tools"]["aviary"].P   # the plan rules (which roles a step uses ...)
     AV.lib.shipped.append(Path(__file__).parent / "library")
     IM = env["InterfaceManager"](nesting_level=1, db_path=f"""{env["data_dir"]}/im_registry.db""")
     TM = BI.TabManager(namespace="corvid", tab_bar_id="cv-tab-bar", content_id="cv-workspace", render_content_fn=_tab_content, intent_prefix="corvid", IM=IM, scope="user", allow_new=False, closable=False)

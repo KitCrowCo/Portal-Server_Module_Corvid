@@ -90,7 +90,7 @@
    "main": [
     {
      "panel": "flow",
-     "title": "A pipeline as a picture"
+     "part": "picture"
     },
     {
      "panel": "library",
@@ -104,6 +104,20 @@
       "pool",
       "kind"
      ]
+    }
+   ],
+   "left": [
+    {
+     "panel": "flow",
+     "part": "list",
+     "title": "Pipelines"
+    }
+   ],
+   "right": [
+    {
+     "panel": "flow",
+     "part": "step",
+     "title": "Step"
     }
    ]
   }
