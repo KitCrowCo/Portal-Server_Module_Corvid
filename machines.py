@@ -66,7 +66,7 @@ async def p_machines(c) -> str:
     for skip in {json.dumps(node[0]["skip"], sort_keys=True) for *_, node in looks if src and node[0]}: await asyncio.to_thread(_code_files, src["folder"], json.loads(skip))   # hashed off the event loop (once per change), so the comparisons below only read it
     speaking = "".join(C._dim(f"""{C._esc(o["p"].get("name") or o["p"]["id"])} speaks {C._esc(o["p"]["speaks"])}: its programs are managed where it runs.""") for o in offers if o["p"].get("speaks"))
     out = speaking + "".join([await section(c.face["id"], admin, look, src, look[0]["id"] == shown) for look in looks])
-    return f"""{grid_box(c.face["id"], looks, src)}{C._dim("Below, each machine in full: its programs, as it lists them. Installed means present; active means offered. Installing shows the program's options and what it needs from the system before anything is done; it is done by the machine itself, which downloads what the program names. Each shows what it last said, and how long ago; one that is away holds up nothing else.")}{_source_row(c.face["id"], src) if admin else ""}{out or C._dim("no provider yet")}"""
+    return f"""{grid_box(c.face["id"], looks, src)}{C._dim("Below, each machine in full: its programs, as it lists them. Installed means present; active means offered. Installing shows the program's options and what it needs from the system before anything is done; it is done by the machine itself, which downloads what the program names. Each shows what it last said, and how long ago; one that is away holds up nothing else.")}{_source_row(c.face["id"], src) if admin else ""}{_all_row(c.face["id"]) if admin and src else ""}{updates_html()}{out or C._dim("no provider yet")}"""
 
 def grid_box(face_id: str, looks: list, src: dict) -> str:
     """Every machine on one line, as last heard; while any is being asked it draws itself again every 3 s (GET /machines_grid), and stops once all have answered."""
@@ -209,17 +209,65 @@ async def _h_code_form(request, payload, imr):
     fid = f"""cv-code-f-{payload["pid"]}"""
     return imr.oob(f"""<form class="cv-form" id="{fid}" onsubmit="return false">{route}{lst("replaced", d["changed"])}{lst("new", d["new"])}{lst("only on this machine", d["only_there"])}{extra}{C._dim("The machine applies it to a copy first; it is refused, with nothing changed, if that copy does not compile and start. Then it keeps what it had and starts again with the new code.")}<div class="row"><span class="grow"></span>{C._btn("Update", "code_update", face=payload["face"], pid=p["id"], include="#" + fid, confirm="Bring this machine's Magpie up to date now? Work under way on it ends; it starts again by itself.")}{C._btn("Close", "code_form", pid=p["id"], close="1")}</div></form>""", el)
 
+async def _update_one(p: dict, src: dict, remove: bool, who: str) -> tuple:
+    """One machine's Magpie brought to the source: what differs is sent, the machine checks a copy and starts again with it. Answers (what was done, the fingerprint it will run with - "" when nothing was sent or it does not start again by itself); raises ProviderError when the machine refuses or cannot be reached (nothing changed there then)."""
+    d = await asyncio.to_thread(_differ, src, await C.PROV.machine(p, "GET", "/node/code", timeout=20.0))
+    if not (d["changed"] or d["new"] or (remove and d["only_there"])): return f"""{p.get("name") or p["id"]}: already the same as the source.""", ""
+    files = {r: base64.b64encode((src["folder"] / r).read_bytes()).decode() for r in [*d["changed"], *d["new"]]}
+    got = await C.PROV.machine(p, "PUT", "/node/code", {"files": files, "remove": d["only_there"] if remove else [], "from": f"""{src["tool"]} ({src.get("git") or "uploaded"}), by {who} from the portal"""}, timeout=1900.0)
+    return f"""{p.get("name") or p["id"]}: {len(got["replaced"])} replaced, {len(got["added"])} new, {len(got["removed"])} removed ({got["before"]} -> {got["after"]}). """ + (f"""It is starting again ({got["by"]}).""" if got["restarting"] else got.get("note", "")) + (f""" {got["requirements"]}.""" if got.get("requirements") else ""), got["after"] if got["restarting"] else ""
+
 async def _h_code_update(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin updates a machine's Magpie.", True), "cv-msg")
-    p, src = C.AV.lib.get("provider", payload["pid"]), _source()
-    try: d = await asyncio.to_thread(_differ, src, await C.PROV.machine(p, "GET", "/node/code", timeout=20.0))
-    except C.PROV.ProviderError as e: return imr.oob(C._note(C.older(e, "show its own code"), True), f"""cv-code-{p["id"]}""")
-    files = {r: base64.b64encode((src["folder"] / r).read_bytes()).decode() for r in [*d["changed"], *d["new"]]}
-    try: got = await C.PROV.machine(p, "PUT", "/node/code", {"files": files, "remove": d["only_there"] if payload.get("remove") else [], "from": f"""{src["tool"]} ({src.get("git") or "uploaded"}), by {C._user(request)} from the portal"""}, timeout=1900.0)
-    except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), f"""cv-code-{p["id"]}""")
-    said = f"""{p.get("name") or p["id"]}: {len(got["replaced"])} replaced, {len(got["added"])} new, {len(got["removed"])} removed ({got["before"]} -> {got["after"]}). """ + (f"""It is starting again ({got["by"]}).""" if got["restarting"] else got.get("note", "")) + (f""" {got["requirements"]}.""" if got.get("requirements") else "")
+    p = C.AV.lib.get("provider", payload["pid"])
+    try: said, _ = await _update_one(p, _source(), bool(payload.get("remove")), C._user(request))
+    except C.PROV.ProviderError as e: return imr.oob(C._note(C.older(e, "take its own code"), True), f"""cv-code-{p["id"]}""")
     C._recheck(p["id"])
     return await C._refresh(request, imr, payload["face"], C._note(said))
+
+UPDATES: dict = {}   # the last "Update every machine": {"running", "notes"}, shown on Settings > Machines while it runs and after
+_TASKS = set()   # its task: the event loop holds tasks only weakly
+
+async def _back(p: dict, after: str, wait_s: float = 240.0) -> bool:
+    """True once the machine answers again running the new code (its fingerprint is after); False if it has not within wait_s. The old process may still answer for a moment, so an answer alone is not enough."""
+    for _ in range(int(wait_s / 5)):
+        await asyncio.sleep(5)
+        try:
+            if (await C.PROV.machine(p, "GET", "/node/code", timeout=5.0)).get("fingerprint") == after: return True
+        except C.PROV.ProviderError: pass
+    return False
+
+async def _h_code_update_all(request, payload, imr):
+    """Every Magpie machine brought to the source, one after another in the background: each must answer again with its new code before the next is touched, and the first that refuses or does not come back stops the rest (they are left as they were)."""
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin updates the machines' Magpie.", True), "cv-msg")
+    if UPDATES.get("running"): return imr.oob(C._note("An update of every machine is already under way: see its list on this page.", True), "cv-msg")
+    src, who, ps = _source(), C._user(request), [p for p in C.AV.lib.list("provider") if not p.get("speaks")]
+    UPDATES.clear()
+    UPDATES.update(running=True, notes=[f"""{len(ps)} machine(s), one after another, from {src["tool"]}"""])
+    async def go():
+        for p in ps:
+            name = p.get("name") or p["id"]
+            try: said, after = await _update_one(p, src, False, who)
+            except C.PROV.ProviderError as e:
+                UPDATES["notes"].append(f"""{name}: not updated - {e}. Stopped here: the machines after it were not touched.""")
+                break
+            UPDATES["notes"].append(said)
+            if after and not await _back(p, after):
+                UPDATES["notes"].append(f"""{name}: has not answered for 4 minutes after starting again. Stopped here: the machines after it were not touched. Its earlier code is kept on it (Back to the version before).""")
+                break
+            C._recheck(p["id"])
+        else: UPDATES["notes"].append("done")
+        UPDATES["running"] = False
+    _TASKS.add(task := asyncio.create_task(go()))
+    task.add_done_callback(_TASKS.discard)
+    return await C._refresh(request, imr, payload["face"], C._note("Updating every machine, one after another: the list on this page follows it."))
+
+def _all_row(face_id: str) -> str: return f"""<div class="row">{C._btn("Update every machine", "code_update_all", face=face_id, confirm="Bring every machine's Magpie to the source, one after another? Each starts again with its new code before the next is touched; the first that refuses or does not come back stops the rest.") if not UPDATES.get("running") else ""}<span class="cv-dim grow">One after another, in the background: leave this page if you like. Files only on a machine are kept there (removing them is done per machine).</span></div>"""
+
+def updates_html() -> str:
+    """The list of the last update of every machine (GET /code_updates); it stops asking once the update has ended."""
+    poll = f"""hx-get="{C._P}/code_updates" hx-trigger="every 3s" hx-swap="outerHTML" """ if UPDATES.get("running") else ""
+    return f"""<div id="cv-code-all" class="cv-sec" {poll}><b>Update of every machine{" - under way" if UPDATES.get("running") else ""}</b><div class="mono cv-log pre-wrap">{C._esc(chr(10).join(UPDATES.get("notes", [])))}</div></div>""" if UPDATES else ""
 
 async def _h_code_rollback(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin puts a machine's Magpie back.", True), "cv-msg")
@@ -375,4 +423,4 @@ async def _h_machine_act(request, payload, imr):
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({f"corvid_{k}": [_opens(fn)] for k, fn in {"machine_seen": _h_machine_seen, "machine_form": _h_machine_form, "machine_install": _h_machine_install, "machine_act": _h_machine_act, "svc_log": _h_svc_log, "loc_form": _h_loc_form, "loc_save": _h_loc_save, "loc_copy_form": _h_loc_copy_form, "loc_copy": _h_loc_copy, "code_source": _h_code_source, "code_pull": _h_code_pull, "code_form": _h_code_form, "code_update": _h_code_update, "code_rollback": _h_code_rollback, "knobs_form": _h_knobs_form, "knobs_save": _h_knobs_save}.items()})   # corvid.py routes /install (an install's progress, polled) to install_view above
+    C.IM.scripts.update({f"corvid_{k}": [_opens(fn)] for k, fn in {"machine_seen": _h_machine_seen, "machine_form": _h_machine_form, "machine_install": _h_machine_install, "machine_act": _h_machine_act, "svc_log": _h_svc_log, "loc_form": _h_loc_form, "loc_save": _h_loc_save, "loc_copy_form": _h_loc_copy_form, "loc_copy": _h_loc_copy, "code_source": _h_code_source, "code_update_all": _h_code_update_all, "code_pull": _h_code_pull, "code_form": _h_code_form, "code_update": _h_code_update, "code_rollback": _h_code_rollback, "knobs_form": _h_knobs_form, "knobs_save": _h_knobs_save}.items()})   # corvid.py routes /install (an install's progress, polled) to install_view above

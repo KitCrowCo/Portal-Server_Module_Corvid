@@ -87,6 +87,16 @@
      "kind": "download"
     }
    ]
+  },
+  {
+   "id": "report",
+   "name": "Report",
+   "main": [
+    {
+     "panel": "report",
+     "title": "How this set-up stands"
+    }
+   ]
   }
  ]
 }

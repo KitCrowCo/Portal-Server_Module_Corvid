@@ -19,6 +19,12 @@ def _asset_fields(kind: dict, assets: list, new: bool, elsewhere: list = ()) -> 
         return sf
     return ([C.BI.SettingField("new_name", "Name", "text", hint="Short, without spaces; it is how it is named everywhere from here on.")] if new else []) + [field(f) for f in kind["fields"]]   # the new one's name is "new_name": the button's own values carry the name of the one being changed
 
+def _as_picked(v):
+    """A stored model name as the form offers it: "<source>/<model>", where the source is a route this portal made to one of its machines, is that machine's choice "@<provider id>|<model>"; anything else as it is."""
+    src, _, model = str(v or "").partition("/")
+    pid = next((q["id"] for q in C.AV.lib.list("provider") if re.sub(r"[^A-Za-z0-9_-]", "_", q["id"])[:40] == src), "") if model else ""
+    return f"@{pid}|{model}" if pid else v
+
 async def _from_elsewhere(p: dict, kinds: dict, body: dict) -> dict:
     """body with every model picked on another machine ("@<provider id>|<model>") made usable where the thing lives: that machine is made a model source on p (named after it; its address and the key this portal holds for it), and the pick becomes "<source>/<model>", which p routes there. So where work is done is chosen here, among everything this portal knows, and no machine is set up by hand for it."""
     out = dict(body)
@@ -63,10 +69,12 @@ async def _h_asset_form(request, payload, imr):
     cur = next((a for a in (await C.PROV.manage(p, "GET", kind))["assets"] if a["name"] == name), {})
     head = f"""Change {C._esc(name)}""" if name else f"""New {C._esc(k.get("label", kind)).lower()} on {C._esc(p.get("name") or p["id"])}"""
     elsewhere = [(o["p"], o["assets"]) for o in await C._offers() if o["p"]["id"] != p["id"]]
-    fields, vals = _asset_fields(k, assets, not name, elsewhere), {f["name"]: cur.get(f["name"], f.get("default")) for f in k["fields"]}
+    fields, vals = _asset_fields(k, assets, not name, elsewhere), {f["name"]: _as_picked(cur.get(f["name"], f.get("default"))) for f in k["fields"]}
+    for f in fields:   # a stored value no choice matches (a model since removed, a source made by hand) stays chosen as it is, so saving does not drop it
+        if f.type == "select" and vals.get(f.name) and vals[f.name] not in [o[0] for o in f.options]: f.options.append((vals[f.name], f"""{vals[f.name]} (as set; not offered now)"""))
     deeper = f"""<details><summary class="cv-dim">Program settings</summary>{C._dim("Left empty: the program's own default.")}{C._group([f for f in fields if f.advanced]).render(vals)}</details>""" if any(f.advanced for f in fields) else ""
     rename = f"""<details><summary class="cv-dim">Rename</summary><form class="row" id="cv-asset-rn" onsubmit="return false"><input name="to" class="module-select grow" value="{C._esc(name)}" title="Letters, digits, - and _. What it holds moves with it; its program stops and starts again under the new name.">{C._btn("Rename", "asset_rename", "ui-btn cv-small", face=payload["face"], pid=p["id"], kind=kind, name=name, include="#cv-asset-rn", confirm=f"Rename {name}? Its program stops while what it holds is moved.")}</form></details>""" if name and k.get("renames") else ""
-    return imr.oob(f"""{rename}<form class="cv-form" id="cv-asset-f" onsubmit="return false"><b>{head}</b>{C._group([f for f in fields if not f.advanced]).render(vals)}{deeper}<div class="row"><span class="grow"></span>{C._btn("Save", "asset_save", face=payload["face"], pid=p["id"], kind=kind, name=name, include="#cv-asset-f")}{C._btn("Cancel", "asset_form", close="1")}</div></form>""", "cv-asset-form")
+    return imr.oob(f"""{rename}<form class="cv-form" id="cv-asset-f" onsubmit="return false"><b>{head}</b><div id="cv-asset-msg"></div>{C._group([f for f in fields if not f.advanced]).render(vals)}{deeper}<div class="row"><span class="grow"></span>{C._btn("Save", "asset_save", face=payload["face"], pid=p["id"], kind=kind, name=name, include="#cv-asset-f")}{C._btn("Cancel", "asset_form", close="1")}</div></form>""", "cv-asset-form")
 
 async def _h_asset_save(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin makes or changes things on a provider.", True), "cv-msg")
@@ -75,9 +83,9 @@ async def _h_asset_save(request, payload, imr):
     k = kinds[kind]
     name = payload.get("name") or (payload.get("new_name", "").strip() if k.get("plain_names") else C._slug(payload.get("new_name", ""), bool(k.get("keep_case"))))   # a kind whose names are something's real name (a file's) takes them as written; the provider says what a name may be
     body = {key: v for key, v in C._group(_asset_fields(k, [], False)).parse(payload).items() if v not in ("", None)}
-    if not name: return imr.oob(C._note("It needs a name.", True), "cv-msg")
+    if not name: return imr.oob(C._note("It needs a name.", True), "cv-msg").oob(C._note("It needs a name.", True), "cv-asset-msg")
     try: await C.PROV.manage(p, "PUT", kind, name, await _from_elsewhere(p, kinds, body))
-    except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
+    except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg").oob(C._note(str(e), True), "cv-asset-msg")   # also in the form, which may be far below the top
     C._recheck(p["id"])
     return await C._refresh(request, imr, payload["face"], C._note(f"Saved {name}."))
 
@@ -89,7 +97,7 @@ async def _h_asset_rename(request, payload, imr):
     to = payload.get("to", "").strip() if k.get("plain_names") else C._slug(payload.get("to", ""), bool(k.get("keep_case")))
     if not to or to == payload["name"]: return imr.oob(C._note("Give it a different name.", True), "cv-msg")
     try: await C.PROV.manage(p, "POST", kind, f"""{payload["name"]}/rename""", {"to": to})
-    except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
+    except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg").oob(C._note(str(e), True), "cv-asset-msg")
     C._recheck(p["id"])
     return await C._refresh(request, imr, payload["face"], C._note(f"""Renamed {payload["name"]} to {to}. Pipelines and set-ups that named the old name need it chosen again."""))
 
