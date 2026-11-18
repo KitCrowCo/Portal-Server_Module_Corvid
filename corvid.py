@@ -26,7 +26,7 @@ def _beside(name: str):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
-BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf", "resources_view", "needs_view", "prompts_view", "loading_view", "status_view", "flow_view", "report_view")}   # media: gallery and voice; assets: what providers hold (assets, records, graph); machines: each provider's programs, services, locations and own code; figures: what runs measured (chart, usage); shelf: providers, bindings, guide, limits and the library
+BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf", "resources_view", "needs_view", "prompts_view", "loading_view", "status_view", "flow_view", "report_view", "watch_view")}   # media: gallery and voice; assets: what providers hold (assets, records, graph); machines: each provider's programs, services, locations and own code; figures: what runs measured (chart, usage); shelf: providers, bindings, guide, limits and the library; watch_view: dashboards of views tied to a run's keys
 MEDIA, ASSETS, MACHINES, FIGURES, SHELF = BESIDE["media"], BESIDE["assets"], BESIDE["machines"], BESIDE["figures"], BESIDE["shelf"]
 
 # --- Parts ---
@@ -486,7 +486,7 @@ def _stop_vals(cid: str) -> dict: return {"type": "corvid_stop", "cid": cid, "lv
 async def p_conversation(c) -> str:
     t = _current(c.request, c.face, c.tab)
     head = f"""<b>{_esc(t["title"])}</b> {BESIDE["status_view"].prepare(c.face["id"], t["id"])}"""
-    return f"""<div class="cv-chat">{_cm(c.face["id"]).shell(t["id"], t["messages"], user=c.request.state.user, header_html=head, is_working=_working(t), stop_intent=_stop_vals(t["id"]))}</div>"""
+    return f"""<div class="cv-chat">{_cm(c.face["id"]).shell(t["id"], t["messages"], user=c.request.state.user, header_html=head, is_working=_working(t), stop_intent=_stop_vals(t["id"]), extra_footer=MEDIA.attach_html(t["id"]) if _conv_spec(c.face).get("attach", True) else "")}</div>"""   # "attach": false in the conversation panel's spec leaves the attach button out
 
 async def p_conversations(c) -> str:
     cur = _current(c.request, c.face, c.tab)["id"]
@@ -593,9 +593,10 @@ def _find(user: str, mid: str) -> tuple:
 async def _h_say(request, payload, imr):
     """The chat form's send: the message joins the talk, the form answers at once (working indicator, emptied input) and the turn goes on by itself."""
     user, cid, content = _user(request), payload.get("cid", ""), (payload.get("content") or "").strip()
-    t = _talk(user, cid)
-    if not content or _working(t): return imr
-    imr.raw(_take(user, t, _msg("user", content, user_name=user)))
+    t, files = _talk(user, cid), MEDIA.message_files(user, payload.get("cid", ""), payload.get("att"))
+    if not (content or files) or _working(t): return imr
+    imr.raw(_take(user, t, _msg("user", content, user_name=user, **({"files": files} if files else {}))))
+    imr.oob("", f"cm-att-{cid}")   # the picked files went with the message
     cm = _cm(t["face"])
     imr.raw(f"""<textarea id="cm-in-{cid}" name="content" class="cm-input" placeholder="{_esc(cm.placeholder)}" hx-swap-oob="outerHTML"></textarea>""")
     asyncio.create_task(_turn(user, t, payload.get("think") in ("1", "true", True), _may(request)))
@@ -652,7 +653,10 @@ async def _h_msg_edit_save(request, payload, imr):
 
 def _turn_inputs(spec: dict, t: dict, user: str, think: bool = False) -> dict:
     """A turn's inputs: the face's and the conversation's values, the talk so far, and its session - a machine that keeps a model's state per piece of work keeps this conversation's apart from the others."""
-    return {**_base(spec, t), **t.get("inputs", {}), "messages": [{"role": m["role"], "content": m["content"]} for m in t["messages"] if m["role"] in ("user", "assistant")], **({"think": True} if think else {}), **({"session": f"""{user}-{t["id"]}"""} if "session" in (AV.lib.get("pipeline", _pipe(spec, t)).get("params") or {}) else {})}
+    params, last = AV.lib.get("pipeline", _pipe(spec, t)).get("params") or {}, t["messages"][-1] if t["messages"] else {}
+    unread = [f for f in last.get("files") or [] if f.get("image")] if not last.get("seen") else []   # pictures of the message being answered that nothing has read yet (once read, what was read is kept with the message)
+    msgs = [{"role": m["role"], "content": MEDIA.for_model(user, t["id"], m) + ("\n\n[Pictures are attached, but this conversation's pipeline cannot read pictures: choose one that can, such as Chat turn.]" if m is last and unread and "pictures" not in params else "")} for m in t["messages"] if m["role"] in ("user", "assistant")]
+    return {**_base(spec, t), **t.get("inputs", {}), "messages": msgs, **({"pictures": MEDIA.pictures(user, t["id"], last)} if unread and "pictures" in params else {}), **({"think": True} if think else {}), **({"session": f"""{user}-{t["id"]}"""} if "session" in params else {})}
 
 async def _turn(user: str, t: dict, think: bool, may: list, spoken: bool = False):
     """One turn, for a talk whose last message is the person's: the face's pipeline runs with the talk so far and the inputs that hold for it (the face's, then the conversation's own), what its steps report is shown as it comes, and its answer (or why there is none) joins the talk with ways to open the run and to have it answered again."""
@@ -677,6 +681,9 @@ async def _turn(user: str, t: dict, think: bool, may: list, spoken: bool = False
     acts = [{"icon": "&#x2699;", "title": "The run behind this", "vals": {"type": "corvid_run_view", "id": rid, "lvl": 1, "branch": IM.branch_id}}, {"icon": "&#x21BA;", "title": "Answer again", "vals": {"type": "corvid_msg_retry", "id": mid, "lvl": 1, "branch": IM.branch_id}}, *([{"icon": "&#x1F4C4;", "title": "Save as a Word file", "vals": {"type": "corvid_msg_docx", "id": mid, "lvl": 1, "branch": IM.branch_id}}] if _office() else [])]
     out = _msg("assistant", _shown(r.data.get(spec.get("answer", "text"))), persona_name=face.get("name") or face["id"], thinking=_shown(r.data.get(spec.get("thinking", ""))), model=(next(iter((r.meta.get("bound") or {}).values()), {}) or {}).get("asset", ""), actions=acts) if state == "done" else _msg("system", f"""No answer: the run is {state}. {r.meta.get("error", "")}""", actions=acts[:1])
     t = _talk(user, cid)
+    if state == "done" and r.data.get("seen_text") and (asked := next((m for m in reversed(t["messages"]) if m["role"] == "user"), None)):
+        asked["seen"] = r.data["seen_text"]   # what the eyes role read stays with the message: later turns and answers again read it, not the pictures
+        await push(cm.render_message(asked, is_me=True, can_edit=True, can_delete=True).replace("<div ", """<div hx-swap-oob="outerHTML" """, 1))
     t["messages"].append({**out, "id": mid})
     _talk_save(user, {**t, "pending": "", "changed": time.time()})
     await push(cm.append_message_html(cid, t["messages"][-1], viewer_name=user) + cm.stream_clear_html(cid) + cm.working_hide_html(cid) + (f"""<div id="cv-run-view" hx-swap-oob="innerHTML">{_run_view(r)}</div>""" if state != "done" else ""))
@@ -711,7 +718,7 @@ async def _h_msg_delete(request, payload, imr):
             await _shown_everywhere(t, user)
     return imr.oob("", f"""cm-msg-{payload["id"]}""", swap="delete")
 
-PANELS = {"needs": BESIDE["needs_view"].p_needs, "status": BESIDE["status_view"].p_status, "loading": BESIDE["loading_view"].p_loading, "prompts": BESIDE["prompts_view"].p_prompts, "prompt": BESIDE["prompts_view"].p_prompt, "make": BESIDE["prompts_view"].p_make, "latest": BESIDE["prompts_view"].p_latest, "progress": BESIDE["prompts_view"].p_progress, "providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "speech": MEDIA.p_speech, "models": BESIDE["resources_view"].p_models, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources, "flow": BESIDE["flow_view"].p_flow, "report": BESIDE["report_view"].p_report}
+PANELS = {"needs": BESIDE["needs_view"].p_needs, "status": BESIDE["status_view"].p_status, "loading": BESIDE["loading_view"].p_loading, "prompts": BESIDE["prompts_view"].p_prompts, "prompt": BESIDE["prompts_view"].p_prompt, "make": BESIDE["prompts_view"].p_make, "latest": BESIDE["prompts_view"].p_latest, "progress": BESIDE["prompts_view"].p_progress, "providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "speech": MEDIA.p_speech, "models": BESIDE["resources_view"].p_models, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources, "flow": BESIDE["flow_view"].p_flow, "report": BESIDE["report_view"].p_report, "watch": BESIDE["watch_view"].p_watch}
 
 # --- The face shell: faces are tabs; the active one's panels fill the workspace and the two side toolbars ---
 
@@ -808,6 +815,12 @@ async def upload(request: Request):
     saved = await fm.save_uploads(folder, form.getlist("files"))
     pl = AV.lib.get("pipeline", str(form["pid"]))
     return HTMLResponse(await _run_form_html(request, str(form["face"]), pl["id"], str(form["key"]), {field: saved, pl["params"][field]["space_from"]: str(form["space"])}))
+
+@router.post("/attach", response_class=HTMLResponse)
+async def attach(request: Request): return await MEDIA.attach(request)
+
+@router.get("/talkfile/{cid}/{name}")
+async def talk_file(request: Request, cid: str, name: str, small: int = 0): return await MEDIA.talk_file(request, cid, name, bool(small))
 
 @router.get("/media/{space}/{path:path}")
 async def media_file(request: Request, space: str, path: str): return await MEDIA.media_file(request, space, path)

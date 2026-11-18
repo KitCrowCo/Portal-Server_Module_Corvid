@@ -46,6 +46,7 @@ def _what(s: dict) -> str:
     cfg = s.get("config") or {}
     if s["type"] == "capability": return f"""{cfg.get("role", "")} - {cfg.get("capability", "")}"""
     if s["type"] == "pipeline": return f"""pipeline{" for each " + str(cfg["each"]) if cfg.get("each") else ""}"""
+    if s["type"] == "turns": return f"""turns: {", ".join(str(x.get("role")) for x in [*(cfg.get("speakers") or []), *([cfg["judge"]] if cfg.get("judge") else [])])}"""   # who takes turns, the judge last
     return s["type"]
 
 def sub_plan(s: dict) -> dict:

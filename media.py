@@ -32,6 +32,78 @@ async def thumb_file(request: Request, space: str, path: str):
     if not (f := C.BI.ensure_thumb_cached(C.AV.space(space)[0], path)): return C.HTMLResponse("no picture", status_code=404)
     return FileResponse(f, headers={"Cache-Control": "private, max-age=86400"})
 
+# --- Attachments: pictures and files with a message ---
+# Kept with the conversation (data/conversations/<user>/files/<cid>/), named as uploaded (a taken name gets -2, -3). A message holds {"files": [{"name", "url", "image"}], "seen": what the eyes role read in its pictures}. The model that answers gets the text of files and what was read in pictures as part of the message; pictures themselves go only to the eyes role (the pipeline's "pictures"), downscaled.
+
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+PICTURE_PX = 1600   # the longest side a picture is sent at: enough for a whiteboard's handwriting, small enough for a vision model's context
+FILE_CHARS = 30000   # of one attached file's text, at most, given to the model
+
+def _files_dir(user: str, cid: str) -> Path: return C._talk_dir(user) / "files" / Path(cid).name
+def _url(cid: str, name: str, small: bool = False) -> str: return f"""{C._P}/talkfile/{quote(cid)}/{quote(name)}{"?small=1" if small else ""}"""
+def _free(d: Path, name: str) -> str: return next(n for n in (name, *(f"{Path(name).stem}-{i}{Path(name).suffix}" for i in range(2, 10000))) if not (d / n).exists())
+
+def attach_html(cid: str) -> str:
+    """The footer's attach button (on a phone it offers the camera too) and the chips of what is picked; the chips sit inside the chat form, so Send carries their names."""
+    return f"""<label class="cm-qbtn" title="Attach pictures or files">&#x1F4CE;<input type="file" name="files" multiple hidden hx-post="{C._P}/attach" hx-encoding="multipart/form-data" hx-trigger="change" hx-include="this" hx-vals='{{"cid": "{C._esc(cid)}"}}' hx-target="#cm-att-{cid}" hx-swap="beforeend" hx-on::after-request="this.value=''"></label><span id="cm-att-{cid}" class="row" style="flex-wrap:wrap"></span>"""
+
+async def attach(request: Request):
+    """Files picked in a conversation's footer, kept with it; answers a chip for each, holding the name Send carries."""
+    form, user = await request.form(), C._user(request)
+    cid = str(form["cid"])
+    C._talk(user, cid)   # only into a conversation of this person's
+    d, out = _files_dir(user, cid), ""
+    d.mkdir(parents=True, exist_ok=True)
+    for up in form.getlist("files"):
+        name = _free(d, re.sub(r"[^\w.\- ]", "_", Path(up.filename or "file").name)[:120].strip() or "file")
+        (d / name).write_bytes(await up.read())
+        out += f"""<span class="chip">{"&#x1F5BC;" if Path(name).suffix.lower() in IMAGE_EXT else "&#x1F4C4;"} {C._esc(name)}<input type="hidden" name="att" value="{C._esc(name)}"><button type="button" class="cm-act" onclick="this.parentNode.remove()" title="Leave it out of this message">&#x2715;</button></span>"""
+    return C.HTMLResponse(out)
+
+async def talk_file(request: Request, cid: str, name: str, small: bool = False):
+    """One attached file of one of this person's conversations; small: a picture made small (kept beside it) for the message it is shown in."""
+    f = _files_dir(C._user(request), cid) / Path(name).name
+    if not f.is_file(): return C.HTMLResponse("not found", status_code=404)
+    if small and f.suffix.lower() in IMAGE_EXT:
+        s = f.parent / ".small" / f"{f.name}.jpg"
+        if not s.exists():
+            s.parent.mkdir(exist_ok=True)
+            s.write_bytes(_jpeg(f, 640))
+        f = s
+    return FileResponse(f, headers={"Cache-Control": "private, max-age=86400"})
+
+def _jpeg(f: Path, px: int) -> bytes:
+    """A picture turned upright (a phone's photo carries its turn as a tag), at most px on its longest side, as JPEG."""
+    from PIL import Image, ImageOps
+    im = ImageOps.exif_transpose(Image.open(f)).convert("RGB")
+    im.thumbnail((px, px))
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=90)
+    return buf.getvalue()
+
+def message_files(user: str, cid: str, names) -> list:
+    """What a message carries: the picked names (one, or a list) that are kept with this conversation."""
+    d = _files_dir(user, cid)
+    return [{"name": n, "url": _url(cid, n, Path(n).suffix.lower() in IMAGE_EXT), "full": _url(cid, n), "image": Path(n).suffix.lower() in IMAGE_EXT} for n in ([names] if isinstance(names, str) else names or []) if (d / Path(n).name).is_file()]
+
+def _text_of(f: Path) -> str:
+    """A file's text: what the portal reads from documents (text, tables, PDF), else the file itself when it is plain text (code, JSON, HTML ...), else a note that none could be read."""
+    if (t := C.BI.extract_file_text(f)): return t
+    try: return f.read_bytes().decode("utf-8")
+    except UnicodeDecodeError: return "[no text could be read from this file]"
+
+def for_model(user: str, cid: str, m: dict) -> str:
+    """A message as the model that answers reads it: its words, the text of its attached files (each up to FILE_CHARS), and what was read in its pictures."""
+    d, parts = _files_dir(user, cid), [str(m.get("content") or "")]
+    parts += [f"""[Attached file {f["name"]}:]\n{_text_of(d / f["name"])[:FILE_CHARS]}""" for f in m.get("files") or [] if not f.get("image")]
+    if m.get("seen"): parts.append(m["seen"])
+    return "\n\n".join(x for x in parts if x)
+
+def pictures(user: str, cid: str, m: dict) -> list:
+    """A message's pictures as the eyes role gets them: JPEG as plain base64 (the contract's messages carry images as Ollama does), upright, at most PICTURE_PX on the longest side."""
+    d = _files_dir(user, cid)
+    return [base64.b64encode(_jpeg(d / f["name"], PICTURE_PX)).decode() for f in m.get("files") or [] if f.get("image")]
+
 # --- Voice: heard before a turn, said after it ---
 
 def _audio_dir(user: str) -> Path: return C.DATA / "audio" / Path(user).name

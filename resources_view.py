@@ -30,6 +30,39 @@ def _fig(f: dict, unit: str = "") -> str:
     said = f"""<span class="cv-dim" title="{C._esc(f.get("source") or "")}">says {_num(st, unit)}</span>""" if st is not None else ""
     return f"""{meas} {said}""".strip()
 
+# --- Network: each machine's interfaces and the lanes between machines ---
+
+SHAPING = ("tbf", "htb", "hfsc", "cake", "cbq", "netem")   # queues that limit or delay what an interface sends
+
+def _net_notes(n: dict, mates: list = ()) -> list:
+    """What about one interface usually explains a slow path: a link that negotiated below gigabit, half duplex, a shaping queue, errors or drops counted since boot; with the machine's other interfaces (mates): a connected wired link with no address, or the default route going out a slower link than another that is up."""
+    sp, out = n.get("speed_mbit"), []
+    if n.get("default_route") and sp and (fast := max((m for m in mates if m is not n and m.get("state") == "up" and (m.get("speed_mbit") or 0) > sp), key=lambda m: m["speed_mbit"], default=None)): out.append(f"""default route goes out here at {sp} Mbit/s while {fast["name"]} is up at {fast["speed_mbit"]}""")
+    if n.get("kind") == "ethernet" and n.get("state") == "up" and not n.get("addrs"): out.append("connected but has no address: nothing is sent through it")
+    if n.get("kind") == "ethernet" and sp and sp < 1000: out.append(f"link at {sp} Mbit/s (a cable, port or setting holding it below gigabit)")
+    if n.get("duplex") == "half": out.append("half duplex (a mismatch with the other end slows one direction most)")
+    if n.get("qdisc") in SHAPING: out.append(f"""sends through a {n["qdisc"]} queue (it limits or delays what leaves)""")
+    if (e := n.get("rx_errors", 0) + n.get("tx_errors", 0)): out.append(f"{e} errors since boot")
+    if (d := n.get("tx_dropped", 0)): out.append(f"{d} sends dropped since boot")
+    return out
+
+def net_html(R, machines: list, figs: dict) -> str:
+    """Interfaces per machine (as each reported at the last read), then each lane measured between two machines."""
+    def irow(g, n):
+        a = n["attrs"]
+        notes = _net_notes(a, [x["attrs"] for x in R.parts(g["id"]) if x["kind"] == "net"])
+        sp = f"""{a["speed_mbit"]} Mbit/s""" if a.get("speed_mbit") else ("-" if a.get("state") == "up" else a.get("state") or "-")
+        flag = f"""<span class="chip cv-bad" title="{C._esc("; ".join(notes))}">{C._esc(notes[0])}{f" (+{len(notes) - 1})" if len(notes) > 1 else ""}</span>""" if notes else '<span class="chip cv-ok">ok</span>' if a.get("state") == "up" else ""
+        return f"""<tr><td><b>{C._esc(g["name"])}</b></td><td class="mono">{C._esc(a["name"])}</td><td>{C._esc(a.get("kind") or "")}</td><td class="cv-dim">{C._esc(a.get("driver") or "")}</td><td>{C._esc(sp)}</td><td>{C._esc(a.get("duplex") or "")}</td><td>{a.get("mtu") or ""}</td><td class="cv-dim">{C._esc(a.get("qdisc") or "")}</td><td class="mono">{C._esc(", ".join(a.get("addrs") or []))}</td><td>{flag}</td></tr>"""
+    rows = "".join(irow(g, n) for g in machines for n in R.parts(g["id"]) if n["kind"] == "net")
+    ifs = f"""<b>Network interfaces</b> <span class="cv-dim">as each machine reported at the last read; a red chip names what usually slows a path (hover for all)</span><div class="scroll-pane"><table class="cv-tbl"><tr><th>machine</th><th>interface</th><th>kind</th><th>driver</th><th>link</th><th>duplex</th><th>MTU</th><th>queue</th><th>addresses</th><th></th></tr>{rows}</table></div>""" if rows else C._dim("No interfaces reported yet (a machine reports them once its Magpie is updated, then Read the machines again).")
+    lanes = [ln for g in machines for ln in R.parts(g["id"]) if ln["kind"] == "lane"]
+    def lrow(ln):
+        f = figs.get(ln["id"], {})
+        return f"""<tr><td>{C._esc(ln["name"])}</td><td class="mono cv-dim">{C._esc(ln["attrs"].get("a_addr"))} &#x2192; {C._esc(ln["attrs"].get("b_addr"))}</td><td>{_fig(f.get("to_mb_s"), "MB/s")}</td><td>{_fig(f.get("from_mb_s"), "MB/s")}</td><td>{_fig(f.get("rtt_ms"), "ms")}</td></tr>"""
+    lt = f"""<b>Lanes between machines</b> <span class="cv-dim">each network two machines share, measured on its own (sent from the first machine's address there); a lane much slower one way than the other points at that direction's interface</span><div class="scroll-pane"><table class="cv-tbl"><tr><th>lane</th><th>addresses</th><th>to</th><th>from</th><th>round trip</th></tr>{"".join(lrow(ln) for ln in lanes)}</table></div>""" if lanes else ""
+    return f"""<details><summary><b>Network</b> <span class="cv-dim">interfaces and lanes</span></summary>{ifs}{lt}</details>"""
+
 # --- Panel ---
 
 async def p_resources(c) -> str:
@@ -87,6 +120,7 @@ async def p_resources(c) -> str:
     return f"""{poll}{top}{C._dim("Bold: measured (number of tests). Grey 'says': what it reports or what follows from its labels. ~: an estimate from what was measured elsewhere. A test replaces nothing: each one is added to the figures.")}
                <div class="scroll-pane"><table class="cv-tbl">{head}{"".join(mline(g) for g in machines) or '<tr><td colspan="9" class="cv-dim">no machine yet</td></tr>'}</table></div>
                {paths}
+               {net_html(R, machines, figs)}
                <b>Models</b> <span class="cv-dim">one row per distinct file, under every name it has; a column per machine: decode speed there</span>
                <div class="scroll-pane"><table class="cv-tbl">{mhead}{"".join(mrow(m) for m in ms) or '<tr><td class="cv-dim">no models listed</td></tr>'}</table></div>"""
 
