@@ -2,12 +2,13 @@
 Order comes only from what each step needs and what each gives (the engine's own rule); waves are worked out here for the picture and never stored.
 A step that is itself a pipeline is drawn as one node and can be opened beneath. The same picture colours a run's steps by where they stand.
 Drawn as SVG in relative units (viewBox), so it scales to the panel on a phone or a desktop; two arrangements: down (waves as rows) and across (waves as columns).
-The designer is one panel ("flow") in parts, so a face puts each where it belongs: "list" (the pipelines to pick from and the arrangement, a toolbar), "picture" (the workspace: a step is picked by clicking it), "step" (what the picked step is: needs, gives, roles, its settings; a toolbar). Without "part" the panel is all of them in one, as before."""
+The designer is one panel ("flow") in parts, so a face puts each where it belongs: "list" (the pipelines to pick from and the arrangement, a toolbar), "picture" (the workspace: a step is picked by clicking it), "step" (what the picked step is: needs, gives, roles, and its form - change, add after, remove - saved as your copy of the pipeline after the check; a toolbar). Without "part" the panel is all of them in one, as before."""
 import json
 
 C = None   # corvid.py's live view, given to init
 SEL: dict = {}   # (user, face) -> pipeline id shown on the picture panel
 STEP: dict = {}   # (user, face) -> (pipeline id, path of the step picked: "a" or "a/b" for step b inside step a's pipeline, "@inputs" for what a run is given)
+DRAFT: dict = {}   # (user, face) -> {"path", "fields", "error"}: a step form that did not pass the check, shown again as typed with what was wrong
 LAYOUT: dict = {}   # user -> "down" | "across"
 W, H, GX, GY, ROW = 190, 50, 26, 46, 2   # node size and gaps in picture units; ROW: nodes side by side in one row of the down arrangement before it wraps (two keep the text readable at phone width)
 FILL = {"done": "#00ffa222", "running": "#ffcc0033", "next": "#ffcc0018", "unreached": "#88888818", "failed": "#ff6b6b33", "held": "#ff6b6b33"}
@@ -16,7 +17,7 @@ EDGE = {"done": "#00ffa2", "running": "#ffcc00"}
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({"corvid_flow_pick": [_h_pick], "corvid_flow_layout": [_h_layout], "corvid_flow_step": [_h_step]})
+    C.IM.scripts.update({"corvid_flow_pick": [_h_pick], "corvid_flow_layout": [_h_layout], "corvid_flow_step": [_h_step], "corvid_flow_save": [_h_save], "corvid_flow_add": [_h_add], "corvid_flow_drop": [_h_drop], "corvid_flow_revert": [_h_revert]})
 
 # --- The plan as a graph ---
 
@@ -128,7 +129,7 @@ def _list(c, pls: list, pid: str) -> str:
     lay = LAYOUT.get(C._user(c.request), "down")
     rows = "".join(f"""<div class="list-row row{" cv-on" if p["id"] == pid else ""}" style="cursor:pointer" {C._act("flow_pick", face=c.face["id"], pid=p["id"])}><span class="grow">{"&#x25B8; " if p["id"] == pid else ""}{C._esc(p.get("name") or p["id"])}</span><span class="cv-dim">{C._esc(p.get("group", ""))}</span></div>""" for p in pls)
     lays = "".join(C._btn(n, "flow_layout", "ui-btn cv-small" + (" cv-on" if lay == k else ""), face=c.face["id"], layout=k) for k, n in (("down", "Down"), ("across", "Across")))
-    return f"""{rows or C._dim("No pipeline here yet.")}<div class="row" style="flex-wrap:wrap"><span class="cv-dim">Arrange</span>{lays}</div>{legend(False)}{C._dim("Pick a step in the picture to see it here beside it. The pipeline itself is edited in the library (its JSON); the picture redraws from it.")}"""
+    return f"""{rows or C._dim("No pipeline here yet.")}<div class="row" style="flex-wrap:wrap"><span class="cv-dim">Arrange</span>{lays}</div>{legend(False)}{C._dim("Pick a step in the picture to see and change it beside it. Saving keeps a copy of yours; the shipped pipeline stays, and each saved version is kept.")}"""
 
 def _picture(c, pid: str) -> str:
     pl, me = C.AV.lib.get("pipeline", pid), (C._user(c.request), c.face["id"])
@@ -137,22 +138,56 @@ def _picture(c, pid: str) -> str:
 
 def _chips(keys) -> str: return " ".join(f"""<span class="chip mono">{C._esc(k)}</span>""" for k in keys) or C._dim("-")
 
+def _owner_of(plan: dict, path: str):
+    """The plan that holds the step at path (the pipeline itself, or the inline pipeline of the step before the last /), or None when that inner pipeline is a library pipeline of its own (edited on its own)."""
+    if "/" not in path: return plan
+    s = step_at(plan, path.rsplit("/", 1)[0])
+    return (s.get("config") or {}).get("plan") if s and isinstance((s.get("config") or {}).get("plan"), dict) else None
+
+def _keys(text) -> list: return [k.strip() for k in str(text or "").replace("\n", ",").split(",") if k.strip()]
+
+def _form(c, pid: str, path: str, s: dict, draft: dict) -> str:
+    """A step's form: id, type, needs, gives, kept, once, and its settings as JSON; what was typed comes back with the reason when the check refused it."""
+    f = draft.get("fields") or {"s_id": s["id"], "s_type": s["type"], "s_needs": ", ".join(s.get("needs", [])), "s_gives": ", ".join(s.get("gives", [])), "s_keep": "1" if s.get("keep") else "", "s_once": "1" if s.get("once") else "", "s_config": json.dumps(s.get("config") or {}, indent=1, ensure_ascii=False)}
+    types = "".join(f"""<option{" selected" if k == f["s_type"] else ""}>{C._esc(k)}</option>""" for k in sorted(C.AV.types))
+    box = lambda n, label: f"""<label class="row"><input type="checkbox" name="{n}" value="1"{" checked" if f.get(n) else ""}> {label}</label>"""
+    err = C._note(draft["error"], True) if draft.get("error") else ""
+    return f"""{err}<form id="cv-fl-edit" onsubmit="return false"><label>id <input class="module-input mono" name="s_id" value="{C._esc(f["s_id"])}" style="width:100%"></label><label>type <select class="module-select" name="s_type">{types}</select></label><label>needs <input class="module-input mono" name="s_needs" value="{C._esc(f["s_needs"])}" style="width:100%" title="keys, comma separated"></label><label>gives <input class="module-input mono" name="s_gives" value="{C._esc(f["s_gives"])}" style="width:100%" title="keys, comma separated"></label><div class="row" style="flex-wrap:wrap">{box("s_keep", "kept (a stop goes on from it)")}{box("s_once", "once (asks before running again)")}</div><label>settings (JSON)<textarea class="module-input mono" name="s_config" rows="14" style="width:100%">{C._esc(f["s_config"])}</textarea></label></form><div class="row" style="flex-wrap:wrap">{C._btn("Save", "flow_save", include="#cv-fl-edit", face=c.face["id"], pid=pid, path=path)}{C._btn("Add a step after", "flow_add", face=c.face["id"], pid=pid, path=path)}{C._btn("Remove", "flow_drop", confirm=f"Remove step {path} from the pipeline? The saved version before it is kept.", face=c.face["id"], pid=pid, path=path)}</div>"""
+
 def _step(c, pid: str) -> str:
-    """The picked step: kind, what it needs and gives (and which step gives each need), its roles, its settings as written; for the inputs node, the pipeline's inputs."""
+    """The picked step: kind, what it needs and gives (and which step gives each need), its roles, and its form; for the inputs node, the pipeline's inputs. Saving keeps the pipeline as yours (the shipped one stays, and every saved version before is kept)."""
     me, pl = (C._user(c.request), c.face["id"]), C.AV.lib.get("pipeline", pid)
     got, path = STEP.get(me, ("", ""))
-    if got != pid or not path: return C._dim("Pick a step (or the inputs box) in the picture.")
+    mine = C.AV.lib.origin("pipeline", pid) == "mine"
+    head = f"""<div class="row"><span class="cv-dim grow">{"your copy" if mine else "as shipped: saving keeps a copy of yours"}</span>{C._btn("Back to shipped", "flow_revert", "ui-btn cv-small", confirm="Use the shipped pipeline again? Your copy is kept as a saved version.", face=c.face["id"], pid=pid) if mine and any((r / "pipeline" / f"{pid}.json").exists() for r in C.AV.lib.shipped) else ""}</div>"""
+    if got != pid or not path: return head + C._dim("Pick a step (or the inputs box) in the picture.") + C._btn("Add a step", "flow_add", face=c.face["id"], pid=pid, path="")
     if path.endswith("@inputs"):
         inner = sub_plan(step_at(pl, path.rsplit("/", 1)[0])) if "/" in path else pl
         rows = "".join(f"""<div class="list-row"><b class="mono">{C._esc(k)}</b> <span class="cv-dim">{C._esc(v.get("label") or "")}{" (advanced)" if v.get("advanced") else ""}</span><div class="cv-dim mono pre-wrap">{C._esc(json.dumps(v.get("default"), ensure_ascii=False)[:300]) if "default" in v else "(no default: must be given)"}</div></div>""" for k, v in (inner.get("params") or {}).items())
-        return f"""<b>What a run is given</b>{rows or C._dim("nothing")}"""
-    s, owner = step_at(pl, path), sub_plan(step_at(pl, path.rsplit("/", 1)[0])) if "/" in path else pl
-    if not s: return C._dim("That step is no longer in the pipeline.")
-    giver = {g: x["id"] for x in owner.get("steps", []) for g in x.get("gives", [])}
-    from_ = "".join(f"""<div class="row"><span class="chip mono">{C._esc(n)}</span><span class="cv-dim">{C._esc("from " + giver[n] if n in giver else "given to the run" if n in (owner.get("params") or {}) else "nothing gives it")}</span></div>""" for n in s.get("needs", []))
-    roles = sorted(C.AVP.roles_of(owner, s))
-    cfg = {k: v for k, v in (s.get("config") or {}).items() if k != "plan"}
-    return f"""<div class="row"><b class="mono">{C._esc(path)}</b><span class="chip">{C._esc(s["type"])}</span></div>{C._dim(_what(s))}<div><b>Needs</b>{from_ or C._dim("-")}</div><div><b>Gives</b> {_chips(s.get("gives", []))}</div>{f"<div><b>Roles</b> {_chips(roles)}</div>" if roles else ""}<div><b>Settings</b><div class="mono pre-wrap scroll-pane" style="max-height:50vh">{C._esc(json.dumps(cfg, indent=1, ensure_ascii=False))}</div></div>{C._dim("It runs a pipeline of its own: open it beneath the picture.") if s["type"] == "pipeline" else ""}"""
+        return f"""{head}<b>What a run is given</b>{rows or C._dim("nothing")}{C._dim("Inputs are changed in the library editor for now.")}"""
+    s, owner = step_at(pl, path), _owner_of(pl, path)
+    if not s: return head + C._dim("That step is no longer in the pipeline.")
+    giver = {g: x["id"] for x in (owner or sub_plan(step_at(pl, path.rsplit("/", 1)[0]))).get("steps", []) for g in x.get("gives", [])}
+    params = (owner or {}).get("params") or {}
+    from_ = "".join(f"""<div class="row"><span class="chip mono">{C._esc(n)}</span><span class="cv-dim">{C._esc("from " + giver[n] if n in giver else "given to the run" if n in params else "nothing gives it")}</span></div>""" for n in s.get("needs", []))
+    roles = sorted(C.AVP.roles_of(owner or {"roles": {}}, s))
+    edit = _form(c, pid, path, s, DRAFT.get(me, {}) if DRAFT.get(me, {}).get("path") == path else {}) if owner is not None else C._dim("It lies in a library pipeline of its own: pick that one in the list to change it.")
+    return f"""{head}<div class="row"><b class="mono">{C._esc(path)}</b><span class="chip">{C._esc(s["type"])}</span></div>{C._dim(_what(s))}<div><b>Needs</b>{from_ or C._dim("-")}</div><div><b>Gives</b> {_chips(s.get("gives", []))}</div>{f"<div><b>Roles</b> {_chips(roles)}</div>" if roles else ""}{edit}{C._dim("It runs a pipeline of its own: open it beneath the picture.") if s["type"] == "pipeline" else ""}"""
+
+def _checked(plan: dict) -> str:
+    """What the check before saving says: the engine's refusals (ids twice, a need nothing gives, an unknown type) raise; what is only odd comes back as a note (a key given that nothing uses, steps that can never start)."""
+    C.AVP.check(plan, C.AV.types)
+    used = {k for s in plan["steps"] for k in C.AVP.needs(s)}
+    idle = sorted({k for s in plan["steps"] for k in s.get("gives", []) if k not in used})
+    never = C.AVP.unreached(plan, C.AVP.given(plan))
+    return "; ".join(x for x in (f"""given but used by no step (fine for results a run ends with): {", ".join(idle)}""" if idle else "", f"""can never start: {", ".join(never)}""" if never else "") if x)
+
+def _store(request, pid: str, pl: dict, inner_check: dict = None) -> str:
+    """The pipeline saved as yours after the check (the inner pipeline changed, then the whole); the note the check had, if any."""
+    if inner_check is not None and inner_check is not pl: _checked(inner_check)
+    note = _checked(pl)
+    C.AV.lib.save("pipeline", {k: v for k, v in pl.items() if k not in ("modified", "by")}, by=C._user(request))
+    return note
 
 async def p_flow(c) -> str:
     """The designer, whole or in its parts (spec "part": list / picture / step). A face may fix the pipeline ("pipeline" in its spec)."""
@@ -174,8 +209,61 @@ async def _h_pick(request, payload, imr):
     SEL[(C._user(request), payload["face"])] = payload.get("pid", "")
     return await C._refresh(request, imr, payload["face"])
 
+def _copy(pid: str) -> dict: return json.loads(json.dumps(C.AV.lib.get("pipeline", pid)))   # a deep copy to change, so a refused change leaves nothing behind
+
+async def _h_save(request, payload, imr):
+    me, pid, path = (C._user(request), payload["face"]), payload["pid"], payload["path"]
+    fields = {k: payload.get(k, "") for k in ("s_id", "s_type", "s_needs", "s_gives", "s_keep", "s_once", "s_config")}
+    pl = _copy(pid)
+    owner = _owner_of(pl, path)
+    try:
+        cfg = json.loads(fields["s_config"] or "{}")
+        if not isinstance(cfg, dict): raise ValueError("settings must be a JSON object ({...})")
+        i = next(n for n, s in enumerate(owner["steps"]) if s["id"] == path.rsplit("/", 1)[-1])
+        new = {k: v for k, v in owner["steps"][i].items() if k not in ("keep", "once")}
+        new.update(id=fields["s_id"].strip() or new["id"], type=fields["s_type"], needs=_keys(fields["s_needs"]), gives=_keys(fields["s_gives"]), config=cfg, **({"keep": True} if fields["s_keep"] else {}), **({"once": True} if fields["s_once"] else {}))
+        owner["steps"][i] = new
+        note = _store(request, pid, pl, owner)
+    except (ValueError, StopIteration) as e:   # JSON that does not read, or what the check refused: the form comes back as typed, with the reason
+        DRAFT[me] = {"path": path, "fields": fields, "error": str(e) or "that step is no longer there"}
+        return await C._refresh(request, imr, payload["face"])
+    DRAFT.pop(me, None)
+    STEP[me] = (pid, path.rsplit("/", 1)[0] + "/" + new["id"] if "/" in path else new["id"])
+    return await C._refresh(request, imr, payload["face"], C._note(f"""Saved as your copy of {pid}.{" Note: " + note if note else ""}"""))
+
+async def _h_add(request, payload, imr):
+    """A new step after the picked one (or at the end), at the picked step's level: an expression giving nothing yet, to fill in its form."""
+    me, pid, path = (C._user(request), payload["face"]), payload["pid"], payload.get("path", "")
+    pl = _copy(pid)
+    owner = _owner_of(pl, path) if path else pl
+    if owner is None: return imr.oob(C._note("That step lies in a library pipeline of its own: pick that one to add to it.", True), "cv-msg")
+    ids = {s["id"] for s in owner["steps"]}
+    sid = next(f"step{n}" for n in range(1, 1000) if f"step{n}" not in ids)
+    at = next((n + 1 for n, s in enumerate(owner["steps"]) if s["id"] == path.rsplit("/", 1)[-1]), len(owner["steps"]))
+    owner["steps"].insert(at, {"id": sid, "type": "expr", "needs": [], "gives": [], "config": {"expr": "None", "give": "value"}})
+    C.AV.lib.save("pipeline", {k: v for k, v in pl.items() if k not in ("modified", "by")}, by=me[0])   # an unfinished step is allowed while it gives and needs nothing; the check runs at its first Save
+    STEP[me] = (pid, (path.rsplit("/", 1)[0] + "/" if "/" in path else "") + sid)
+    DRAFT.pop(me, None)
+    return await C._refresh(request, imr, payload["face"], C._note(f"Added {sid}: fill in its form and Save."))
+
+async def _h_drop(request, payload, imr):
+    me, pid, path = (C._user(request), payload["face"]), payload["pid"], payload["path"]
+    pl = _copy(pid)
+    owner = _owner_of(pl, path)
+    owner["steps"] = [s for s in owner["steps"] if s["id"] != path.rsplit("/", 1)[-1]]
+    try: note = _store(request, pid, pl, owner)
+    except ValueError as e: return imr.oob(C._note(f"Not removed: without it {e}", True), "cv-msg")
+    STEP[me] = (pid, "")
+    return await C._refresh(request, imr, payload["face"], C._note(f"""Removed {path}.{" Note: " + note if note else ""}"""))
+
+async def _h_revert(request, payload, imr):
+    C.AV.lib.remove("pipeline", payload["pid"])
+    STEP[(C._user(request), payload["face"])] = (payload["pid"], "")
+    return await C._refresh(request, imr, payload["face"], C._note("The shipped pipeline is in use again; your copy is kept as a saved version."))
+
 async def _h_step(request, payload, imr):
     STEP[(C._user(request), payload["face"])] = (payload.get("pid", ""), payload.get("path", ""))
+    DRAFT.pop((C._user(request), payload["face"]), None)
     return await C._refresh(request, imr, payload["face"])
 
 async def _h_layout(request, payload, imr):
