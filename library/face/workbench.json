@@ -29,6 +29,10 @@
    ],
    "right": [
     {
+     "panel": "trace",
+     "title": "Its work now"
+    },
+    {
      "panel": "member",
      "title": "What it has"
     },
