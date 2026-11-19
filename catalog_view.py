@@ -54,7 +54,6 @@ async def _finder(user: str):
         p = _need_reader(await _reader())
         preset = cfg["TASK_PRESETS"].get(f["preset"], {})
         urls = K.finder_urls(preset, f["words"], f["extra"])
-        urls = urls[:2 * len([x for x in (f["words"], f["extra"]) if x])] if not preset and (f["words"] or f["extra"]) else urls   # no task: only what was typed, not the Hub's generic lists
         raw = []
         for i, u in enumerate(urls):
             got = json.loads(await _read(p, u))
@@ -63,6 +62,9 @@ async def _finder(user: str):
         K.keep("hf", f"""finder-{f["preset"] or "words"}-{f["words"]}""", json.dumps(raw))
         kept, counts = K.prefilter(raw, f, cfg)
         for m in kept: m.setdefault("base", K._tagged(m.get("tags", []), "base_model:"))
+        names, qwant = K.words_of(f["words"])
+        if names: say(f"""name words {", ".join(names)}: {counts["named"][0]} of {counts["named"][1]} found together{"" if counts["named"][0] == counts["named"][1] else " at most - the models with the most of them are kept"}; {counts["name"]} other models left out""")
+        if qwant: say(f"""quants asked for: {", ".join(qwant)}""")
         say(f"""{len(kept)} of {len({m.get("id") for m in raw})} models kept; left out: {counts["exclude"]} by excluded words, {counts["words"]} by required words, {counts["params"]} by size, {counts["quant"]} with no quant at or above {f["min_quant"]}""")
         machine = _machine(f["machine"])
         first = K.rank(kept, f, machine, cfg, _scale().get("scale"))
@@ -138,11 +140,11 @@ async def _h_get(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin downloads onto machines.", True), "cv-msg")
     m = (STATE.get(C._user(request)) or {}).get("models", {}).get(payload["mid"])
     if not (m and payload.get("pid")): return imr.oob(C._note("Choose a machine for it (and search again if the list changed).", True), "cv-msg")
-    p, K = C.AV.lib.get("provider", payload["pid"]), C.AV.catalog
+    p, K, quant = C.AV.lib.get("provider", payload["pid"]), C.AV.catalog, payload.get("q") or payload["quant"]   # q: the quant picked on the row (named apart: a button's own values win over its form's fields)
     try:
         if not m.get("read"): await _detail(_need_reader(await _reader()), m)
-        f = next((x for x in m["files"] if not x["projector"] and (x["quant"] or "").replace("UD-", "") == payload["quant"]), None)
-        if not f: return imr.oob(C._note(f"""{m["id"]} has no {payload["quant"]} file on its page now.""", True), "cv-msg")
+        f = next((x for x in m["files"] if not x["projector"] and (x["quant"] or "").replace("UD-", "") == quant), None)
+        if not f: return imr.oob(C._note(f"""{m["id"]} has no {quant} file on its page now: its files are {", ".join(x["quant"] for x in m["files"] if not x["projector"])}.""", True), "cv-msg")
         for path in f["paths"]: await C.PROV.manage(p, "PUT", "download", PurePosixPath(path).name, {"url": K.file_url(m["id"], path), "location": "text_models", "folder": "gguf_local"})
     except C.PROV.ProviderError as e: return imr.oob(C._note(f"""{e}{" - this repository asks for an access token: download it from Settings, Models, where a token can be given" if m.get("gated") else ""}""", True), "cv-msg")
     return imr.oob(C._note(f"""Downloading {f["name"]} ({f["parts"]} part{"s" if f["parts"] > 1 else ""}, {f["bytes"] / 1e9:.1f} GB) onto {p.get("name") or p["id"]}: progress under Settings, Models."""), "cv-msg")
@@ -161,11 +163,16 @@ def _files(m: dict, machines: list) -> str:
     rows = "".join(f"""<tr><td class="mono" title="{C._esc(f["name"])}">{C._esc(f["quant"])}{" (vision)" if f["projector"] else ""}</td><td>{f["bytes"] / 1e9:.1f}</td><td>{K.bits_per_weight(f, int(m["params_b"] * 1e9)) if not f["projector"] else ""}</td>{"".join(_fit_cell(f, ram, rate) for _, _, ram, rate in machines)}</tr>""" for f in m["files"])
     return f"""<details class="sec"><summary><b>{C._esc(m["id"])}</b> <span class="cv-dim">{C._esc(m.get("arch") or "")} | {m["params_b"]} B | {C._esc(m.get("license") or "licence ?")} | context {m.get("ctx_max") or "?"} | base {C._esc(m.get("base") or "?")}{" | gated" if m.get("gated") else ""}</span> <a href="{C._esc(K.page_url(m["id"]))}" target="_blank" rel="noopener noreferrer">its page</a></summary><div class="scroll-pane"><table class="cv-tbl"><tr><th>quant</th><th>GB</th><th>bits/weight</th>{head}</tr>{rows}</table></div></details>"""
 
+def _quants(m: dict) -> list:
+    """Every quant a model offers: its read page's files (all of them, below the lowest quality too), else the file names the search listed."""
+    return list(dict.fromkeys((x["quant"] or "").replace("UD-", "") for x in m["files"] if not x["projector"])) if m.get("read") else m.get("quants", [])
+
 def _row(i: int, r: dict, m: dict, face_id: str, opts: str, labels: dict) -> str:
     fid = f"""cv-catg-{i}"""
     parts = "; ".join(f"""{labels.get(k, k)} {v:.2f}""" for k, v in r["sub"].items())
     bench = C.AV.catalog._wavg(r["benches"], C.AV.catalog._AVG_W)
-    get = f"""<form id="{fid}" class="row" onsubmit="return false"><select name="pid" class="module-select"><option value="">machine ...</option>{opts}</select>{C._btn("Get", "cat_get", "ui-btn cv-small", face=face_id, mid=r["id"], quant=r["quant"], include="#" + fid)}</form>"""
+    quants = "".join(f"""<option value="{C._esc(q)}"{" selected" if q == r["quant"] else ""}>{C._esc(q)}</option>""" for q in _quants(m) or [r["quant"]])
+    get = f"""<form id="{fid}" class="row" onsubmit="return false"><select name="q" class="module-select" title="the quant to download (this row ranks {C._esc(r["quant"])})">{quants}</select><select name="pid" class="module-select"><option value="">machine ...</option>{opts}</select>{C._btn("Get", "cat_get", "ui-btn cv-small", face=face_id, mid=r["id"], quant=r["quant"], include="#" + fid)}</form>"""
     return f"""<tr><td>{i + 1}</td><td class="mono" style="overflow-wrap:anywhere" title="{C._esc(r["id"])}">{C._esc(r["id"].split("/")[-1])} <span class="cv-dim">{C._esc(r["id"].split("/")[0])}</span>{" <span class='chip'>MTP</span>" if r["mtp"] else ""}</td><td class="mono">{C._esc(r["quant"])}</td><td>{"" if r["exact"] else "~"}{r["gb"]}</td><td>{r["params_b"]}</td><td>{r["tps"] if r["tps"] is not None else "?"}</td><td>{r["need_gb"]}</td><td title="{C._esc(parts)}"><b>{r["total"]:.3f}</b></td><td>{f"{r['general']:+.2f}" if r["general"] is not None else "-"}</td><td>{f"{bench:.0f}" if bench else "-"}</td><td class="cv-dim">{C._esc(m.get("license") or "")}</td><td>{get}</td></tr>"""
 
 def _form(f: dict, face_id: str, cfg: dict, machines: list) -> str:
@@ -173,12 +180,12 @@ def _form(f: dict, face_id: str, cfg: dict, machines: list) -> str:
     sel = lambda k, items, d="": "".join(f"""<option value="{C._esc(a)}"{" selected" if (f.get(k) or d) == a else ""}>{C._esc(b)}</option>""" for a, b in items)
     num = lambda k, label, d, title, step="any": f"""<label class="cv-dim" title="{C._esc(title)}">{label} <input name="{k}" type="number" step="{step}" min="0" class="module-select" style="width:5.5em" value="{v(k, d)}"></label>"""
     txt = lambda k, label, ph, title: f"""<label class="cv-dim grow" title="{C._esc(title)}">{label} <input name="{k}" class="module-select" style="width:100%" value="{v(k)}" placeholder="{C._esc(ph)}"></label>"""
-    presets = [("", "(no task: only my words)")] + [(k, p.get("label", k)) for k, p in cfg["TASK_PRESETS"].items()]
+    presets = [(k, p.get("label", k)) for k, p in cfg["TASK_PRESETS"].items()]
     mach = [(g["id"], f"""{g["name"]} ({ram:.0f} GB{", speed measured" if rate else ", speed not measured"})""" if ram else f"""{g["name"]} (memory not known)""") for g, _, ram, rate in machines]
     quants = [(q, f"""{q} (quality {x["quality"]})""") for q, x in sorted(cfg["QUANTS"].items(), key=lambda kv: kv[1]["bpp"])]
     weights = "".join(f"""<label class="cv-dim">{C._esc(cfg["SCORE_DIM_LABELS"].get(d, d))} <input name="w_{d}" type="number" min="0" max="10" step="0.5" class="module-select" style="width:4.5em" value="{C._esc((f.get("w_given") or {}).get(d, ""))}" placeholder="{cfg["DEFAULT_WEIGHTS"].get(d, 1)}"></label>""" for d in cfg["SCORE_DIMS"])
     return f"""<form id="cv-cat-f" class="cv-form" onsubmit="return false">
-               <div class="row" style="flex-wrap:wrap"><label class="cv-dim">Task <select name="preset" class="module-select">{sel("preset", presets, "instruct")}</select></label>{txt("words", "Words", "e.g. qwen3.5", "searched on the Hub (with the task's own queries)")}<label class="cv-dim">Rank for <select name="machine" class="module-select">{sel("machine", mach)}</select></label></div>
+               <div class="row" style="flex-wrap:wrap"><label class="cv-dim">Task <select name="preset" class="module-select">{sel("preset", presets, next(iter(cfg["TASK_PRESETS"])))}</select></label>{txt("words", "Words", "e.g. qwen3.5 4b q8, or a name whole: Qwen3.5-4B-Q8_0", "any order, any case; a name typed whole is split at - / : and searched whole, then shorter; quant words (q8, Q4_K_M, bf16) choose the quants shown")}<label class="cv-dim">Rank for <select name="machine" class="module-select">{sel("machine", mach)}</select></label></div>
                <div class="row" style="flex-wrap:wrap">{num("min_params", "Params from (B)", "1", "smallest size kept, billions of parameters")}{num("max_params", "to", "35", "largest size kept")}{num("ctx", "Context (tokens)", "16384", "the context the model must fit with: adds its cache to the memory needed")}{num("min_tps", "At least t/s", "1", "on the machine ranked for; not applied while its speed is not measured")}{num("target_tps", "Target t/s", "8", "the speed the speed score is judged against")}<label class="cv-dim" title="{C._esc("; ".join(f"{k}: {x}" for k, x in C.AV.catalog.CURVES.items()))}">Past the target <select name="curve" class="module-select">{sel("curve", [(k, k) for k in C.AV.catalog.CURVES], "cap")}</select></label><label class="cv-dim" title="quants below this quality are left out before ranking">Lowest quant <select name="min_quant" class="module-select">{sel("min_quant", quants, "Q3_K_M")}</select></label></div>
                <details class="sec"><summary class="cv-dim">Words to require or exclude, how much is read, weights</summary>
                <div class="row" style="flex-wrap:wrap">{txt("must", "Must contain all", "instruct, chat", "comma-separated, over the repository name and its tags")}{txt("any", "Must contain any", "creative, roleplay", "comma-separated")}{txt("exclude", "Exclude", "vision, embed, base", "comma-separated")}{txt("extra", "Extra Hub query", "", "one more search on the Hub")}</div>
