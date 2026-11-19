@@ -1,6 +1,8 @@
 """resources_view.py - Asio's view of the resources (Aviary's resources.py): every machine's parts and the path to it, every distinct model with where its copies are, and each figure as stated beside measured. Tests run from here (the characterizer) and fill the measured side.
 Part of Corvid, loaded beside corvid.py (_beside); C is the live view of corvid's globals."""
-import asyncio
+import json, asyncio
+from pathlib import PurePosixPath
+from urllib.parse import urlsplit, unquote
 
 C = None
 PULLS = set()   # pulls under way: the event loop holds its tasks only weakly
@@ -9,7 +11,7 @@ TESTS = {}   # provider id -> {"running": bool, "notes": [...], "result": {...}}
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({"corvid_res_sync": [_h_sync], "corvid_res_test": [_h_test], "corvid_res_test_all": [_h_test_all], "corvid_res_copy": [_h_copy], "corvid_res_remove": [_h_remove], "corvid_res_pull": [_h_pull]})
+    C.IM.scripts.update({"corvid_res_sync": [_h_sync], "corvid_res_test": [_h_test], "corvid_res_test_all": [_h_test_all], "corvid_res_copy": [_h_copy], "corvid_res_remove": [_h_remove], "corvid_res_pull": [_h_pull], "corvid_res_dl": [_h_dl], "corvid_res_dl_rm": [_h_dl_rm], "corvid_res_naming": [_h_naming]})
 
 # --- Figures as text ---
 
@@ -155,18 +157,21 @@ async def p_models(c) -> str:
         if not (src := next((x["grp"] for x in m["copies"] if kinds_of.get(x["grp"]) == "machine"), "")): return """<td class="cv-dim" title="Held only by a server that keeps its own files: it cannot send them from here">-</td>"""
         give = lambda label, move: C._btn(label, "res_copy", "ui-btn cv-small", face=c.face["id"], mid=m["id"], src=src, dst=g["id"], move="1" if move else "", confirm=f"""{"Move" if move else "Copy"} it from {names.get(src, src)} to {g["name"]}?{" It is removed from " + names.get(src, src) + " once the copy is checked." if move else ""}""", title=f"""Sent straight from {names.get(src, src)}; checked by size and header once there""")
         return f"""<td class="cv-dim">- {give("copy here", False)}{give("move here", True)}</td>"""
-    def row(m):
+    rules = R.naming()
+    named = sorted(((R.name_of(min(cp["name"] for cp in m["copies"]), m["facts"], rules), m) for m in ms), key=lambda x: (x[0][0], x[0][1], x[1]["size"]))
+    def row(i, bv, m):
         nm = sorted({cp["name"] for cp in m["copies"]})
         kinds = sorted({k for n in nm for k in does.get(n, [])})
-        return f"""<tr><td class="mono" style="overflow-wrap:anywhere">{C._esc(", ".join(nm))}</td><td class="cv-dim">{C._esc(", ".join(kinds) or "-")}</td><td>{_num(round(m["size"] / 1e9, 1), "GB")}</td>{"".join(cell(m, g) for g in machines)}</tr>"""
+        first = i == 0 or named[i - 1][0][0] != bv[0]
+        return f"""<tr{' class="cv-group"' if first and i else ""}><td class="mono"><b>{C._esc(bv[0]) if first else ""}</b></td><td class="mono">{C._esc(bv[1] or "-")}</td><td class="mono cv-dim" style="overflow-wrap:anywhere">{C._esc(", ".join(nm))}</td><td class="cv-dim">{C._esc(", ".join(kinds) or "-")}</td><td>{_num(round(m["size"] / 1e9, 1), "GB")}</td>{"".join(cell(m, g) for g in machines)}</tr>"""
     poll = f"""<div id="cv-res-tests" hx-get="{C._P}/res_tests" hx-trigger="load, every 3s" hx-swap="innerHTML"></div>""" if TESTS else ""
-    head = f"""<tr><th>model (names it has)</th><th>does</th><th>size</th>{"".join(f"<th>{C._esc(g['name'])}</th>" for g in machines)}</tr>"""
+    head = f"""<tr><th title="the base name: files of one model in other quantizations are together">model</th><th title="quantization: the file header's, the server's, or the name's">variant</th><th>names it has</th><th>does</th><th>size</th>{"".join(f"<th>{C._esc(g['name'])}</th>" for g in machines)}</tr>"""
     servers = [g for g in machines if g["kind"] == "server"]
     pulls = "".join(f"""<form class="row" style="flex-wrap:wrap" onsubmit="return false" id="cv-pull-{n}"><span class="cv-key">{C._esc(g["name"])}</span><input name="model" class="module-select" placeholder="model name, as its registry names it" title="For example qwen3:8b. The server fetches it itself, from the registry it is set to use (an outside server unless it was pointed elsewhere).">{C._btn("Pull", "res_pull", "ui-btn cv-small", face=c.face["id"], grp=g["id"], include=f"#cv-pull-{n}")}<span class="cv-dim">or on that machine: <span class="mono">ollama pull &lt;name&gt;</span> | <span class="mono">ollama rm &lt;name&gt;</span></span></form>""" for n, g in enumerate(servers)) if admin else ""
     limits = f"""<div class="sec">Servers that are not nodes</div>{C._dim("They list their models and run them; from here a model can be removed or pulled. They do not say where their files are, so nothing is copied to or from them, and their memory and loading are their own.")}{pulls}""" if servers else ""
     return f"""{poll}<div class="row">{C._btn("Read the machines again", "res_sync", face=c.face["id"], title="Asks every machine for its models now")}<span class="grow"></span></div>
                {C._dim("Every model the machines hold, and where each copy is. A model is one file however many names it has. Which machine runs a piece of work is chosen when the work starts, among the machines that hold the model; who may use which is set under Access.")}
-               <div class="scroll-pane"><table class="cv-tbl">{head}{"".join(row(m) for m in sorted(ms, key=lambda m: sorted(cp["name"] for cp in m["copies"])[:1])) or '<tr><td class="cv-dim">no models listed yet: Read the machines again</td></tr>'}</table></div>{limits}"""
+               <div class="scroll-pane"><table class="cv-tbl">{head}{"".join(row(i, bv, m) for i, (bv, m) in enumerate(named)) or '<tr><td class="cv-dim">no models listed yet: Read the machines again</td></tr>'}</table></div>{limits}{await downloads_html(c.face["id"]) if admin else ""}{_naming_form(c.face["id"], rules) if admin else ""}"""
 
 async def _h_copy(request, payload, imr):
     """A copy (or a move: copy, check, then remove where it was) in the background, followed on this page."""
@@ -241,3 +246,70 @@ async def _h_test_all(request, payload, imr):
         for p in ps: await (_run(p, [q["id"] for q in ps], bool(payload.get("models"))) if ids else _run(p))
     asyncio.create_task(go())
     return await C._refresh(request, imr, payload["face"], C._note(f"""Testing {len(ps)} machine(s) one after another: this page follows them."""))
+
+# --- Downloads onto nodes (their downloads program: asset kind "download") ---
+
+async def _dl_nodes() -> list:
+    """[(group, provider, its downloads or None when the program is not active there, error)] for every node."""
+    async def one(g):
+        p = _p(g["provider"])
+        try:
+            if "download" not in (await C.PROV.manage(p, "GET")).get("kinds", {}): return (g, p, None, "")
+            return (g, p, (await C.PROV.manage(p, "GET", "download"))["assets"], "")
+        except C.PROV.ProviderError as e: return (g, p, None, str(e))
+    return await asyncio.gather(*(one(g) for g in C.AV.resources.groups() if g["kind"] == "machine"))
+
+def _dl_row(face_id: str, g: dict, p: dict, d: dict) -> str:
+    bar = f"""<progress max="{d["size"]}" value="{d["got"]}" style="width:8em"></progress> {d["got"] / 1e9:.2f} of {d["size"] / 1e9:.2f} GB""" if d.get("live") and d.get("size") else C._esc(d["status"])
+    again = C._btn("continue", "res_dl", "ui-btn cv-small", face=face_id, pid=p["id"], name=d["name"], url=d["url"], location=d["location"], folder=d["folder"], title="Asks for it again: it continues from where it stopped") if not d.get("live") and d["status"] not in ("here",) else ""
+    rm = C._btn("stop and delete" if d.get("live") else "delete", "res_dl_rm", "ui-btn cv-small cv-danger", face=face_id, pid=p["id"], name=d["name"], confirm=f"""Delete {d["name"]} from {g["name"]} ({d["path"]})? The file this download brought is removed{", and the download stopped" if d.get("live") else ""}.""")
+    return f"""<tr><td>{C._esc(g["name"])}</td><td class="mono" style="overflow-wrap:anywhere" title="{C._esc(d["url"])}">{C._esc(d["name"])}</td><td class="mono cv-dim">{C._esc(d["location"])}/{C._esc(d["folder"])}</td><td>{bar}</td><td>{again}{rm}</td></tr>"""
+
+async def downloads_html(face_id: str) -> str:
+    """Bringing a file onto a node from an address, and every download the nodes hold, followed every 3 s while one is under way."""
+    nodes = await _dl_nodes()
+    on, off = [(g, p) for g, p, ds, _ in nodes if ds is not None], [(g, e) for g, p, ds, e in nodes if ds is None]
+    live = any(d.get("live") or d["status"] == "starting" for _, _, ds, _ in nodes for d in ds or [])
+    rows = "".join(_dl_row(face_id, g, p, d) for g, p, ds, _ in nodes for d in ds or [])
+    poll = f"""hx-get="{C._P}/downloads?face={C.quote(face_id)}" hx-trigger="every 3s" hx-swap="outerHTML" """ if live else ""
+    opts = "".join(f"""<option value="{C._esc(p["id"])}">{C._esc(g["name"])}</option>""" for g, p in on)
+    form = f"""<form id="cv-dl-f" class="row" style="flex-wrap:wrap" onsubmit="return false"><select name="pid" class="module-select">{opts}</select><input name="url" class="module-select grow" placeholder="https://huggingface.co/<owner>/<repository>/resolve/main/<file>.gguf" title="The file itself. The Catalog (Asio) finds models and fills this in with Get."><input name="name" class="module-select" placeholder="name there (the file's own)" title="Empty: the file's name in the address"><input name="location" class="module-select" style="width:8em" value="text_models" title="One of the machine's places: text_models, image_models, audio_models, models"><input name="folder" class="module-select" style="width:8em" value="gguf_local" title="The folder inside it the program looks in: gguf_local for GGUF models"><input name="token" type="password" class="module-select" style="width:8em" placeholder="access token" title="Only for a repository that asks for one: used for this download, not kept">{C._btn("Download", "res_dl", "ui-btn", face=face_id, include="#cv-dl-f")}</form>""" if on else ""
+    why = "; ".join(f"""{g["name"]}: {"not reached - " + e if e else "its downloads program is not active (Settings, Machines, " + g["name"] + ", its programs: activate downloads)"}""" for g, e in off)
+    table = f"""<div class="scroll-pane"><table class="cv-tbl"><tr><th>machine</th><th>file</th><th>into</th><th>state</th><th></th></tr>{rows}</table></div>""" if rows else ""
+    return f"""<div id="cv-dl" {poll}><div class="sec">Bring a model onto a machine</div>{C._dim("The machine fetches the file itself from the address (an outside server: the address given, nothing else), continuing a download that stopped; nothing that exists is replaced. Ollama servers fetch their own: Pull, above.")}{form}{C._dim(C._esc(why))}{table}</div>"""
+
+def _dl_name(url: str) -> str: return unquote(PurePosixPath(urlsplit(url).path).name)
+
+async def _h_dl(request, payload, imr):
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin downloads onto machines.", True), "cv-msg")
+    url = str(payload.get("url") or "").strip()
+    name = str(payload.get("name") or "").strip() or _dl_name(url)
+    if not (url and payload.get("pid")): return imr.oob(C._note("Give the address of the file and the machine.", True), "cv-msg")
+    try: await C.PROV.manage(_p(payload["pid"]), "PUT", "download", name, {"url": url, **{k: str(payload.get(k) or "").strip() for k in ("location", "folder", "token") if str(payload.get(k) or "").strip()}})
+    except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
+    return _both(imr, C._note(f"Downloading {name}: its progress shows below."), await downloads_html(payload["face"]))
+
+async def _h_dl_rm(request, payload, imr):
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin deletes downloads.", True), "cv-msg")
+    try: await C.PROV.manage(_p(payload["pid"]), "DELETE", "download", payload["name"], query="?confirm=1")
+    except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
+    return _both(imr, C._note(f"""Deleted {payload["name"]}."""), await downloads_html(payload["face"]))
+
+def _both(imr, note: str, dl: str):
+    imr.oob(note, "cv-msg")
+    return imr.oob(dl, "cv-dl", swap="outerHTML")
+
+# --- Naming rules (Aviary resources.py NAMING) ---
+
+def _naming_form(face_id: str, rules: dict) -> str:
+    shown = json.dumps({k: v for k, v in rules.items() if k != "_doc"}, indent=1)
+    return f"""<details class="sec"><summary class="cv-dim">Advanced: how models are named</summary>{C._dim(C._esc(rules["_doc"]) + " prefixes: taken off the front; owner: true drops the part before the last /; drop: words taken out anywhere (any case); lower: base names in lower case; names: one name set exactly, e.g. {&quot;bge-m3:latest&quot;: {&quot;base&quot;: &quot;bge-m3&quot;, &quot;variant&quot;: &quot;F16&quot;}}.")}<form id="cv-naming-f" onsubmit="return false"><textarea name="rules" class="module-select mono" rows="10" style="width:100%">{C._esc(shown)}</textarea>{C._btn("Save the naming rules", "res_naming", face=face_id, include="#cv-naming-f")}</form></details>"""
+
+async def _h_naming(request, payload, imr):
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin changes the naming rules.", True), "cv-msg")
+    try: rules = json.loads(payload.get("rules") or "{}")
+    except json.JSONDecodeError as e: return imr.oob(C._note(f"Not saved: the rules are not JSON ({e}).", True), "cv-msg")
+    if not isinstance(rules, dict): return imr.oob(C._note("Not saved: the rules are one JSON object.", True), "cv-msg")
+    if bad := [k for k in rules if k not in C.AV.resources.naming()]: return imr.oob(C._note(f"""Not saved: unknown keys {", ".join(bad)}.""", True), "cv-msg")
+    C.AV.resources.set_naming(rules)
+    return await C._refresh(request, imr, payload["face"], C._note("Naming rules saved."))

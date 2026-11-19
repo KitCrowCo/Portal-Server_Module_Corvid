@@ -5,7 +5,7 @@ import re, json
 C = None
 
 def _model_body_field():
-    return C.BI.SettingField("model_body", "Request defaults per model", "json", advanced=True, hint='Fields sent with every request for a model on this connection, by model name or pattern (* and ?), first match used. What a request sets itself wins; options are merged. Example, to keep one model off this machine\'s GPU (Ollama: num_gpu is the number of layers on the GPU): {"qwen3.5*": {"options": {"num_gpu": 0}}}')
+    return C.BI.SettingField("model_body", "Request defaults per model", "json", advanced=True, hint='Fields sent with every request for a model on this connection, by pattern, first match used. Case does not matter; a pattern without * or ? matches anywhere in the model\'s name ("qwen3.5" matches "hf.co/unsloth/Qwen3.5-4B-GGUF:Q8_0"), one with them must match the whole name. What a request sets itself wins; options are merged. Example, to keep a model off this machine\'s GPU (Ollama: num_gpu is the number of layers on the GPU): {"qwen3.5": {"options": {"num_gpu": 0}}}')
 
 def _provider_form(face_id: str, p: dict = None) -> str:
     key_hint = "A Magpie node: its own key, the admin key it showed when it was installed or another key made on that node. Another server: its API key, if it asks for one."
@@ -55,7 +55,7 @@ async def _h_provider_save(request, payload, imr):
     key = (payload.get("key") or "").strip() if (payload.get("key_replace") or not old.get("key")) else old["key"]   # a stored key changes only when asked to (the box), so a changed address or name keeps it
     try: mb = C._group([_model_body_field()]).parse(payload).get("model_body") or {}
     except C.BI.SettingsError as e: return imr.oob(C._note(f"Request defaults per model: {e}", True), "cv-msg")
-    if not isinstance(mb, dict) or not all(isinstance(v, dict) for v in mb.values()): return imr.oob(C._note('Request defaults per model: a JSON object of model name or pattern -> request fields, e.g. {"qwen3.5*": {"options": {"num_gpu": 0}}}', True), "cv-msg")
+    if not isinstance(mb, dict) or not all(isinstance(v, dict) for v in mb.values()): return imr.oob(C._note('Request defaults per model: a JSON object of model name or pattern -> request fields, e.g. {"qwen3.5": {"options": {"num_gpu": 0}}}', True), "cv-msg")
     C.AV.lib.save("provider", {**{k: v for k, v in old.items() if k not in ("modified", "by", "speaks", "model_body")}, "id": old.get("id") or C._slug(payload["name"]), "name": payload["name"].strip(), "url": C.PROV.address(payload["url"]), "key": key, **({"speaks": payload["speaks"]} if payload.get("speaks") else {}), **({"model_body": mb} if mb else {})}, by=C._user(request))
     C._recheck()
     return await C._refresh(request, imr, payload["face"], C._note(f"""Saved {payload["name"]}."""))
