@@ -75,6 +75,16 @@
    ]
   },
   {
+   "id": "spread",
+   "name": "Spread work",
+   "main": [
+    {
+     "panel": "spread",
+     "title": "Work spread over machines: pools and how much background work may use"
+    }
+   ]
+  },
+  {
    "id": "models",
    "name": "Models",
    "main": [

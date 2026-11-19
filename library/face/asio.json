@@ -89,6 +89,16 @@
    ]
   },
   {
+   "id": "catalog",
+   "name": "Catalog",
+   "main": [
+    {
+     "panel": "catalog",
+     "title": "Models outside: search, compare, fit on each machine, download"
+    }
+   ]
+  },
+  {
    "id": "report",
    "name": "Report",
    "main": [
