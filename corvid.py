@@ -894,7 +894,15 @@ def init_module(env: dict):
     CM = BI.ChatManager(**CM_OPTS)
     IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"run_form": _h_run_form, "run_edit": _h_run_edit, "run_draft": _h_run_draft, "run_setup": _h_run_setup, "run_start": _h_run_start, "run_go": _h_run_go, "run_stop": _h_run_stop, "run_view": _h_run_view, "run_decide": _h_run_decide, "review": _h_review, "pin": _h_pin, "talk_new": _h_talk_new, "talk_del": _h_talk_del, "stop": _h_stop, "msg_delete": _h_msg_delete, "msg_retry": _h_msg_retry, "msg_edit_form": _h_msg_edit_form, "msg_edit_save": _h_msg_edit_save, "msg_docx": _h_msg_docx, "param_save": _h_param_save, "talk_pipe": _h_talk_pipe, "talk_mode": _h_talk_mode, "mode_save": _h_mode_save, "run_remove": _h_run_remove, "run_again": _h_run_again}.items()})
     for mod in BESIDE.values(): mod.init(_Live())
+    env["register_service"]("corvid", {"run_setup": run_setup})   # other tools start a saved set-up (Git Manager's sync after a pull: the code knowledge group brought up to date)
     print(f"""[corvid] ready | faces: {[f["id"] for f in _faces()]}""")
+
+async def run_setup(setup: str) -> str:
+    """Starts a saved set-up (library kind "setup": a pipeline with its inputs and role choices) as its owner, with what the portal allows that owner by default; answers the run id. For hooks and schedules, where no one is asking in a page."""
+    s = AV.lib.get("setup", setup)
+    pl = AV.lib.get("pipeline", s["pipeline"])
+    rid = await AV.start(pl, {**{k: v.get("default") for k, v in (pl.get("params") or {}).items() if "default" in v}, **(s.get("inputs") or {})}, owner=s.get("owner", ""), pins=s.get("pins") or {}, may=[w for w in _LIMITS if AV.allows(w, s.get("owner", ""), False)])
+    return f"""started {s.get("name") or setup} (run {rid})"""
 
 CSS = """
 .cv{font-size:.8rem;padding:.3rem .5rem}.cv-sec{border:var(--border-thick) solid var(--border);border-radius:var(--radius);padding:.4rem .55rem;margin:.4rem 0;background:var(--surface)}
