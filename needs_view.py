@@ -52,8 +52,8 @@ async def p_needs(c) -> str:
             body += f"""<tr><th colspan="5">{C._esc(group or "other")}</th></tr>"""
         body += row(pl, r, need, g, pl["id"] not in seen)
         seen.add(pl["id"])
-    head = """<tr><th>pipeline</th><th>need (its name there)</th><th>capabilities</th><th>would use now, and why</th><th title="optional: set under Defaults and limits">default or limit</th></tr>"""
-    top = f"""<div class="row">{C._btn("Ask again", "needs_again", face=c.face["id"], title="Placement is asked again for every need (otherwise at most every 15 s)")}{C._btn("Defaults and limits", "open_tab", id=c.face["id"], view="defaults", title="Optional: narrow what a need may use (a default model, a pool, a case)")}<span class="grow"></span></div>"""
+    head = """<tr><th>pipeline</th><th>need (its name there)</th><th>capabilities</th><th>would use now, and why</th><th title="optional: set under To be deleted">default or limit</th></tr>"""
+    top = f"""<div class="row">{C._btn("Ask again", "needs_again", face=c.face["id"], title="Placement is asked again for every need (otherwise at most every 15 s)")}{C._btn("Defaults and limits", "open_tab", id=c.face["id"], view="tbd", title="Optional: narrow what a need may use (a default model, a pool, a case)")}<span class="grow"></span></div>"""
     again = C.BESIDE["status_view"]._again(c, 2) if any(g.get("asking") or g.get("pending") for g in got) else ""   # while any is being placed, the panel draws itself again
     return f"""<div {again}>{top}{C._dim("Nothing here has to be set. When work starts, each need is placed over everything that can do it, as things stand then: what fits, one already running first, then the faster as measured. A default or limit only narrows that. This is what placement would answer now, for you.")}{C._unreached(await C._offers())}<div class="scroll-pane"><table class="cv-tbl">{head}{body}</table></div></div>"""
 

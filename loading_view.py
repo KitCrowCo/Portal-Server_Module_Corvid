@@ -18,10 +18,10 @@ def _program(sv: dict) -> str:
     model = sv.get("model") or ""
     return f"""<tr><td class="mono">{C._esc(sv["name"])}</td><td class="mono cv-dim">{C._esc(model)}</td><td>{held}</td><td>{C._esc(when)}</td></tr>"""
 
-async def row(p: dict) -> str:
-    """A machine's loading rules and its running programs, as it answers now."""
+async def row(p: dict, face: str = "") -> str:
+    """A machine's loading rules and its running programs, as it answers now. The section starts closed; while it is asked again, only its inside is redrawn (not the section), so an open one stays open."""
     a, b = await C.MACHINES._heard(p, "status", "/control/status"), await C.MACHINES._heard(p, "knobs", "/knobs")
-    poll = f"""hx-get="{C._P}/loading?pid={C.quote(p["id"])}" hx-trigger="every 2s" hx-swap="outerHTML" """ if a["asking"] or b["asking"] else ""
+    poll = f"""hx-get="{C._P}/loading?pid={C.quote(p["id"])}&amp;face={C.quote(face)}" hx-trigger="every 2s" hx-swap="innerHTML" """ if a["asking"] or b["asking"] else ""
     if a["value"] is None or b["value"] is None:
         e = a["error"] or b["error"]
         word = ("chip", "being asked ...") if not e else ("chip cv-dim", "answers, without loading rules (an older Magpie, or not Magpie)") if "answered 404" in e else ("chip cv-bad", "not answering")
@@ -31,13 +31,14 @@ async def row(p: dict) -> str:
     rules = "".join(f"""<tr><td>{C._esc(knobs[k].get("label") or k)}</td><td class="mono">{said(k) or "-"}</td><td class="cv-dim">{"set" if knobs[k].get("value") is not None else "the node's own"}</td></tr>""" for k in RULES if k in knobs)
     progs = [s for s in st.get("services") or [] if s.get("pid")]
     mem = st.get("memory") or {}
-    return f"""<details class="cv-machine" open {poll}><summary><b>{C._esc(p.get("name") or p["id"])}</b> <span class="chip {"cv-ok" if not a["error"] else "cv-dim"}">{"answering" if not a["error"] else "not reached now"}</span> <span class="cv-dim">{C.MACHINES._as_of(a)}</span> <span class="cv-dim">{len(progs)} program(s) up | {mem.get("ram_avail_gb", "?")} of {mem.get("ram_total_gb", "?")} GB free</span></summary>
-               <table class="cv-tbl"><tr><th>running</th><th>model</th><th>holds</th><th>now, and when it stops</th></tr>{"".join(_program(s) for s in progs) or '<tr><td colspan="4" class="cv-dim">nothing running</td></tr>'}</table>
-               <table class="cv-tbl"><tr><th>rule</th><th>now</th><th></th></tr>{rules or '<tr><td class="cv-dim">this machine names no loading rules (older Magpie)</td></tr>'}</table>
-               <div class="row">{C._btn("Change these rules", "knobs_form", pid=p["id"], title="The machine's own settings form: kept loaded, run alone, stop after idle by program, and the rest")}</div><div id="cv-knobs-{p["id"]}"></div></details>"""
+    return f"""<details class="cv-machine"><summary><b>{C._esc(p.get("name") or p["id"])}</b> <span class="chip {"cv-ok" if not a["error"] else "cv-dim"}">{"answering" if not a["error"] else "not reached now"}</span> <span class="cv-dim">{C.MACHINES._as_of(a)}</span> <span class="cv-dim">{len(progs)} program(s) up | {mem.get("ram_avail_gb", "?")} of {mem.get("ram_total_gb", "?")} GB free</span></summary>
+                <div {poll}>
+                <table class="cv-tbl"><tr><th>running</th><th>model</th><th>holds</th><th>now, and when it stops</th></tr>{"".join(_program(s) for s in progs) or '<tr><td colspan="4" class="cv-dim">nothing running</td></tr>'}</table>
+                <table class="cv-tbl"><tr><th>rule</th><th>now</th><th></th></tr>{rules or '<tr><td class="cv-dim">this machine names no loading rules (older Magpie)</td></tr>'}</table>
+                <div class="row">{C._btn("Change these rules", "knobs_form", face=face, pid=p["id"], title="The machine's own settings form: kept loaded, run alone, stop after idle by program, and the rest")}</div><div id="cv-knobs-{p["id"]}"></div></div></details>"""
 
 async def p_loading(c) -> str:
     """Every machine's loading rules and running programs, each drawn when it answers."""
     ps = [p for p in C.AV.lib.list("provider") if not p.get("speaks")]
-    places = "".join([await row(p) for p in ps])   # each from what it last said: drawn at once, asking for itself while it is asked again
+    places = "".join([await row(p, c.face["id"]) for p in ps])   # each from what it last said: drawn at once, asking for itself while it is asked again
     return f"""{C._dim("How each machine loads and frees memory. A program starts when work needs it; it stops when it has been idle for its time, or earlier when other work needs the memory - unless it is kept loaded. What a run will do (load, make way, wait) is in Settings > Needs, under each need.")}{places or C._dim("No machines yet.")}"""
