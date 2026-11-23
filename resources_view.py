@@ -30,6 +30,10 @@ def _busy(figs: dict, key: str, unit: str) -> str:
     mark = f""" <span class="chip cv-mid" title="{C._esc(b.get("source") or "")}">&#x26A0; {_num(b["stated"], unit)} while busy</span>""" if b.get("stated") is not None else ""
     return _fig(figs.get(key), unit) + mark
 
+def _reached(machine: str, parts: list) -> str:
+    """The servers a machine passes work on to (its remote sources: an Ollama on another computer), each a resource reached through it: their machines are not measured, what they hold loaded is in Now."""
+    return "".join(f"""<tr><td class="cv-dim">&#x21B3; {C._esc(p["name"])}</td><td colspan="8" class="cv-dim">a server {C._esc(machine)} passes work on to: {C._esc(p["attrs"].get("url") or "")}{" | Ollama " + C._esc(p["attrs"]["version"]) if p["attrs"].get("version") else ""} | {p["attrs"].get("models") or 0} model(s){" | " + C._esc(p["attrs"]["error"]) if p["attrs"].get("error") else ""}. Its machine is not measured (nothing of Magpie runs there); what it holds loaded and what is sent there now are in Now.</td></tr>""" for p in parts if p["kind"] == "source")
+
 def _gpus(parts: list) -> str:
     """Each graphics processor under the memory: its own memory, or for one that shares the system's (an iGPU) the part set aside for it and how much more it may map (GTT) - both are the same RAM."""
     def one(a):
@@ -86,8 +90,9 @@ async def p_resources(c) -> str:
     figs, provs = R.figures(prefix=True), {p["id"]: p for p in C.AV.lib.list("provider")}
     machines, servers = [g for g in R.groups() if g["kind"] == "machine"], [g for g in R.groups() if g["kind"] == "server"]
     def sline(g):   # a server that does not speak the node contract (an Ollama) is a resource too: what it holds is known, its machine is not
-        n = len([1 for m in R.models() for cp in m["copies"] if cp["grp"] == g["id"]])
-        return f"""<tr><td><b>{C._esc(g["name"])}</b></td><td colspan="8" class="cv-dim">a server that speaks {C._esc((provs.get(g.get("provider") or g["id"]) or {}).get("speaks") or "its own language")}, not Magpie: it says nothing of its machine (threads, memory, disks) and is not tested here. It holds {n} model(s) (below); what it has loaded is in Now. A Magpie on that machine would measure it.</td></tr>"""
+        n, files = len([1 for m in R.models() for cp in m["copies"] if cp["grp"] == g["id"]]), next((p["attrs"].get("count") for p in R.parts(g["id"]) if p["kind"] == "files"), None)
+        holds = f"""{files} file(s) of its own (assets, not models: they are not listed with the models)""" if files is not None else f"""{n} model(s) (below); what it has loaded is in Now"""
+        return f"""<tr><td><b>{C._esc(g["name"])}</b></td><td colspan="8" class="cv-dim">a server that speaks {C._esc((provs.get(g.get("provider") or g["id"]) or {}).get("speaks") or "its own language")}, not Magpie: it says nothing of its machine (threads, memory, disks) and is not tested here. It holds {holds}. A Magpie on that machine would measure it.</td></tr>"""
     def mline(g):
         gid, parts = g["id"], R.parts(g["id"])
         cpu, ram = figs.get(f"{gid}/cpu", {}), figs.get(f"{gid}/ram", {})
@@ -96,7 +101,7 @@ async def p_resources(c) -> str:
         t = TESTS.get(gid, {})
         test = f"""<span class="cv-dim">{C._esc(t["notes"][-1] if t.get("notes") else "testing ...")}</span>""" if t.get("running") else C._btn("Test", "res_test", "ui-btn cv-small", face=c.face["id"], pid=gid, title="Measures the machine (processor, memory, disk), the path to it from this portal and to each other machine, and each chat model on it (speed, and memory held once loaded). Models load one after another; work running there waits its turn.") if admin and gid in provs else ""
         clear = C._btn("&#x2715; results", "res_forget", "ui-btn cv-small", face=c.face["id"], grp=gid, confirm=f"""Clear the test results of {g["name"]} (the machine, its models' speeds there, its paths)? What it says of itself stays; the next Test starts them again.""", title="Clears its measured figures, for results taken before a change that made them wrong") if admin else ""
-        return f"""<tr><td><b>{C._esc(g["name"])}</b></td><td>{_fig(cpu.get("threads"))}</td><td>{_fig(cpu.get("cpu_mb_s_all"), "MB/s")}</td><td>{_fig(ram.get("total_gb"), "GB")}{_gpus(parts)}</td><td>{_busy(ram, "mem_gb_s", "GB/s")}</td><td>{_fig(figs.get(f"{gid}/storage/models", {}).get("disk_read_gb_s"), "GB/s")}</td><td>{_fig(link.get("to_mb_s"), "MB/s")} / {_fig(link.get("from_mb_s"), "MB/s")}{" | " + _fig(link.get("rtt_ms"), "ms") if link.get("rtt_ms") else ""}</td><td class="cv-dim">{store}</td><td>{test}{clear}</td></tr>"""
+        return f"""<tr><td><b>{C._esc(g["name"])}</b></td><td>{_fig(cpu.get("threads"))}</td><td>{_fig(cpu.get("cpu_mb_s_all"), "MB/s")}</td><td>{_fig(ram.get("total_gb"), "GB")}{_gpus(parts)}</td><td>{_busy(ram, "mem_gb_s", "GB/s")}</td><td>{_fig(figs.get(f"{gid}/storage/models", {}).get("disk_read_gb_s"), "GB/s")}</td><td>{_fig(link.get("to_mb_s"), "MB/s")} / {_fig(link.get("from_mb_s"), "MB/s")}{" | " + _fig(link.get("rtt_ms"), "ms") if link.get("rtt_ms") else ""}</td><td class="cv-dim">{store}</td><td>{test}{clear}</td></tr>{_reached(g["name"], parts)}"""
     head = """<tr><th>machine</th><th>threads</th><th title="SHA-256 hashing on every thread at once, in MB of data hashed per second: a rough comparison of the machines' integer speed. Not the arithmetic models use, and not a memory figure.">processor (hashing)</th><th>memory</th><th title="Copying between two buffers on up to 8 threads, read and written counted both (as STREAM counts): roughly half to two thirds of the memory's rated peak. Work running there at the time (a loaded model answering) shares the bus and makes it read low: such a result is marked and kept apart.">memory rate (copy)</th><th>disk read (models)</th><th>path from / to this portal | round trip</th><th>storage free / total</th><th></th></tr>"""
     ms = R.models()
     def speed(m, g):

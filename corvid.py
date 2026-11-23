@@ -983,11 +983,15 @@ async def run_setup(setup: str) -> str:
     return f"""started {s.get("name") or setup} (run {rid})"""
 
 KEEP_OPEN_JS = """
-if (!window.cvKeepOpen) {   /* a panel redrawn on its own (polling, an answer) keeps each <details id=...> opened or closed as the person left it */
+if (!window.cvKeepOpen) {   /* each <details id=...> stays opened or closed as the person left it, however it is drawn again (a poll, an answer, an out-of-band swap, a whole region): the choice is kept when the person makes it (a click on its summary, keyboard included) and before anything is swapped out, and put back on everything htmx inserts (htmx:load) and once it settles. Toggle events are not used: a details drawn open fires one too. */
     window.cvKeepOpen = {};
-    document.body.addEventListener('htmx:beforeSwap', function(e){ var t = e.detail.target; if (t && t.querySelectorAll) t.querySelectorAll('details[id]').forEach(function(d){ window.cvKeepOpen[d.id] = d.open; }); });
-    document.body.addEventListener('htmx:oobBeforeSwap', function(e){ var t = e.detail.target; if (t && t.querySelectorAll) t.querySelectorAll('details[id]').forEach(function(d){ window.cvKeepOpen[d.id] = d.open; }); });
-    document.body.addEventListener('htmx:afterSettle', function(){ document.querySelectorAll('details[id]').forEach(function(d){ if (d.id in window.cvKeepOpen) d.open = window.cvKeepOpen[d.id]; }); });
+    var keep = function(root){ if (root && root.querySelectorAll) root.querySelectorAll('details[id]').forEach(function(d){ window.cvKeepOpen[d.id] = d.open; }); };
+    document.addEventListener('click', function(e){ var s = e.target.closest && e.target.closest('summary'), d = s && s.parentElement; if (d && d.tagName === 'DETAILS' && d.id) setTimeout(function(){ window.cvKeepOpen[d.id] = d.open; }, 0); }, true);
+    document.body.addEventListener('htmx:beforeSwap', function(e){ keep(e.detail.target); });
+    document.body.addEventListener('htmx:oobBeforeSwap', function(e){ keep(e.detail.target); });
+    window.cvRestoreOpen = function(root){ if (!root || !root.querySelectorAll) return; var all = Array.prototype.slice.call(root.querySelectorAll('details[id]')); if (root.matches && root.matches('details[id]')) all.push(root); all.forEach(function(d){ if (d.id in window.cvKeepOpen && d.open !== window.cvKeepOpen[d.id]) d.open = window.cvKeepOpen[d.id]; }); };
+    document.body.addEventListener('htmx:load', function(e){ window.cvRestoreOpen(e.detail.elt); });
+    document.body.addEventListener('htmx:afterSettle', function(){ window.cvRestoreOpen(document); });
 }
 /* What changed, said once for the whole page (_changed): every part whose data-tags names one of the tags (a whole kind like "machine", or one like "machine:n2"; "*" for all) asks for itself again with its own hx-get on the event cv-refresh. Parts know what they show; the server only says what changed. */
 window.cvChanged = window.cvChanged || function (tags) {

@@ -257,38 +257,75 @@ async def _update_noted(p: dict, src: dict, who: str) -> str:
     C._recheck(p["id"])
     return "updated" if after else "same"
 
+def _picked(v) -> list: return [x for x in (v if isinstance(v, list) else [v]) if x] if v else []   # a checkbox group arrives as a list, one ticked as a string
+
+async def _waited(p: dict, src: dict, who: str) -> str:
+    """One machine's update as a task of its own (UPDATES["doing"]), so the person can stop waiting for it: then "skipped" (it may still take the code - its own page says)."""
+    t = asyncio.create_task(_update_noted(p, src, who))
+    UPDATES["doing"][p["id"]] = (p.get("name") or p["id"], t)
+    try: return await t
+    except asyncio.CancelledError:
+        if p["id"] in UPDATES["skip"]:   # the person stopped waiting for this one; a stop of the whole update is not caught here
+            UPDATES["notes"].append(f"""{p.get("name") or p["id"]}: stopped waiting for it. If it had taken the new code it runs it once it starts again; Back to the version before is on its own page.""")
+            return "skipped"
+        raise
+    finally: UPDATES["doing"].pop(p["id"], None)
+
 async def _h_code_update_all(request, payload, imr):
-    """Every Magpie machine brought to the source in the background. First one machine at a time until one answers again with the new code (or already runs it): that shows the source starts. Then all the others at once. A machine that refuses or cannot be reached changes nothing and does not stop the others; one that takes the new code and does not come back stops the update while it is still the first (the source itself may be at fault), and is only noted once the source has been shown to start."""
+    """The chosen Magpie machines brought to the source in the background. With "test first": the chosen first machine alone, then (once it answers again with the new code, or already runs it) the others at once; a first that refuses, is out of reach or is skipped by the person hands "first" to the next in line. Without: all at once. A machine that refuses or cannot be reached changes nothing and does not stop the others; one that takes the new code and does not come back stops the update while it is the first (the source itself may be at fault). Each machine can be stopped waiting for, and the whole update stopped (UPDATES["task"]); what a machine already took stays (its page: Back to the version before)."""
     if not C._admin(request): return imr.oob(C._note("Only a portal admin updates the machines' Magpie.", True), "cv-msg")
     if UPDATES.get("running"): return imr.oob(C._note("An update of every machine is already under way: see its list on this page.", True), "cv-msg")
-    src, who, ps = _source(), C._user(request), [p for p in C.AV.lib.list("provider") if not p.get("speaks")]
+    every = {p["id"]: p for p in C.AV.lib.list("provider") if not p.get("speaks")}
+    chosen = [every[i] for i in _picked(payload.get("upd_m")) if i in every]
+    if not chosen: return imr.oob(C._note("Tick the machines to update.", True), "cv-msg")
+    first = next((p for p in chosen if p["id"] == payload.get("upd_first")), chosen[0])
+    src, who, test = _source(), C._user(request), str(payload.get("upd_test") or "") in ("1", "on", "true")
     UPDATES.clear()
-    UPDATES.update(running=True, notes=[f"""{len(ps)} machine(s) from {src["tool"]}: one first, then the rest together"""])
+    UPDATES.update(running=True, doing={}, skip=set(), notes=[f"""{len(chosen)} machine(s) from {src["tool"]}: {f"{first.get('name') or first['id']} first, then the rest together" if test else "all at once"}"""])
+    async def all_at_once(ps):
+        outcomes = await asyncio.gather(*(_waited(q, src, who) for q in ps))
+        UPDATES["notes"].append(f"""done{f", {outcomes.count('refused')} refused or out of reach (nothing changed on them: update them again later)" if outcomes.count("refused") else ""}{f", {outcomes.count('lost')} did not come back" if outcomes.count("lost") else ""}{f", {outcomes.count('skipped')} not waited for" if outcomes.count("skipped") else ""}""")
     async def go():
-        left = list(ps)
-        while left:
-            got = await _update_noted(left.pop(0), src, who)
-            if got == "lost":
-                UPDATES["notes"].append(f"""Stopped: the first machine to take this code did not come back with it. The {len(left)} not reached were left as they were.""")
-                break
-            if got in ("updated", "same"):
-                if left: UPDATES["notes"].append(f"""The source starts: the other {len(left)} together now.""")
-                outcomes = await asyncio.gather(*(_update_noted(q, src, who) for q in left))
-                refused, lost = outcomes.count("refused"), outcomes.count("lost")
-                UPDATES["notes"].append(f"""done{f", {refused} refused or out of reach (nothing changed on them: update them again later)" if refused else ""}{f", {lost} did not come back" if lost else ""}""")
-                break
-        else: UPDATES["notes"].append("done: no machine could be updated (each refused or was out of reach; nothing changed on any)")
-        UPDATES["running"] = False
+        try:
+            if not test: return await all_at_once(chosen)
+            left = [first, *(p for p in chosen if p is not first)]
+            while left:
+                got = await _waited(left.pop(0), src, who)
+                if got == "lost": return UPDATES["notes"].append(f"""Stopped: the first machine to take this code did not come back with it. The {len(left)} not reached were left as they were.""")
+                if got in ("updated", "same"):
+                    if left: UPDATES["notes"].append(f"""The source starts: the other {len(left)} together now.""")
+                    return await all_at_once(left)
+                if left: UPDATES["notes"].append(f"""{left[0].get("name") or left[0]["id"]} goes first now.""")
+            UPDATES["notes"].append("done: no machine could be tried first (each refused, was out of reach or was not waited for; nothing changed on those that refused)")
+        except asyncio.CancelledError: UPDATES["notes"].append("Stopped by hand: machines not reached yet were left as they were; one that had already taken the code keeps it.")
+        finally: UPDATES["running"] = False
     _TASKS.add(task := asyncio.create_task(go()))
+    UPDATES["task"] = task
     task.add_done_callback(_TASKS.discard)
-    return await C._refresh(request, imr, payload["face"], C._note("Updating every machine: the list on this page follows it."))
+    return await C._refresh(request, imr, payload["face"], C._note("Updating the machines: the list on this page follows it."))
 
-def _all_row(face_id: str) -> str: return f"""<div class="row">{C._btn("Update every machine", "code_update_all", face=face_id, confirm="Bring every machine's Magpie to the source? One goes first; once it answers with the new code the others go together. A machine that refuses or is out of reach is skipped with nothing changed on it.") if not UPDATES.get("running") else ""}<span class="cv-dim grow">In the background: leave this page if you like. Files only on a machine are kept there (removing them is done per machine).</span></div>"""
+async def _h_code_update_stop(request, payload, imr):
+    """Stop waiting for one machine of the update (pid), or stop the whole update (no pid)."""
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin stops an update.", True), "cv-msg")
+    if payload.get("pid") and (d := (UPDATES.get("doing") or {}).get(payload["pid"])):
+        UPDATES["skip"].add(payload["pid"])
+        d[1].cancel()
+    elif not payload.get("pid") and UPDATES.get("task"): UPDATES["task"].cancel()
+    return imr.oob(updates_html(), "cv-code-all", swap="outerHTML")
+
+def _all_row(face_id: str) -> str:
+    """The update of every machine, set up: which machines (all ticked), which goes first, whether one goes first at all."""
+    if UPDATES.get("running"): return ""
+    ps = [p for p in C.AV.lib.list("provider") if not p.get("speaks")]
+    ticks = "".join(f"""<label class="chip"><input type="checkbox" name="upd_m" value="{C._esc(p["id"])}" checked> {C._esc(p.get("name") or p["id"])}</label>""" for p in ps)
+    return f"""<div id="cv-upd-f" class="cv-sec"><div class="row" style="flex-wrap:wrap">{ticks}</div><div class="row" style="flex-wrap:wrap"><label><input type="checkbox" name="upd_test" value="1" checked> one goes first:</label><select name="upd_first" class="module-select">{C._options([(p["id"], p.get("name") or p["id"]) for p in ps], "")}</select>{C._btn("Update these machines", "code_update_all", face=face_id, include="#cv-upd-f", confirm="Bring the ticked machines' Magpie to the source? A machine that refuses or is out of reach is skipped with nothing changed on it; you can stop waiting for any machine, or stop the update.")}<span class="cv-dim grow">In the background: leave this page if you like. Files only on a machine are kept there (removing them is done per machine).</span></div></div>"""
 
 def updates_html() -> str:
-    """The list of the last update of every machine (GET /code_updates); it stops asking once the update has ended."""
+    """The list of the last update of every machine (GET /code_updates), with a stop for each machine being waited for and for the whole update; it stops asking once the update has ended."""
     poll = f"""hx-get="{C._P}/code_updates" hx-trigger="every 3s" hx-swap="outerHTML" """ if UPDATES.get("running") else ""
-    return f"""<div id="cv-code-all" class="cv-sec" {poll}><b>Update of every machine{" - under way" if UPDATES.get("running") else ""}</b><div class="mono cv-log pre-wrap">{C._esc(chr(10).join(UPDATES.get("notes", [])))}</div></div>""" if UPDATES else ""
+    doing = "".join(f"""<span class="chip">{C._esc(n)} {C._btn("stop waiting", "code_update_stop", "ui-btn cv-small", pid=pid, title="Go on without it: with one-first, the next machine goes first")}</span>""" for pid, (n, _) in (UPDATES.get("doing") or {}).items())
+    stop = C._btn("Stop the update", "code_update_stop", "ui-btn cv-danger", confirm="Stop the update? Machines not reached yet are left as they are.") if UPDATES.get("running") else ""
+    return f"""<div id="cv-code-all" class="cv-sec" {poll}><div class="row"><b class="grow">Update of the machines{" - under way" if UPDATES.get("running") else ""}</b>{stop}</div>{f'<div class="row" style="flex-wrap:wrap">working on: {doing}</div>' if doing else ""}<div class="mono cv-log pre-wrap">{C._esc(chr(10).join(UPDATES.get("notes", [])))}</div></div>""" if UPDATES else ""
 
 async def _h_code_rollback(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin puts a machine's Magpie back.", True), "cv-msg")
@@ -461,4 +498,4 @@ async def _h_machine_act(request, payload, imr):
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({f"corvid_{k}": [_opens(fn)] for k, fn in {"machine_seen": _h_machine_seen, "machine_form": _h_machine_form, "machine_install": _h_machine_install, "machine_act": _h_machine_act, "svc_log": _h_svc_log, "learned": _h_learned, "loc_form": _h_loc_form, "loc_save": _h_loc_save, "loc_copy_form": _h_loc_copy_form, "loc_copy": _h_loc_copy, "code_source": _h_code_source, "code_update_all": _h_code_update_all, "code_pull": _h_code_pull, "code_form": _h_code_form, "code_update": _h_code_update, "code_rollback": _h_code_rollback, "knobs_form": _h_knobs_form, "knobs_save": _h_knobs_save}.items()})   # corvid.py routes /install (an install's progress, polled) to install_view above
+    C.IM.scripts.update({f"corvid_{k}": [_opens(fn)] for k, fn in {"machine_seen": _h_machine_seen, "machine_form": _h_machine_form, "machine_install": _h_machine_install, "machine_act": _h_machine_act, "svc_log": _h_svc_log, "learned": _h_learned, "loc_form": _h_loc_form, "loc_save": _h_loc_save, "loc_copy_form": _h_loc_copy_form, "loc_copy": _h_loc_copy, "code_source": _h_code_source, "code_update_all": _h_code_update_all, "code_update_stop": _h_code_update_stop, "code_pull": _h_code_pull, "code_form": _h_code_form, "code_update": _h_code_update, "code_rollback": _h_code_rollback, "knobs_form": _h_knobs_form, "knobs_save": _h_knobs_save}.items()})   # corvid.py routes /install (an install's progress, polled) to install_view above

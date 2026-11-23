@@ -89,21 +89,30 @@ async def now_html(request, face_id: str) -> str:
         recent = " | ".join(f"""{C._esc(str(d.get("model") or d.get("kind")))} {d.get("seconds")} s {C._esc(d.get("outcome") or "")}""" for d in list(st.get("recent") or [])[-4:])
         mem = f"""{m.get("ram_avail_gb", "?")} of {m.get("ram_total_gb", "?")} GB free""" + (f""" | GPU {m["gpu_used_gb"]} GB used""" if m.get("gpu_used_gb") else "") + (f""" | load {m["load1"]}""" if m.get("load1") is not None else "") + (f""" | {m["temp_c"]} C""" if m.get("temp_c") else "") if m else ""
         out += f"""<div class="cv-machine"><div class="row"><b class="grow">{name}</b><span class="cv-dim">{mem} | {len(st.get("queued") or [])} waiting</span></div><table class="cv-tbl"><tr><th>doing</th><th>model</th><th>state</th><th>for</th><th>pieces</th><th>speed</th></tr>{jobs or '<tr><td colspan="6" class="cv-dim">nothing running</td></tr>'}</table>{C._dim("holding memory: " + held) if held else ""}{C._dim("last finished: " + recent) if recent else ""}</div>"""
+        out += _sources_now(name, st)
     out += "".join(await asyncio.gather(*(_server_now(p) for p in provs if p.get("speaks"))))
     return out + C._dim(f"Every {NOW_EVERY_S} s. A running job's speed is counted from what it has streamed (about a token a piece); a finished one's is the program's own figure.")
 
+def _loaded(name: str, note: str, loaded: list) -> str:
+    """What a server outside Magpie (an Ollama) holds loaded, as it says: each model's size and quantization, memory, the part on the GPU, context, kept until."""
+    def row(x):
+        size, vram = int(x.get("size") or 0), int(x.get("vram") or 0)
+        gpu = f"""{vram / 1e9:.1f} GB ({round(100 * vram / size)}%)""" if size and vram else "none (processor only)" if size else "-"
+        return f"""<tr><td class="mono">{C._esc(x.get("name"))}</td><td>{C._esc(" ".join(str(v) for v in (x.get("params"), x.get("quant")) if v))}</td><td>{size / 1e9:.1f} GB</td><td>{gpu}</td><td>{C._esc(x.get("context") or "-")}</td><td class="cv-dim">{C._esc(str(x.get("until") or "")[11:16])}</td></tr>"""
+    return f"""<div class="cv-machine"><div class="row"><b class="grow">{name}</b><span class="cv-dim">{note}</span></div><table class="cv-tbl"><tr><th>model</th><th>size, quant</th><th>memory</th><th>on the GPU</th><th>context</th><th>kept until</th></tr>{"".join(row(x) for x in loaded) or '<tr><td colspan="6" class="cv-dim">nothing loaded</td></tr>'}</table></div>"""
+
 async def _server_now(p: dict) -> str:
-    """A server that does not speak the node contract (an Ollama), as far as its translator maps what it holds loaded: each model's size, the part on the GPU, its context and until when it is kept. Nothing when its translator maps no state."""
+    """A server added as a provider of its own that does not speak the node contract (an Ollama), as far as its translator maps what it holds loaded."""
     name = C._esc(p.get("name") or p["id"])
     try: got = (await C.PROV.ask(p, "state", timeout=8.0))["loaded"]
     except C.PROV.ProviderError as e:
         why = C._dim(f"""speaks {C._esc(p["speaks"])}: its translator says nothing of what it holds loaded (no state). A copy of that translator in your library from before keeps the shipped one out: remove or update the copy.""") if "has no state" in str(e) else C._note(str(e), True)
         return f"""<div class="cv-machine"><b>{name}</b> {why}</div>"""
-    def row(x):
-        size, vram = int(x.get("size") or 0), int(x.get("vram") or 0)
-        gpu = f"""{vram / 1e9:.1f} GB ({round(100 * vram / size)}%)""" if size and vram else "none (processor only)" if size else "-"
-        return f"""<tr><td class="mono">{C._esc(x.get("name"))}</td><td>{C._esc(" ".join(str(v) for v in (x.get("params"), x.get("quant")) if v))}</td><td>{size / 1e9:.1f} GB</td><td>{gpu}</td><td>{C._esc(x.get("context") or "-")}</td><td class="cv-dim">{C._esc(str(x.get("until") or "")[11:16])}</td></tr>"""
-    return f"""<div class="cv-machine"><div class="row"><b class="grow">{name}</b><span class="cv-dim">speaks {C._esc(p["speaks"])}: what it holds loaded, as it says (its jobs are not reported)</span></div><table class="cv-tbl"><tr><th>model</th><th>size, quant</th><th>memory</th><th>on the GPU</th><th>context</th><th>kept until</th></tr>{"".join(row(x) for x in got) or '<tr><td colspan="6" class="cv-dim">nothing loaded</td></tr>'}</table></div>"""
+    return _loaded(name, f"""speaks {C._esc(p["speaks"])}, reached by the portal: what it holds loaded, as it says (its requests are not reported)""", got)
+
+def _sources_now(machine: str, st: dict) -> str:
+    """The servers a machine passes work on to (its remote sources: an Ollama on another computer), each with what it holds loaded and how many requests this machine has sent there now."""
+    return "".join(_loaded(f"""{C._esc(n)} <span class="cv-dim">via {machine}</span>""", f"""{C._esc(s.get("url") or "")}{" | Ollama " + C._esc(s["version"]) if s.get("version") else ""} | {s.get("working", 0)} request(s) sent there now{" | " + C._esc(s["error"]) if s.get("error") else ""} | requests that reach it some other way are not seen""", s.get("loaded") or []) for n, s in sorted((st.get("sources") or {}).items()))
 
 # --- Panel: fits (the pool of what every machine holds, and each machine's own answer to what starting one would take there) ---
 
