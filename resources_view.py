@@ -84,7 +84,10 @@ async def p_resources(c) -> str:
     R, admin = C.AV.resources, C._admin(c.request)
     if not R.groups(): await R.sync()
     figs, provs = R.figures(prefix=True), {p["id"]: p for p in C.AV.lib.list("provider")}
-    machines = [g for g in R.groups() if g["kind"] == "machine"]
+    machines, servers = [g for g in R.groups() if g["kind"] == "machine"], [g for g in R.groups() if g["kind"] == "server"]
+    def sline(g):   # a server that does not speak the node contract (an Ollama) is a resource too: what it holds is known, its machine is not
+        n = len([1 for m in R.models() for cp in m["copies"] if cp["grp"] == g["id"]])
+        return f"""<tr><td><b>{C._esc(g["name"])}</b></td><td colspan="8" class="cv-dim">a server that speaks {C._esc((provs.get(g.get("provider") or g["id"]) or {}).get("speaks") or "its own language")}, not Magpie: it says nothing of its machine (threads, memory, disks) and is not tested here. It holds {n} model(s) (below); what it has loaded is in Now. A Magpie on that machine would measure it.</td></tr>"""
     def mline(g):
         gid, parts = g["id"], R.parts(g["id"])
         cpu, ram = figs.get(f"{gid}/cpu", {}), figs.get(f"{gid}/ram", {})
@@ -135,7 +138,7 @@ async def p_resources(c) -> str:
     forget = C._btn("Clear every test result", "res_forget", "ui-btn cv-danger", face=c.face["id"], confirm="Clear the test results of every machine, model and path? What the machines say of themselves stays; Test measures again.", title="For results taken before changes that made them wrong") if admin else ""
     top = f"""<div class="row">{C._btn("Read the machines again", "res_sync", face=c.face["id"], title="Asks every machine for its parts, places and models. Measurements are kept.")}{every}<span class="grow"></span>{forget}</div>{some}"""
     return f"""{poll}{top}{C._dim("Bold: measured (number of tests). Grey 'says': what it reports or what follows from its labels. ~: an estimate from what was measured elsewhere. A test replaces nothing: each one is added to the figures.")}
-               <div class="scroll-pane"><table class="cv-tbl">{head}{"".join(mline(g) for g in machines) or '<tr><td colspan="9" class="cv-dim">no machine yet</td></tr>'}</table></div>
+               <div class="scroll-pane"><table class="cv-tbl cv-roomy">{head}{"".join(mline(g) for g in machines) or '<tr><td colspan="9" class="cv-dim">no machine yet</td></tr>'}{"".join(sline(g) for g in servers)}</table></div>
                {paths}
                {net_html(R, machines, figs)}
                <b>Models</b> <span class="cv-dim">one row per distinct file, under every name it has; a column per machine: decode speed there</span>
@@ -143,7 +146,7 @@ async def p_resources(c) -> str:
 
 def tests_html() -> str:
     """What the tests started from this page are doing, or what they ended with."""
-    rows = "".join(f"""<div class="row"><b>{C._esc(pid)}</b><span class="grow cv-dim">{C._esc(" | ".join(t["notes"][-3:]))}</span><span class="chip {"cv-mid" if t["running"] else "cv-ok"}">{"testing" if t["running"] else "done: read again to see the figures"}</span></div>""" for pid, t in TESTS.items())
+    rows = "".join(f"""<div class="row"><b class="grow">{C._esc(pid)}</b><span class="chip {"cv-mid" if t["running"] else "cv-ok"}">{"testing" if t["running"] else "done: read again to see the figures"}</span></div><div class="cv-dim" style="margin:0 0 .3rem 1em;overflow-wrap:anywhere">{C._esc(" | ".join(t["notes"][-3:]))}</div>""" for pid, t in TESTS.items())   # what each test answered on a line of its own: beside the name it squeezed both
     return rows
 
 # --- Handlers ---

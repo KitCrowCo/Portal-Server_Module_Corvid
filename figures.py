@@ -96,7 +96,9 @@ async def _server_now(p: dict) -> str:
     """A server that does not speak the node contract (an Ollama), as far as its translator maps what it holds loaded: each model's size, the part on the GPU, its context and until when it is kept. Nothing when its translator maps no state."""
     name = C._esc(p.get("name") or p["id"])
     try: got = (await C.PROV.ask(p, "state", timeout=8.0))["loaded"]
-    except C.PROV.ProviderError as e: return "" if "has no state" in str(e) else f"""<div class="cv-machine"><b>{name}</b> {C._note(str(e), True)}</div>"""
+    except C.PROV.ProviderError as e:
+        why = C._dim(f"""speaks {C._esc(p["speaks"])}: its translator says nothing of what it holds loaded (no state). A copy of that translator in your library from before keeps the shipped one out: remove or update the copy.""") if "has no state" in str(e) else C._note(str(e), True)
+        return f"""<div class="cv-machine"><b>{name}</b> {why}</div>"""
     def row(x):
         size, vram = int(x.get("size") or 0), int(x.get("vram") or 0)
         gpu = f"""{vram / 1e9:.1f} GB ({round(100 * vram / size)}%)""" if size and vram else "none (processor only)" if size else "-"

@@ -309,7 +309,8 @@ async def _services(face_id: str, p: dict) -> str:
         acts = (C._btn("Stop", "program", verb="stop", title="Finishes what it is doing, then stops", **kw) + C._btn("Kill", "program", "ui-btn cv-danger", verb="kill", confirm=f"""Kill {sv["name"]} at once? Work under way is lost.""", **kw) if up else "") + C._btn("Restart" if up else "Start", "program", verb="restart" if up else "start", **kw) + C._btn("Log", "svc_log", pid=p["id"], svc=sv["name"])
         return f"""<div class="list-row"><div class="row"><span class="mono cv-key">{C._esc(sv["name"])}</span><span class="chip {"cv-ok" if sv["status"] == "up" else "cv-bad" if "fail" in sv["status"] or "exit" in sv["status"] else ""}">{C._esc(sv["status"])}</span><span class="cv-dim grow">{said}</span>{acts}</div><div id="cv-log-{C._esc(p["id"])}-{C._elid(sv["name"])}"></div></div>"""
     restart = C._btn("Restart the node", "program", "ui-btn cv-danger", face=face_id, pid=p["id"], asset="the node", node="1", confirm="Restart this machine's node? Work under way ends; what supervises it starts it again with its current settings and programs.")
-    return f"""<div class="cv-role"><div class="row"><b class="grow">Running programs</b><span class="cv-dim">{_as_of(r)}</span>{restart}</div>{"".join(row(sv) for sv in svcs) or C._dim("none has run since the node started")}</div>"""
+    learned = C._btn("What llama learned", "learned", pid=p["id"], title="The limits the llama planner learned from failed starts, its launch and crash log, and its rules: each can be cleared from here") if any(sv["name"].startswith("llama") for sv in svcs) else ""
+    return f"""<div class="cv-role"><div class="row"><b class="grow">Running programs</b><span class="cv-dim">{_as_of(r)}</span>{learned}{restart}</div>{"".join(row(sv) for sv in svcs) or C._dim("none has run since the node started")}<div id="cv-learn-{C._esc(p["id"])}"></div></div>"""
 
 async def _h_svc_log(request, payload, imr):
     el = f"""cv-log-{payload["pid"]}-{C._elid(payload["svc"])}"""
@@ -317,6 +318,22 @@ async def _h_svc_log(request, payload, imr):
     try: tail = (await C.PROV.machine(C.AV.lib.get("provider", payload["pid"]), "GET", f"""/services/{quote(payload["svc"])}/log?n=60""", timeout=8.0))["tail"]
     except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), el)
     return imr.oob(f"""<div class="quote-block mono cv-log">{C._esc(chr(10).join(tail)) or "(empty)"}</div>{C._btn("Close", "svc_log", pid=payload["pid"], svc=payload["svc"], close="1")}""", el)
+
+async def _h_learned(request, payload, imr):
+    """The llama planner's learned limits per model, its launch log and its rules (Magpie /api/optimizer/learned); forget one model's, all, or empty the log (asked first)."""
+    el, p = f"""cv-learn-{payload["pid"]}""", C.AV.lib.get("provider", payload["pid"])
+    if payload.get("close"): return imr.oob("", el)
+    try:
+        if payload.get("verb") == "forget": await C.PROV.machine(p, "POST", f"""/api/optimizer/forget?model={quote(payload.get("model") or "")}""", {}, timeout=10.0)
+        if payload.get("verb") == "clear_log": await C.PROV.machine(p, "POST", "/api/optimizer/clear_log", {"confirm": True}, timeout=10.0)
+        got = await C.PROV.machine(p, "GET", "/api/optimizer/learned", timeout=10.0)
+    except C.PROV.ProviderError as e: return imr.oob(C._note(C.older(e, "say what its planner learned"), True), el)
+    kw = {"pid": payload["pid"]}
+    rows = "".join(f"""<tr><td class="mono">{C._esc(m)}</td><td class="mono cv-dim" style="overflow-wrap:anywhere">{C._esc(json.dumps(v, ensure_ascii=False))[:400]}</td><td>{C._btn("Forget", "learned", "ui-btn cv-small", verb="forget", model=m, confirm=f"Forget what was learned for {m}? Its next start is planned as for a model never started here.", **kw) if C._admin(request) else ""}</td></tr>""" for m, v in sorted(got["learned"].items()))
+    crash = got.get("last_crash") or {}
+    rules = f"""Rules: {C._esc(got["rules"])} ({C._esc(got["rules_from"])}) - learned limits reset by themselves when the rules or the machine change. Launch log: {C._esc(got["launch_log"])}, {got["launches"]} launch(es)."""
+    acts = (C._btn("Forget all", "learned", "ui-btn cv-danger", verb="forget", confirm="Forget everything the planner learned on this machine (every model)?", **kw) + C._btn(f"""Empty the launch log ({got["launches"]})""", "learned", "ui-btn cv-danger", verb="clear_log", confirm="Empty this machine's launch and crash log? What was learned stays.", **kw)) if C._admin(request) else ""
+    return imr.oob(f"""<div class="quote-block"><table class="cv-tbl"><tr><th>model</th><th>what it learned (budgets capped by earlier failures, faults, corrections)</th><th></th></tr>{rows or '<tr><td colspan="3" class="cv-dim">nothing learned: no start has failed since the machine or the rules last changed</td></tr>'}</table>{C._dim("last crash since the node started: " + C._esc(json.dumps(crash, ensure_ascii=False)[:300])) if crash else ""}{C._dim(rules)}<div class="row">{acts}{C._btn("Close", "learned", close="1", **kw)}</div></div>""", el)
 
 KINDS = ("text_models", "image_models", "audio_models", "loras")   # the kinds of model: folders inside models unless set on their own (the node's DIVISIONS)
 ORDER = ("models",) + KINDS
@@ -444,4 +461,4 @@ async def _h_machine_act(request, payload, imr):
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({f"corvid_{k}": [_opens(fn)] for k, fn in {"machine_seen": _h_machine_seen, "machine_form": _h_machine_form, "machine_install": _h_machine_install, "machine_act": _h_machine_act, "svc_log": _h_svc_log, "loc_form": _h_loc_form, "loc_save": _h_loc_save, "loc_copy_form": _h_loc_copy_form, "loc_copy": _h_loc_copy, "code_source": _h_code_source, "code_update_all": _h_code_update_all, "code_pull": _h_code_pull, "code_form": _h_code_form, "code_update": _h_code_update, "code_rollback": _h_code_rollback, "knobs_form": _h_knobs_form, "knobs_save": _h_knobs_save}.items()})   # corvid.py routes /install (an install's progress, polled) to install_view above
+    C.IM.scripts.update({f"corvid_{k}": [_opens(fn)] for k, fn in {"machine_seen": _h_machine_seen, "machine_form": _h_machine_form, "machine_install": _h_machine_install, "machine_act": _h_machine_act, "svc_log": _h_svc_log, "learned": _h_learned, "loc_form": _h_loc_form, "loc_save": _h_loc_save, "loc_copy_form": _h_loc_copy_form, "loc_copy": _h_loc_copy, "code_source": _h_code_source, "code_update_all": _h_code_update_all, "code_pull": _h_code_pull, "code_form": _h_code_form, "code_update": _h_code_update, "code_rollback": _h_code_rollback, "knobs_form": _h_knobs_form, "knobs_save": _h_knobs_save}.items()})   # corvid.py routes /install (an install's progress, polled) to install_view above
