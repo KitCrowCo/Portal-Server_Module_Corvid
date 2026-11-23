@@ -1,6 +1,7 @@
 """shelf.py - Corvid's panels over what is kept and decided, beside corvid.py: providers (the machines and servers work is done on), bindings (who fills which role, in order, by case), guide (what is still missing before things work), limits (the owner's policy) and library (every kept object, edited in a form where its kind says what it has, else as JSON).
 C is a live view of corvid.py's globals, set when Corvid starts."""
 import re, json
+from pathlib import Path
 
 C = None
 
@@ -160,9 +161,12 @@ def _kind_fields(k: dict, obj: dict = None) -> list:
     def people(n):
         us = _people()
         return [(u, u) for u in us] + held(n, us)
-    choice = lambda n, f: [tuple(o) for o in f["pick_from"]] if f.get("pick_from") else [("", "(none)")][:not f.get("many")] + [(o["id"], o.get("name") or o["id"]) for o in C.AV.lib.list(f["pick"])] if f.get("pick") else assets(n) if f.get("pick_assets") else people(n) if f.get("pick_users") else None
-    kind = lambda f: "checklist" if f.get("pick") and f.get("many") else "select" if f.get("pick_from") or f.get("pick") else "checklist" if f.get("pick_assets") or f.get("pick_users") else C._FIELD.get(f.get("type"), "text")
-    return [C.BI.SettingField(n, f.get("label") or n, kind(f), default=f.get("default"), options=choice(n, f), hint=f.get("hint", ""), step=1 if f.get("type") == "integer" else None) for n, f in (k.get("fields") or {}).items()]
+    def folders(sid):   # the folders at the top of a library space, for a field that names one (picked, or a new name typed)
+        root = Path(C.AV.lib.get("space", sid)["root"]) if C.AV.lib.has("space", sid) else None
+        return [(d.name, d.name) for d in sorted(root.iterdir()) if d.is_dir() and not d.name.startswith((".", "_"))] if root and root.is_dir() else []
+    choice = lambda n, f: [tuple(o) for o in f["pick_from"]] if f.get("pick_from") else [("", "(none)")][:not f.get("many")] + [(o["id"], o.get("name") or o["id"]) for o in C.AV.lib.list(f["pick"])] if f.get("pick") else assets(n) if f.get("pick_assets") else people(n) if f.get("pick_users") else [("", "(nobody)")] + people(n) if f.get("pick_user") else folders(f["pick_dir"]) if f.get("pick_dir") else None
+    kind = lambda f: "checklist" if f.get("pick") and f.get("many") else "select" if f.get("pick_from") or f.get("pick") or f.get("pick_user") else "checklist" if f.get("pick_assets") or f.get("pick_users") else "combo" if f.get("pick_dir") else C._FIELD.get(f.get("type"), "text")
+    return [C.BI.SettingField(n, f.get("label") or n, kind(f), default=f.get("default"), options=choice(n, f), hint=f.get("hint", ""), step=1 if f.get("type") == "integer" else None, section=f.get("section", ""), advanced=bool(f.get("advanced"))) for n, f in (k.get("fields") or {}).items()]   # "section": fields drawn folded together under that name; "advanced": under Advanced; "pick_user": one of the portal's people; "pick_dir": <space id> - a folder of that space, picked or a new name typed
 
 async def p_library(c) -> str:
     def info(kind, o): return " | ".join(x for x in (o["id"], C.AV.status(kind, o["id"]), f"""{len(C.AV.lib.versions(kind, o["id"]))} earlier versions""" if C.AV.lib.versions(kind, o["id"]) else "", str(o.get("objective") or o.get("about") or "")[:120]) if x)

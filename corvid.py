@@ -235,7 +235,7 @@ def _about(r) -> str:
 
 def _run_row(face_id: str, r) -> str:
     v, st = r.view(), r.meta["state"]
-    acts = _btn("Open", "run_view", id=r.id) + (_btn("Stop", "run_stop", face=face_id, id=r.id, title="No further steps start; those working finish") + _btn("Stop now", "run_stop", "ui-btn cv-danger", face=face_id, id=r.id, now="1", title="Steps working are cut off too; what they had not kept is done again if it goes on") if st in LIVE else (_btn("Go on", "run_go", face=face_id, id=r.id) if st != "done" else "") + _btn("Again", "run_again", face=face_id, id=r.id, title="A new run with the same inputs: syncs the same files again, asks the same again") + _btn("Change, then again", "run_edit", face=face_id, id=r.id, title="Its form, filled with what it was given: change what you want, then Start") + _btn("&#x2715;", "run_remove", "ui-btn cv-small", face=face_id, id=r.id, confirm="Remove this run and its records?"))
+    acts = _btn("Open", "run_view", id=r.id) + (_btn("Stop", "run_stop", face=face_id, id=r.id, title="No further steps start; those working finish") + _btn("Stop now", "run_stop", "ui-btn cv-danger", face=face_id, id=r.id, now="1", title="Steps working are cut off too; what they had not kept is done again if it goes on") if st in LIVE else (_btn("Go on", "run_go", face=face_id, id=r.id) if st != "done" else "") + _btn("Again", "run_again", face=face_id, id=r.id, title="A new run with the same inputs: syncs the same files again, asks the same again") + _btn("Change ...", "run_edit", face=face_id, id=r.id, title="Its form, filled with what it was given: change what you want, then Start a new run, or Go on with this one from where it is (more rounds, a larger context window)") + _btn("&#x2715;", "run_remove", "ui-btn cv-small", face=face_id, id=r.id, confirm="Remove this run and its records?"))
     info = " | ".join(x for x in (f"""{len(r.plan["steps"])} steps""" if st == "done" else f"""{len(v["done"])} of {len(r.plan["steps"])} steps""", ", ".join(v["busy"]), _when(r.meta["created"]), _esc(r.meta.get("owner", ""))) if x)
     err = f"""<div class="cv-bad" style="white-space:pre-wrap;overflow-wrap:anywhere">{_esc(r.meta["error"])}</div>""" if r.meta.get("error") else ""   # in full: what stands in the way is the part worth reading
     return f"""<div class="list-row"><div class="row" style="flex-wrap:wrap"><b class="grow">{_esc(r.plan.get("name") or r.id)}</b><span class="chip {_STATE.get(st, "")}">{_esc(st)}</span>{acts}</div><div class="pre-wrap" style="overflow-wrap:anywhere">{_esc(_about(r)[:300])}</div>{_dim(info)}{err}</div>"""   # what the run is about under its name: a side toolbar keeps its width for the text, and a long input (a picture's data) is cut
@@ -395,7 +395,18 @@ async def _h_run_edit(request, payload, imr):
     if not pid: return imr.oob(_note("Its pipeline is no longer in the library, so there is no form for it: Again runs it as it was.", True), "cv-msg")
     given = {k: old.data[k] for k in (AV.lib.get("pipeline", pid).get("params") or {}) if k in old.data}
     form = await _run_form_html(request, payload["face"], pid, payload.get("key", ""), given, old.meta.get("pins", {}))
-    return imr.oob(UI.modal("cv-edit", "Change, then run again", f"""<div id="cv-edit-msg"></div>{_dim("What the run was given, filled in. Start makes a new run; the old one stays as it was.")}<div id="cv-run-form">{form}</div>""", width="95%", max_width="60rem"), "cv-modal")
+    on = "" if old.meta["state"] in LIVE else f"""<div class="row"><span class="cv-dim grow">Or keep this run and what it has done so far: only the steps the change reaches are done again, and an agent goes on from its conversation (more rounds, a larger context window).</span>{_btn("Go on with these", "run_amend", face=payload["face"], id=pid, rid=old.id, key=payload.get("key", ""), include="#cv-run-f")}</div>"""
+    return imr.oob(UI.modal("cv-edit", "Change, then run again or go on", f"""<div id="cv-edit-msg"></div>{_dim("What the run was given, filled in. Start makes a new run; the old one stays as it was.")}{on}<div id="cv-run-form">{form}</div>""", width="95%", max_width="60rem"), "cv-modal")
+
+async def _h_run_amend(request, payload, imr):
+    """An ended or stopped run given the form's values and gone on with: its plan is written out again from the library's pipeline, and only what the change reaches is done again (Director.amend)."""
+    old, face, pl = _run(request, payload["rid"]), AV.lib.get("face", payload["face"]), AV.lib.get("pipeline", payload["id"])
+    try:
+        given, _ = await _run_given(request, payload, pl, face)
+        redo = AV.director.amend(old.id, {k: v for k, v in given.items() if k in (pl.get("params") or {})}, pl)
+    except (ValueError, BI.SettingsError) as e: return _refused(imr, f"Not changed: {e}")
+    await AV.go(old.id)
+    return await _refresh(request, imr, payload["face"], _note(f"""{old.id} goes on; done again: {", ".join(redo) or "nothing (no step uses what changed)"}."""))   # the workspace redrawn closes the window
 
 async def _h_run_again(request, payload, imr):
     """A new run of the same pipeline (as the library holds it now) with the same inputs, profiles and pins: a sync done again, a question asked again."""
@@ -482,10 +493,15 @@ def _talk_new(user: str, face_id: str) -> dict:
     _talk_save(user, t)
     return t
 
+def _cid_key(face_id: str) -> str: return f"cid_{face_id}"   # what a tab remembers as the conversation shown, per face: a host and the projects it shows (Tessa and its Workbench) each keep their own
 def _current(request, face: dict, tab: dict) -> dict:
     """The conversation this face's tab shows: the one it names, else the latest, else a new one."""
     user, all_ = _user(request), _talks(_user(request), face["id"])
-    return next((t for t in all_ if t["id"] == tab.get("cid")), None) or (all_[0] if all_ else _talk_new(user, face["id"]))
+    return next((t for t in all_ if t["id"] in (tab.get(_cid_key(face["id"])), tab.get("cid"))), None) or (all_[0] if all_ else _talk_new(user, face["id"]))
+def _opens(face_id: str, cid: str) -> dict:
+    """The open_tab values that show a face's conversation: in the tab of the face, or of its host for a face shown inside another (a project) - a project has no tab of its own."""
+    f = AV.lib.get("face", face_id) if AV.lib.has("face", face_id) else {}
+    return {"id": f.get("under") or face_id, _cid_key(face_id): cid}
 
 def _working(t: dict) -> bool: return bool(t["pending"]) and t["pending"] in AV.director.runs and AV.director.runs[t["pending"]].meta["state"] in LIVE
 def _stop_vals(cid: str) -> dict: return {"type": "corvid_stop", "cid": cid, "lvl": 1, "branch": IM.branch_id}
@@ -493,12 +509,56 @@ def _stop_vals(cid: str) -> dict: return {"type": "corvid_stop", "cid": cid, "lv
 async def p_conversation(c) -> str:
     t = _current(c.request, c.face, c.tab)
     head = f"""<b>{_esc(t["title"])}</b> {BESIDE["status_view"].prepare(c.face["id"], t["id"])}"""
-    return f"""<div class="cv-chat">{_cm(c.face["id"]).shell(t["id"], t["messages"], user=c.request.state.user, header_html=head, is_working=_working(t), stop_intent=_stop_vals(t["id"]), extra_footer=MEDIA.attach_html(t["id"]) if _conv_spec(c.face).get("attach", True) else "")}</div>"""   # "attach": false in the conversation panel's spec leaves the attach button out
+    return f"""<div class="cv-chat">{_cm(c.face["id"]).shell(t["id"], _acted(t), user=c.request.state.user, header_html=head, is_working=_working(t), stop_intent=_stop_vals(t["id"]), extra_footer=MEDIA.attach_html(t["id"]) if _conv_spec(c.face).get("attach", True) else "")}</div>"""   # "attach": false in the conversation panel's spec leaves the attach button out
+
+def _talk_row(face_id: str, t: dict, cur: str) -> str:
+    return f"""<div class="list-row row cv-talk{" cv-on" if t["id"] == cur else ""}" id="cv-talk-row-{t["id"]}" data-find="{_esc((t["title"] + " " + t.get("folder", "")).lower())}"><span class="grow cv-link" {_act("open_tab", **_opens(face_id, t["id"]))}><span id="cv-talk-title-{t["id"]}">{_esc(t["title"])}</span>{_dim(_when(t["changed"]))}</span>{_btn("&#x22EF;", "talk_meta", "ui-btn cv-small", title="Rename, put in a folder, another attempt, delete", face=face_id, cid=t["id"])}</div>"""
+
+_FIND_JS = """<script>window.cvTalkFind = window.cvTalkFind || function(inp){var q=(inp.value||'').toLowerCase(), box=inp.closest('.cv-talks'); box.querySelectorAll('.cv-talk').forEach(function(r){r.style.display=r.dataset.find.indexOf(q)>=0?'':'none';}); box.querySelectorAll('details.cv-folder').forEach(function(d){if(q)d.open=true;});};</script>"""
 
 async def p_conversations(c) -> str:
-    cur = _current(c.request, c.face, c.tab)["id"]
-    rows = "".join(f"""<div class="list-row row{" cv-on" if t["id"] == cur else ""}"><span class="grow cv-link" {_act("open_tab", id=c.face["id"], cid=t["id"])}><span id="cv-talk-title-{t["id"]}">{_esc(t["title"])}</span>{_dim(_when(t["changed"]))}</span>{_btn("&#x2715;", "talk_del", "ui-btn cv-small", face=c.face["id"], cid=t["id"], confirm="Delete this conversation? Its runs stay.")}</div>""" for t in _talks(_user(c.request), c.face["id"]))
-    return f"""<div class="row">{_btn("New conversation", "talk_new", face=c.face["id"])}</div>{rows}"""
+    """The face's conversations in folders (a conversation's "folder"; none: at the top), newest first in each; a filter by title or folder; each row's &#x22EF; renames, moves, branches or deletes it."""
+    cur, talks = _current(c.request, c.face, c.tab)["id"], _talks(_user(c.request), c.face["id"])
+    loose = "".join(_talk_row(c.face["id"], t, cur) for t in talks if not t.get("folder"))
+    folders = sorted({t["folder"] for t in talks if t.get("folder")}, key=str.lower)
+    fold = lambda name: f"""<details class="cv-folder list-row" id="{_elid("cv-fold-" + c.face["id"] + "-" + name)}" {"open" if any(t["id"] == cur and t.get("folder") == name for t in talks) else ""}><summary class="row"><b class="grow">&#x1F4C1; {_esc(name)}</b><span class="cv-dim">{sum(t.get("folder") == name for t in talks)}</span></summary>{"".join(_talk_row(c.face["id"], t, cur) for t in talks if t.get("folder") == name)}</details>"""
+    return f"""<div class="cv-talks"><div class="row">{_btn("New conversation", "talk_new", face=c.face["id"])}<input class="module-select grow" placeholder="find by title or folder" oninput="cvTalkFind(this)"></div>{"".join(fold(n) for n in folders)}{loose}</div>{_FIND_JS}"""
+
+def _folders(user: str, face_id: str) -> list: return sorted({t["folder"] for t in _talks(user, face_id) if t.get("folder")}, key=str.lower)
+
+async def _h_talk_meta(request, payload, imr):
+    """A conversation's row turned into its small form: title, folder (an existing one, or a new name), another attempt from it, delete."""
+    t, user = _talk(_user(request), payload["cid"]), _user(request)
+    opts = _option("", "(no folder)", t.get("folder", "")) + "".join(_option(f, f, t.get("folder", "")) for f in _folders(user, t["face"]))
+    fid = f"""cv-tm-{t["id"]}"""
+    form = f"""<form id="{fid}" class="cv-form" style="width:100%" onsubmit="return false"><input name="title" class="module-select" style="width:100%" value="{_esc(t["title"])}" title="Its title"><div class="row"><select name="folder" class="module-select grow" title="The folder it is in">{opts}</select><input name="new_folder" class="module-select grow" placeholder="or a new folder"></div><div class="row">{_btn("Save", "talk_meta_save", face=payload["face"], cid=t["id"], include="#" + fid)}{_btn("Another attempt", "talk_branch", face=payload["face"], cid=t["id"], title="A new conversation with all of this one's messages and settings, in the same folder: try again from here without losing this one")}<span class="grow"></span>{_btn("Delete", "talk_del", "ui-btn cv-small cv-danger", face=payload["face"], cid=t["id"], confirm="Delete this conversation? Its runs stay.")}{_btn("Cancel", "talk_meta_save", "ui-btn cv-small", face=payload["face"], cid=t["id"], cancel="1")}</div></form>"""
+    return imr.oob(form, f"""cv-talk-row-{t["id"]}""")
+
+async def _left(request, imr):
+    """The left toolbar redrawn on its own (the conversations): the workspace and what is being written stay as they are."""
+    return imr.oob(await _region(request, _tabs(await TM._load(request)), "left"), "cv-left")
+
+async def _h_talk_meta_save(request, payload, imr):
+    user = _user(request)
+    t = _talk(user, payload["cid"])
+    if not payload.get("cancel"):
+        _talk_save(user, {**t, "title": (payload.get("title") or "").strip() or t["title"], "folder": (payload.get("new_folder") or "").strip() or payload.get("folder") or ""})
+        imr.oob(_esc((payload.get("title") or "").strip() or t["title"]), f"""cv-talk-title-{t["id"]}""")   # the title in the conversation's own header too (cv-talk-title ids outside the list)
+    return await _left(request, imr)
+
+def _free_title(user: str, face_id: str, title: str) -> str:
+    """title, or title -2, -3 ... when the face already has a conversation of that title: nothing is named over."""
+    base, have = re.sub(r" -\d+$", "", title), {t["title"] for t in _talks(user, face_id)}
+    return next(f"{base} -{n}" for n in range(2, 10000) if f"{base} -{n}" not in have)
+
+async def _h_talk_branch(request, payload, imr):
+    """Another attempt: a new conversation holding this one's messages (up to and with the message named, when one is) and its settings, in the same folder. The original stays as it is."""
+    user = _user(request)
+    t = _talk(user, payload["cid"])
+    upto = next((i for i, m in enumerate(t["messages"]) if m.get("id") == payload.get("mid")), len(t["messages"]) - 1)
+    new = {**t, "id": uuid.uuid4().hex[:10], "title": _free_title(user, t["face"], t["title"]), "messages": [{**m, "id": uuid.uuid4().hex[:8]} for m in t["messages"][:upto + 1]], "pending": "", "changed": time.time(), "from": t["id"]}
+    _talk_save(user, new)
+    return await _show(request, imr, t["face"], new["id"])
 
 async def p_roles(c) -> str:
     """Who fills the roles of this face's conversation pipeline in the conversation shown: what the profile's candidates give, unless one is pinned here."""
@@ -581,7 +641,7 @@ async def _h_pin(request, payload, imr):
     _talk_save(_user(request), t)
     return imr.oob(await _region(request, _tabs(await TM._load(request)), "right"), "cv-right") if any(p.get("type") == "options" for p in (pl.get("params") or {}).values()) else imr   # the inputs shown follow who fills the role, where a pipeline takes an asset's own options
 
-async def _show(request, imr, face_id: str, cid: str): return await IM.scripts["corvid_open_tab"][0](request, {"id": face_id, "cid": cid}, imr)   # the face's tab, showing that conversation
+async def _show(request, imr, face_id: str, cid: str): return await IM.scripts["corvid_open_tab"][0](request, _opens(face_id, cid), imr)   # the face's tab (or its host's), showing that conversation
 async def _h_talk_new(request, payload, imr): return await _show(request, imr, payload["face"], _talk_new(_user(request), payload["face"])["id"])
 
 async def _h_talk_del(request, payload, imr):
@@ -589,7 +649,8 @@ async def _h_talk_del(request, payload, imr):
     return await _show(request, imr, payload["face"], "")
 
 def _msg(role: str, text: str, **more) -> dict: return {"id": uuid.uuid4().hex[:8], "role": role, "content": text, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"), **more}
-def _msgs_html(t: dict, user: str) -> str: return _cm(t["face"]).render_messages(t["messages"], viewer_name=user)
+def _acted(t: dict) -> list: return [{**m, "actions": [*(m.get("actions") or []), {"vals": {"type": "corvid_talk_branch", "cid": t["id"], "mid": m["id"], "face": t["face"], "lvl": 1}, "title": "Another attempt from here: a new conversation with the messages up to this one", "icon": "&#x2442;"}]} if m.get("id") else m for m in t["messages"]]   # every message offers a new attempt from it (not stored with the message)
+def _msgs_html(t: dict, user: str) -> str: return _cm(t["face"]).render_messages(_acted(t), viewer_name=user)
 def _find(user: str, mid: str) -> tuple:
     """The conversation of this person that holds the message, and the message's place in it."""
     for t in (json.loads(f.read_text()) for f in _talk_dir(user).glob("*.json")):
@@ -733,7 +794,7 @@ def _tabs(state: dict) -> dict:
     """The tab state brought in line with the faces that exist now: one tab per face, in the faces' order; what a tab remembers (the conversation it shows) is kept."""
     faces, old = [f for f in _faces() if not f.get("under")], state.get("tabs", {})   # a project has no tab: it is shown inside its host
     state["tabs"] = {f["id"]: {**old.get(f["id"], {}), "id": f["id"], "label": f.get("name") or f["id"], "icon": f.get("icon", ""), "order": n, "path": f["id"]} for n, f in enumerate(faces)}
-    if state.get("active") not in state["tabs"]: state["active"] = faces[0]["id"]
+    if state.get("active") not in state["tabs"]: state["active"] = next((f.get("under") for f in _faces() if f["id"] == state.get("active") and f.get("under") in state["tabs"]), None) or faces[0]["id"]   # a project's id (from an older open_tab) means its host
     return state
 
 SLOW_S = 0.5   # a panel slower than this is named in the server log
@@ -811,7 +872,7 @@ async def root(request: Request):
     bars = {"top": UI.toolbar(side="top", content=await TM.tab_bar_fn(state, "cv-tab-bar", "corvid", 1, allow_new=False, closable=False), size="2.5rem", id="cv-top", nesting_level=1, start_open=True, resizable=False),
             "left": UI.toolbar(side="left", content=f"""<div id="cv-left">{await _region(request, state, "left")}</div>""", size="min(28rem, 90vw)", id="cv-leftbar", nesting_level=1, phone_closed=True, close_on_select=False, start_open=bool(_layout(AV.lib.get("face", state["active"]), state["tabs"][state["active"]]).get("left")), resizable=True),
             "right": UI.toolbar(side="right", content=f"""<div id="cv-right">{await _region(request, state, "right")}</div>""", size="19rem", id="cv-rightbar", nesting_level=1, phone_closed=True, start_open=True, resizable=True)}
-    return ENV["templates"].TemplateResponse(name="base.html", request=request, context={"request": request, "user": request.state.user, "nesting_level": 1, "shell_id": IM.branch_id, "content": f"""<div id="cv-workspace">{await _region(request, state, "main")}</div>""", "extra_css": CSS + CM.CSS, "extra_script": CM.SCRIPT, "toolbars": bars})
+    return ENV["templates"].TemplateResponse(name="base.html", request=request, context={"request": request, "user": request.state.user, "nesting_level": 1, "shell_id": IM.branch_id, "content": f"""<div id="cv-workspace">{await _region(request, state, "main")}</div>""", "extra_css": CSS + CM.CSS, "extra_script": CM.SCRIPT + KEEP_OPEN_JS, "toolbars": bars})
 
 @router.post("/upload", response_class=HTMLResponse)
 async def upload(request: Request):
@@ -903,7 +964,7 @@ def init_module(env: dict):
     for intent in ("open", "focus"): IM.scripts[f"corvid_{intent}_tab"] = [_with_sides(getattr(TM, f"_{intent}"))]
     CM_OPTS.update(namespace="corvid", view_style="bubble", stream_toggle=False, think_toggle=True, stop_enabled=True, pin_enabled=True, allow_edit=True, allow_delete=True, allow_copy=True, show_info=True, show_model=True, markdown_mode="standard", action_intent_prefix="corvid", branch_id=IM.branch_id, nesting_level=1, IM=IM, intent_name="corvid_say", on_submit=_h_say, placeholder="Say something… (Ctrl+Enter to send)")
     CM = BI.ChatManager(**CM_OPTS)
-    IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"run_form": _h_run_form, "run_edit": _h_run_edit, "run_draft": _h_run_draft, "run_setup": _h_run_setup, "run_start": _h_run_start, "run_go": _h_run_go, "run_stop": _h_run_stop, "run_view": _h_run_view, "run_decide": _h_run_decide, "review": _h_review, "pin": _h_pin, "talk_new": _h_talk_new, "talk_del": _h_talk_del, "stop": _h_stop, "msg_delete": _h_msg_delete, "msg_retry": _h_msg_retry, "msg_edit_form": _h_msg_edit_form, "msg_edit_save": _h_msg_edit_save, "msg_docx": _h_msg_docx, "param_save": _h_param_save, "talk_pipe": _h_talk_pipe, "talk_mode": _h_talk_mode, "mode_save": _h_mode_save, "run_remove": _h_run_remove, "run_again": _h_run_again}.items()})
+    IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"run_form": _h_run_form, "run_edit": _h_run_edit, "run_amend": _h_run_amend, "run_draft": _h_run_draft, "run_setup": _h_run_setup, "run_start": _h_run_start, "run_go": _h_run_go, "run_stop": _h_run_stop, "run_view": _h_run_view, "run_decide": _h_run_decide, "review": _h_review, "pin": _h_pin, "talk_new": _h_talk_new, "talk_del": _h_talk_del, "talk_meta": _h_talk_meta, "talk_meta_save": _h_talk_meta_save, "talk_branch": _h_talk_branch, "stop": _h_stop, "msg_delete": _h_msg_delete, "msg_retry": _h_msg_retry, "msg_edit_form": _h_msg_edit_form, "msg_edit_save": _h_msg_edit_save, "msg_docx": _h_msg_docx, "param_save": _h_param_save, "talk_pipe": _h_talk_pipe, "talk_mode": _h_talk_mode, "mode_save": _h_mode_save, "run_remove": _h_run_remove, "run_again": _h_run_again}.items()})
     for mod in BESIDE.values(): mod.init(_Live())
     env["register_service"]("corvid", {"run_setup": run_setup})   # other tools start a saved set-up (Git Manager's sync after a pull: the code knowledge group brought up to date)
     print(f"""[corvid] ready | faces: {[f["id"] for f in _faces()]}""")
@@ -914,6 +975,15 @@ async def run_setup(setup: str) -> str:
     pl = AV.lib.get("pipeline", s["pipeline"])
     rid = await AV.start(pl, {**{k: v.get("default") for k, v in (pl.get("params") or {}).items() if "default" in v}, **(s.get("inputs") or {})}, owner=s.get("owner", ""), pins=s.get("pins") or {}, may=[w for w in _LIMITS if AV.allows(w, s.get("owner", ""), False)])
     return f"""started {s.get("name") or setup} (run {rid})"""
+
+KEEP_OPEN_JS = """
+if (!window.cvKeepOpen) {   /* a panel redrawn on its own (polling, an answer) keeps each <details id=...> opened or closed as the person left it */
+    window.cvKeepOpen = {};
+    document.body.addEventListener('htmx:beforeSwap', function(e){ var t = e.detail.target; if (t && t.querySelectorAll) t.querySelectorAll('details[id]').forEach(function(d){ window.cvKeepOpen[d.id] = d.open; }); });
+    document.body.addEventListener('htmx:oobBeforeSwap', function(e){ var t = e.detail.target; if (t && t.querySelectorAll) t.querySelectorAll('details[id]').forEach(function(d){ window.cvKeepOpen[d.id] = d.open; }); });
+    document.body.addEventListener('htmx:afterSettle', function(){ document.querySelectorAll('details[id]').forEach(function(d){ if (d.id in window.cvKeepOpen) d.open = window.cvKeepOpen[d.id]; }); });
+}
+"""
 
 CSS = """
 .cv{font-size:.8rem;padding:.3rem .5rem}.cv-sec{border:var(--border-thick) solid var(--border);border-radius:var(--radius);padding:.4rem .55rem;margin:.4rem 0;background:var(--surface)}
