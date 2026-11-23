@@ -89,7 +89,19 @@ async def now_html(request, face_id: str) -> str:
         recent = " | ".join(f"""{C._esc(str(d.get("model") or d.get("kind")))} {d.get("seconds")} s {C._esc(d.get("outcome") or "")}""" for d in list(st.get("recent") or [])[-4:])
         mem = f"""{m.get("ram_avail_gb", "?")} of {m.get("ram_total_gb", "?")} GB free""" + (f""" | GPU {m["gpu_used_gb"]} GB used""" if m.get("gpu_used_gb") else "") + (f""" | load {m["load1"]}""" if m.get("load1") is not None else "") + (f""" | {m["temp_c"]} C""" if m.get("temp_c") else "") if m else ""
         out += f"""<div class="cv-machine"><div class="row"><b class="grow">{name}</b><span class="cv-dim">{mem} | {len(st.get("queued") or [])} waiting</span></div><table class="cv-tbl"><tr><th>doing</th><th>model</th><th>state</th><th>for</th><th>pieces</th><th>speed</th></tr>{jobs or '<tr><td colspan="6" class="cv-dim">nothing running</td></tr>'}</table>{C._dim("holding memory: " + held) if held else ""}{C._dim("last finished: " + recent) if recent else ""}</div>"""
+    out += "".join(await asyncio.gather(*(_server_now(p) for p in provs if p.get("speaks"))))
     return out + C._dim(f"Every {NOW_EVERY_S} s. A running job's speed is counted from what it has streamed (about a token a piece); a finished one's is the program's own figure.")
+
+async def _server_now(p: dict) -> str:
+    """A server that does not speak the node contract (an Ollama), as far as its translator maps what it holds loaded: each model's size, the part on the GPU, its context and until when it is kept. Nothing when its translator maps no state."""
+    name = C._esc(p.get("name") or p["id"])
+    try: got = (await C.PROV.ask(p, "state", timeout=8.0))["loaded"]
+    except C.PROV.ProviderError as e: return "" if "has no state" in str(e) else f"""<div class="cv-machine"><b>{name}</b> {C._note(str(e), True)}</div>"""
+    def row(x):
+        size, vram = int(x.get("size") or 0), int(x.get("vram") or 0)
+        gpu = f"""{vram / 1e9:.1f} GB ({round(100 * vram / size)}%)""" if size and vram else "none (processor only)" if size else "-"
+        return f"""<tr><td class="mono">{C._esc(x.get("name"))}</td><td>{C._esc(" ".join(str(v) for v in (x.get("params"), x.get("quant")) if v))}</td><td>{size / 1e9:.1f} GB</td><td>{gpu}</td><td>{C._esc(x.get("context") or "-")}</td><td class="cv-dim">{C._esc(str(x.get("until") or "")[11:16])}</td></tr>"""
+    return f"""<div class="cv-machine"><div class="row"><b class="grow">{name}</b><span class="cv-dim">speaks {C._esc(p["speaks"])}: what it holds loaded, as it says (its jobs are not reported)</span></div><table class="cv-tbl"><tr><th>model</th><th>size, quant</th><th>memory</th><th>on the GPU</th><th>context</th><th>kept until</th></tr>{"".join(row(x) for x in got) or '<tr><td colspan="6" class="cv-dim">nothing loaded</td></tr>'}</table></div>"""
 
 # --- Panel: fits (the pool of what every machine holds, and each machine's own answer to what starting one would take there) ---
 

@@ -11,7 +11,7 @@ TESTS = {}   # provider id -> {"running": bool, "notes": [...], "result": {...}}
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({"corvid_res_sync": [_h_sync], "corvid_res_test": [_h_test], "corvid_res_test_all": [_h_test_all], "corvid_res_copy": [_h_copy], "corvid_res_bring": [_h_bring], "corvid_res_remove": [_h_remove], "corvid_res_pull": [_h_pull], "corvid_res_dl": [_h_dl], "corvid_res_dl_rm": [_h_dl_rm], "corvid_res_naming": [_h_naming]})
+    C.IM.scripts.update({"corvid_res_sync": [_h_sync], "corvid_res_test": [_h_test], "corvid_res_test_all": [_h_test_all], "corvid_res_copy": [_h_copy], "corvid_res_bring": [_h_bring], "corvid_res_info": [_h_info], "corvid_res_rename": [_h_rename], "corvid_res_remove": [_h_remove], "corvid_res_pull": [_h_pull], "corvid_res_dl": [_h_dl], "corvid_res_dl_rm": [_h_dl_rm], "corvid_res_naming": [_h_naming], "corvid_res_forget": [_h_forget], "corvid_res_unstore": [_h_unstore]})
 
 # --- Figures as text ---
 
@@ -23,6 +23,19 @@ def _disks(places: list) -> str:
     return "".join(one(ps) for ps in disks.values()) or '<span class="cv-dim">not read yet</span>'
 
 def _num(v, unit: str = "") -> str: return "-" if v is None else f"""{v:,.1f}{" " + unit if unit else ""}""" if isinstance(v, float) else f"""{v:,}{" " + unit if unit else ""}"""
+
+def _busy(figs: dict, key: str, unit: str) -> str:
+    """A speed-test figure, and the latest one taken while the machine was busy beside it (marked; it is not in the measured figure)."""
+    b = figs.get(key + "_busy") or {}
+    mark = f""" <span class="chip cv-mid" title="{C._esc(b.get("source") or "")}">&#x26A0; {_num(b["stated"], unit)} while busy</span>""" if b.get("stated") is not None else ""
+    return _fig(figs.get(key), unit) + mark
+
+def _gpus(parts: list) -> str:
+    """Each graphics processor under the memory: its own memory, or for one that shares the system's (an iGPU) the part set aside for it and how much more it may map (GTT) - both are the same RAM."""
+    def one(a):
+        if a.get("integrated"): return f"""<div class="cv-dim" title="shares the system memory: the part set aside is taken from RAM at boot, and the GTT is more RAM it may map when needed">iGPU {C._esc(a.get("vendor") or "")}: {_num(a.get("vram_gb"), "GB")} set aside + up to {_num(a.get("gtt_gb"), "GB")} shared</div>"""
+        return f"""<div class="cv-dim" title="{"its own memory" if a.get("integrated") is False else "whether it has memory of its own is not known (an older Magpie, or a driver that does not say)"}">GPU {C._esc(a.get("vendor") or "")}: {_num(a.get("vram_gb"), "GB")}{" own" if a.get("integrated") is False else ""}</div>"""
+    return "".join(one(p["attrs"]) for p in parts if p["kind"] == "gpu" and p.get("attrs"))
 
 def _fig(f: dict, unit: str = "") -> str:
     """One figure: what it was measured to be (how many tests, how sure), beside what it says it is."""
@@ -79,8 +92,9 @@ async def p_resources(c) -> str:
         link = figs.get(f"portal~{gid}", {})
         t = TESTS.get(gid, {})
         test = f"""<span class="cv-dim">{C._esc(t["notes"][-1] if t.get("notes") else "testing ...")}</span>""" if t.get("running") else C._btn("Test", "res_test", "ui-btn cv-small", face=c.face["id"], pid=gid, title="Measures the machine (processor, memory, disk), the path to it from this portal and to each other machine, and each chat model on it (speed, and memory held once loaded). Models load one after another; work running there waits its turn.") if admin and gid in provs else ""
-        return f"""<tr><td><b>{C._esc(g["name"])}</b></td><td>{_fig(cpu.get("threads"))}</td><td>{_fig(cpu.get("cpu_mb_s_all"), "MB/s")}</td><td>{_fig(ram.get("total_gb"), "GB")}</td><td>{_fig(ram.get("mem_gb_s"), "GB/s")}</td><td>{_fig(figs.get(f"{gid}/storage/models", {}).get("disk_read_gb_s"), "GB/s")}</td><td>{_fig(link.get("to_mb_s"), "MB/s")} / {_fig(link.get("from_mb_s"), "MB/s")}{" | " + _fig(link.get("rtt_ms"), "ms") if link.get("rtt_ms") else ""}</td><td class="cv-dim">{store}</td><td>{test}</td></tr>"""
-    head = """<tr><th>machine</th><th>threads</th><th>processor</th><th>memory</th><th>memory rate</th><th>disk read (models)</th><th>path from / to this portal | round trip</th><th>storage free / total</th><th></th></tr>"""
+        clear = C._btn("&#x2715; results", "res_forget", "ui-btn cv-small", face=c.face["id"], grp=gid, confirm=f"""Clear the test results of {g["name"]} (the machine, its models' speeds there, its paths)? What it says of itself stays; the next Test starts them again.""", title="Clears its measured figures, for results taken before a change that made them wrong") if admin else ""
+        return f"""<tr><td><b>{C._esc(g["name"])}</b></td><td>{_fig(cpu.get("threads"))}</td><td>{_fig(cpu.get("cpu_mb_s_all"), "MB/s")}</td><td>{_fig(ram.get("total_gb"), "GB")}{_gpus(parts)}</td><td>{_busy(ram, "mem_gb_s", "GB/s")}</td><td>{_fig(figs.get(f"{gid}/storage/models", {}).get("disk_read_gb_s"), "GB/s")}</td><td>{_fig(link.get("to_mb_s"), "MB/s")} / {_fig(link.get("from_mb_s"), "MB/s")}{" | " + _fig(link.get("rtt_ms"), "ms") if link.get("rtt_ms") else ""}</td><td class="cv-dim">{store}</td><td>{test}{clear}</td></tr>"""
+    head = """<tr><th>machine</th><th>threads</th><th title="SHA-256 hashing on every thread at once, in MB of data hashed per second: a rough comparison of the machines' integer speed. Not the arithmetic models use, and not a memory figure.">processor (hashing)</th><th>memory</th><th title="Copying between two buffers on up to 8 threads, read and written counted both (as STREAM counts): roughly half to two thirds of the memory's rated peak. Work running there at the time (a loaded model answering) shares the bus and makes it read low: such a result is marked and kept apart.">memory rate (copy)</th><th>disk read (models)</th><th>path from / to this portal | round trip</th><th>storage free / total</th><th></th></tr>"""
     ms = R.models()
     def speed(m, g):
         here = figs.get(f"""{m["id"]}@{g["id"]}""", {})
@@ -118,7 +132,8 @@ async def p_resources(c) -> str:
     poll = f"""<div id="cv-res-tests" hx-get="{C._P}/res_tests" hx-trigger="load, every 3s" hx-swap="innerHTML"></div>""" if TESTS else ""
     every = C._btn("Test every machine", "res_test_all", face=c.face["id"], title="Each machine in turn, never two at once (so one test's traffic does not slow another's): the machine, its paths, its chat models. Takes a while; work running on a machine waits its turn while its models are tested.") if admin and not any(t.get("running") for t in TESTS.values()) else ""
     some = f"""<details><summary class="cv-dim">Test a set of machines (the paths among them)</summary><form class="row" style="flex-wrap:wrap" id="cv-test-set" onsubmit="return false">{"".join(f'<label class="chip"><input type="checkbox" name="ids" value="{C._esc(g["provider"])}"> {C._esc(g["name"])}</label>' for g in machines if g.get("provider") and C.AV.lib.has("provider", g["provider"]) and not C.AV.lib.get("provider", g["provider"]).get("speaks"))}<label class="cv-dim" title="Also load and time each ticked machine's chat models (slow); without it only the machines and the paths between them are measured"><input type="checkbox" name="models" value="1"> their models too</label>{C._btn("Test these", "res_test_all", "ui-btn cv-small", face=c.face["id"], include="#cv-test-set")}</form>{C._dim("For a group that will work together (one split model, a pipeline across machines): each ticked machine in turn measures its path to every other ticked one, so the table below fills for that group only.")}</details>""" if every else ""
-    top = f"""<div class="row">{C._btn("Read the machines again", "res_sync", face=c.face["id"], title="Asks every machine for its parts, places and models. Measurements are kept.")}{every}<span class="grow"></span></div>{some}"""
+    forget = C._btn("Clear every test result", "res_forget", "ui-btn cv-danger", face=c.face["id"], confirm="Clear the test results of every machine, model and path? What the machines say of themselves stays; Test measures again.", title="For results taken before changes that made them wrong") if admin else ""
+    top = f"""<div class="row">{C._btn("Read the machines again", "res_sync", face=c.face["id"], title="Asks every machine for its parts, places and models. Measurements are kept.")}{every}<span class="grow"></span>{forget}</div>{some}"""
     return f"""{poll}{top}{C._dim("Bold: measured (number of tests). Grey 'says': what it reports or what follows from its labels. ~: an estimate from what was measured elsewhere. A test replaces nothing: each one is added to the figures.")}
                <div class="scroll-pane"><table class="cv-tbl">{head}{"".join(mline(g) for g in machines) or '<tr><td colspan="9" class="cv-dim">no machine yet</td></tr>'}</table></div>
                {paths}
@@ -164,7 +179,7 @@ async def p_models(c) -> str:
         first = i == 0 or named[i - 1][0][0] != bv[0]
         locs = {C._esc(names.get(cp["grp"], cp["grp"])): C._esc(cp.get("location") or "") for cp in m["copies"]}
         loc = "<br>".join(f"""<span class="cv-key">{w}</span> {p or "-"}""" for w, p in locs.items())
-        return f"""<tr class="cv-mrow" data-kinds="{C._esc(" ".join(kinds))}" data-size="{m["size"]}" data-copies="{len(m["copies"])}" data-name="{C._esc(bv[0].lower())}"><td class="mono"><b>{C._esc(bv[0]) if first else ""}</b></td><td class="mono">{C._esc(bv[1] or "-")}</td><td class="mono cv-dim" style="overflow-wrap:anywhere">{C._esc(", ".join(nm))}</td><td class="cv-dim">{C._esc(", ".join(kinds) or "-")}</td><td>{_num(round(m["size"] / 1e9, 1), "GB")}</td><td class="cv-loc cv-dim mono" style="overflow-wrap:anywhere">{loc}</td>{"".join(cell(m, g) for g in machines)}</tr>"""
+        return f"""<tr class="cv-mrow" data-kinds="{C._esc(" ".join(kinds))}" data-size="{m["size"]}" data-copies="{len(m["copies"])}" data-name="{C._esc(bv[0].lower())}"><td class="mono"><b>{C._esc(bv[0]) if first else ""}</b></td><td class="mono">{C._esc(bv[1] or "-")}</td><td class="mono cv-dim" style="overflow-wrap:anywhere">{C._esc(", ".join(nm))} {C._btn("&#x2139;", "res_info", "ui-btn cv-small", face=c.face["id"], mid=m["id"], title="Where each copy's files are, what its header says, and renaming it")}</td><td class="cv-dim">{C._esc(", ".join(kinds) or "-")}</td><td>{_num(round(m["size"] / 1e9, 1), "GB")}</td><td class="cv-loc cv-dim mono" style="overflow-wrap:anywhere">{loc}</td>{"".join(cell(m, g) for g in machines)}</tr>"""
     poll = f"""<div id="cv-res-tests" hx-get="{C._P}/res_tests" hx-trigger="load, every 3s" hx-swap="innerHTML"></div>""" if TESTS else ""
     head = f"""<thead><tr><th title="the base name: files of one model in other quantizations are together">model</th><th title="quantization: the file header's, the server's, or the name's">variant</th><th>names it has</th><th>does</th><th>size</th><th title="where each copy sits">place</th>{"".join(f"<th>{C._esc(g['name'])}</th>" for g in machines)}</tr></thead>"""
     servers = [g for g in machines if g["kind"] == "server"]
@@ -230,6 +245,45 @@ async def _h_bring(request, payload, imr):
     form = f"""<form id="{fid}" class="cv-form" onsubmit="return false"><label class="row"><span class="cv-dim">from</span><select name="src" class="module-select grow">{opts}</select></label><div class="row"><span class="grow"></span>{C._btn("Copy here", "res_copy", face=payload["face"], mid=payload["mid"], dst=dst, include="#" + fid, title="Sent straight from that machine; checked by size and header once there")}{C._btn("Move here", "res_copy", face=payload["face"], mid=payload["mid"], dst=dst, move="1", include="#" + fid, confirm="It is removed from where it was once the copy is checked.")}</div></form>"""
     return imr.oob(C.UI.modal("cv-bring", f"""{C._esc(next((x["name"] for x in srcs), payload["mid"]))} to {C._esc(names.get(dst, dst))}""", form, width="95%", max_width="36rem"), "cv-modal")
 
+async def _h_info(request, payload, imr):
+    """One model's window: each copy (machine, name there, where its files are), what the first readable header says, and renaming - one copy, or every copy to one name (names standardized across machines)."""
+    R, names = C.AV.resources, {g["id"]: g for g in C.AV.resources.groups()}
+    copies, facts, rows = R.copies(payload["mid"]), {}, []
+    for cp in copies:
+        g = names.get(cp["grp"], {})
+        if not (g.get("provider") and C.AV.lib.has("provider", g["provider"])): rows.append(f"""<tr><td>{C._esc(g.get("name") or cp["grp"])}</td><td class="mono">{C._esc(cp["name"])}</td><td class="cv-dim">no connection to ask</td></tr>"""); continue
+        try: got = await R.info(C.AV.lib.get("provider", g["provider"]), cp["name"])
+        except C.PROV.ProviderError as e: got = {"error": str(e)}
+        facts = facts or got.get("facts") or {}
+        files = "<br>".join(f"""{C._esc(f["location"])}/{C._esc(f["path"])} ({f["size"] / 1e9:.2f} GB)""" for f in (got.get("where") or {}).get("files", [])) or C._esc(got.get("error") or got.get("facts_error") or "kept by its server")
+        out = C._btn("Leave the Ollama store", "res_unstore", "ui-btn cv-small", face=payload["face"], mid=payload["mid"], grp=cp["grp"], name=cp["name"], confirm=f"""Make {cp["name"]} plain files on {g.get("name") or cp["grp"]} (gguf_local)? Its store entry is removed; Ollama is not needed for it afterwards. What Ollama kept beside the weights (its template, its settings) is left behind.""", title="Moves its file out of the Ollama store to gguf_local, where llama reads it directly (a vision projector beside it); a file another stored model shares is copied instead") if (got.get("where") or {}).get("unstore") and C._admin(request) else ""
+        rows.append(f"""<tr><td>{C._esc(g.get("name") or cp["grp"])}</td><td class="mono">{C._esc(cp["name"])}{out}</td><td class="mono cv-dim" style="overflow-wrap:anywhere">{files}</td></tr>""")
+    head = "".join(f"""<tr><td>{C._esc(k)}</td><td class="mono">{C._esc(v)}</td></tr>""" for k, v in facts.items() if k not in ("name", "size", "source", "files") and isinstance(v, (str, int, float)) and v not in ("", None)) or """<tr><td class="cv-dim">no header read (not a GGUF, or no machine answered)</td></tr>"""
+    opts = "".join(C._option(cp["grp"] + "|" + cp["name"], f"""{names.get(cp["grp"], {}).get("name") or cp["grp"]}: {cp["name"]}""", "") for cp in copies)
+    form = f"""<form id="cv-ren-f" class="cv-form" onsubmit="return false"><div class="row"><select name="which" class="module-select grow"><option value="*">every copy</option>{opts}</select><input name="to" class="module-select grow" placeholder="new name" value="{C._esc(copies[0]["name"] if copies else "")}" title="Letters, digits, . _ + - (and one : for an Ollama tag). The file (or Ollama tag) is renamed on that machine; programs then list it under the new name"></div><div class="row"><span class="grow"></span>{C._btn("Rename", "res_rename", face=payload["face"], mid=payload["mid"], include="#cv-ren-f", confirm="Rename it? Pipelines, pools or groups that name the old name must be pointed at the new one.")}</div></form>"""
+    body = f"""<div id="cv-ren-msg"></div><table class="cv-tbl"><tr><th>machine</th><th>name there</th><th>its files</th></tr>{"".join(rows)}</table><b>Header</b><table class="cv-tbl">{head}</table><b>Rename</b>{form}{C._dim("Facts that do not belong in a name (quantization, who made it) are read from the header and the naming rules (Advanced, below the table), so a short name loses nothing.")}"""
+    return imr.oob(C.UI.modal("cv-res-info", "Model", body, width="95%", max_width="48rem"), "cv-modal")
+
+async def _h_rename(request, payload, imr):
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin renames models.", True), "cv-ren-msg")
+    R, names, to = C.AV.resources, {g["id"]: g for g in C.AV.resources.groups()}, (payload.get("to") or "").strip()
+    targets = [(cp["grp"], cp["name"]) for cp in R.copies(payload["mid"])] if payload.get("which") in (None, "", "*") else [tuple(payload["which"].split("|", 1))]
+    said = []
+    for grp, name in targets:
+        g = names.get(grp, {})
+        if name == to: continue
+        try: said.append(f"""{g.get("name") or grp}: {(await R.rename(C.AV.lib.get("provider", g["provider"]), name, to))["to"]}""")
+        except (C.PROV.ProviderError, KeyError) as e: said.append(f"""{g.get("name") or grp}: not renamed - {e}""")
+    return imr.oob(C._note("Renamed. " + "; ".join(said) if said else "Nothing to rename: every copy has that name.", any("not renamed" in x for x in said)), "cv-ren-msg")
+
+async def _h_unstore(request, payload, imr):
+    """One copy taken out of its machine's Ollama store (Resources.unstore); the window is shown again with where it is now."""
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin moves model files.", True), "cv-ren-msg")
+    g = next((x for x in C.AV.resources.groups() if x["id"] == payload["grp"]), {})
+    try: await C.AV.resources.unstore(C.AV.lib.get("provider", g["provider"]), payload["name"])
+    except (C.PROV.ProviderError, KeyError) as e: return imr.oob(C._note(f"""{payload["name"]}: not moved - {e}""", True), "cv-ren-msg")
+    return await _h_info(request, payload, imr)   # the same file is the same model (its id is its header and size), now listed under its file name
+
 async def _h_remove(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin removes models.", True), "cv-msg")
     try: got = await C.AV.resources.remove(payload["mid"], _p(payload["grp"]), payload["name"], bool(payload.get("last")))
@@ -267,6 +321,12 @@ async def _run(p: dict, among: list = None, models: bool = True):
     try: t["result"] = await C.AV.resources.characterize(p, ms, t["notes"].append, among)
     except C.PROV.ProviderError as e: t["notes"].append(f"stopped: {e}")
     t["running"] = False
+
+async def _h_forget(request, payload, imr):
+    """Test results cleared, of one machine or of all (Resources.forget)."""
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin clears test results.", True), "cv-msg")
+    n = C.AV.resources.forget(payload.get("grp") or "")
+    return await C._refresh(request, imr, payload["face"], C._note(f"""Cleared {n} test figure(s){" of " + C._esc(payload["grp"]) if payload.get("grp") else ""}."""))
 
 async def _h_test(request, payload, imr):
     """A machine's tests started in the background; the page follows them."""

@@ -13,7 +13,7 @@ NAME = re.compile(r"[A-Za-z0-9_-]{1,40}")
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({"corvid_spread_save": [_h_save], "corvid_spread_share": [_h_share], "corvid_spread_del": [_h_del], "corvid_spread_edit": [_h_edit], "corvid_spread_send": [_h_send], "corvid_spread_drop": [_h_drop]})
+    C.IM.scripts.update({"corvid_spread_save": [_h_save], "corvid_spread_share": [_h_share], "corvid_spread_del": [_h_del], "corvid_spread_edit": [_h_edit], "corvid_spread_send": [_h_send], "corvid_spread_drop": [_h_drop], "corvid_spread_machine": [_h_machine]})
 
 # --- Pools and what they hold now ---
 
@@ -31,8 +31,8 @@ def _members(pool: dict, offers: list) -> list:
     return [(o, a) for o in _hosts(offers) for a in _models(o) if C.AV.access.holds(pool, o["p"]["id"], a["name"])]
 
 def _copy(pool: dict, node: dict, held: list) -> dict:
-    """The pool as one machine keeps it: its own members as its models, every other member through the model source to that member's machine."""
-    cand = lambda o, a: {"source": "" if o["p"]["id"] == node["id"] else _src(o["p"]), "model": a["name"], **({"slots": n} if (n := int((pool.get("slots") or {}).get(f"""{o["p"]["id"]}|{a["name"]}""") or 0)) else {})}
+    """The pool as one machine keeps it: its own members as its models, every other member through the model source to that member's machine. A machine in the pool's "off" list keeps its members, switched off: no work is sent to them until it is switched on again."""
+    cand = lambda o, a: {"source": "" if o["p"]["id"] == node["id"] else _src(o["p"]), "model": a["name"], "enabled": o["p"]["id"] not in (pool.get("off") or []), **({"slots": n} if (n := int((pool.get("slots") or {}).get(f"""{o["p"]["id"]}|{a["name"]}""") or 0)) else {})}
     return {"class": pool.get("class") or "background", "portal": _version(pool), "tags": pool.get("tags") or [], "candidates": [cand(o, a) for o, a in held]}
 
 async def _send_one(pool: dict, o: dict, held: list) -> str:
@@ -77,7 +77,9 @@ async def _row(face_id: str, pid: str) -> str:
     if "pools" not in st: return f"""<div class="list-row"><b>{C._esc(_who(p))}</b>{C._dim("Its Magpie is older than pools: update it (Settings, Machines, Update).")}</div>"""
     share = next((k["current"] for k in knobs if k["key"] == "scheduler.background_share"), 1.0)
     form = f"""<form id="cv-share-{pid}" class="row" onsubmit="return false"><span class="cv-dim">background work may use</span><input name="share" type="number" min="0" max="1" step="0.05" value="{share}" class="module-select" style="width:5em"><span class="cv-dim grow">of each program's slots (1 all idle capacity, 0 paused)</span>{C._btn("Set", "spread_share", "ui-btn cv-small", face=face_id, pid=pid, include=f"#cv-share-{pid}")}</form>"""
-    return f"""<div class="list-row"><b>{C._esc(_who(p))}</b>{form}{"".join(_held_row(face_id, p, n, v) for n, v in st["pools"].items()) or C._dim("Holds no pool yet.")}</div>"""
+    paused = [x["id"] for x in _served() if pid in (x.get("off") or [])]
+    pause = C._btn("Take pool work again" if paused else "Pause pool work here", "spread_machine", "ui-btn cv-small", face=face_id, pid=pid, off="" if paused else "1", title=f"""Switched off in: {", ".join(paused)}. Press to switch it on in every pool again.""" if paused else "Switch this machine off in every pool: its members stay, no pool work is sent to it (a machine overheating, or wanted for something else). Its own programs still answer requests made to it directly.")
+    return f"""<div class="list-row"><div class="row"><b class="grow">{C._esc(_who(p))}</b>{pause}</div>{form}{"".join(_held_row(face_id, p, n, v) for n, v in st["pools"].items()) or C._dim("Holds no pool yet.")}</div>"""
 
 # --- The form: make or change a pool ---
 
@@ -117,8 +119,9 @@ def _pool_row(face_id: str, pool: dict, offers: list) -> str:
     where = ", ".join(sorted({_who(o["p"]) for o, _ in held})) or "nothing offered now"
     tags = "".join(f"""<span class="chip">{C._esc(t)}</span>""" for t in pool.get("tags") or [])
     acts = C._btn("Change", "spread_edit", "ui-btn cv-small", face=face_id, id=pool["id"]) + C._btn("Send again", "spread_send", "ui-btn cv-small", face=face_id, id=pool["id"], title="Writes this pool to every Magpie machine answering now (a machine that was off, or got a member model since)") + C._btn("Remove", "spread_del", "ui-btn cv-small cv-danger", face=face_id, id=pool["id"], confirm=f"""Remove pool~{pool["id"]} from the portal and from every machine answering? Work naming it then fails. The portal keeps it as an earlier version in the library.""")
-    names = ", ".join(sorted({a["name"] for _, a in held}))
-    return f"""<div class="list-row"><div class="row"><b class="mono">pool~{C._esc(pool["id"])}</b><span class="chip">{C._esc(pool.get("class") or "background")}</span>{tags}<span class="grow"></span>{acts}</div>{C._dim(C._esc(pool.get("about", "")))}{C._dim(f"{len(held)} member(s): {C._esc(names)} - on {C._esc(where)}")}</div>"""
+    names, off = ", ".join(sorted({a["name"] for _, a in held})), pool.get("off") or []
+    machines = "".join(C._btn(f"""{"&#x23F8; " if o["p"]["id"] in off else "&#x2713; "}{C._esc(_who(o["p"]))}""", "spread_machine", f"""ui-btn cv-small{" cv-dim" if o["p"]["id"] in off else ""}""", face=face_id, id=pool["id"], pid=o["p"]["id"], off="" if o["p"]["id"] in off else "1", title="Switched off: its members stay in the pool, and no work is sent to them (a machine overheating, or busy with something else). Press to switch it on again." if o["p"]["id"] in off else "Press to send this machine no more work from this pool (its members stay in the pool)") for o in {o["p"]["id"]: o for o, _ in held}.values()) + "".join(C._btn(f"""&#x23F8; {C._esc(_who(C.AV.lib.get("provider", x)) if C.AV.lib.has("provider", x) else x)}""", "spread_machine", "ui-btn cv-small cv-dim", face=face_id, id=pool["id"], pid=x, off="", title="Switched off, and not answering now: press to switch it on again (it takes work once it answers and the pool is sent again)") for x in off if x not in {o["p"]["id"] for o, _ in held})
+    return f"""<div class="list-row"><div class="row"><b class="mono">pool~{C._esc(pool["id"])}</b><span class="chip">{C._esc(pool.get("class") or "background")}</span>{tags}<span class="grow"></span>{acts}</div>{C._dim(C._esc(pool.get("about", "")))}{C._dim(f"{len(held)} member(s): {C._esc(names)} - on {C._esc(where)}")}<div class="row" style="flex-wrap:wrap">{C._dim("machines:")}{machines}</div></div>"""
 
 # --- Panel ---
 
@@ -163,6 +166,16 @@ async def _h_save(request, payload, imr):
 async def _h_send(request, payload, imr):
     if not C._admin(request): return _refuse(imr, "Only a portal admin sends pools to the machines.")
     return await _redraw(imr, payload["face"], await _send(C.AV.lib.get("pool", payload["id"])))
+
+async def _h_machine(request, payload, imr):
+    """A machine switched off (off=1) or on in one pool (id), or in every pool (no id); each changed pool is saved and sent to the machines again."""
+    if not C._admin(request): return _refuse(imr, "Only a portal admin changes pools.")
+    pid, off, said = payload["pid"], bool(payload.get("off")), []
+    for pool in [C.AV.lib.get("pool", payload["id"])] if payload.get("id") else _served():
+        have = [x for x in pool.get("off") or [] if x != pid] + ([pid] if off else [])
+        if have != (pool.get("off") or []): said.append(await _send(C.AV.lib.save("pool", {**pool, "off": have}, by=C._user(request))))
+    who = _who(C.AV.lib.get("provider", pid)) if C.AV.lib.has("provider", pid) else pid
+    return await _redraw(imr, payload["face"], f"""{who} switched {"off" if off else "on"}{" in pool~" + payload["id"] if payload.get("id") else " in every pool"}. """ + (" ".join(said) or "No pool changed."))
 
 async def _h_del(request, payload, imr):
     if not C._admin(request): return _refuse(imr, "Only a portal admin removes pools.")
