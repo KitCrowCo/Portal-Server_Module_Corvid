@@ -127,6 +127,9 @@ async def p_fits(c) -> str:
         if o["error"]:
             out += C._note(o["error"], True)
             continue
+        if p.get("speaks") and (C.PROV.translator(p["speaks"]).get("assets") or {}).get("models") is False:   # its assets are files of its own kind (poses in a pose bridge): counted, not listed among models
+            out += f"""<div class="cv-machine"><b>{C._esc(pname)}</b> <span class="cv-dim">{len(o["assets"])} file(s) of its own - not models: they are picked where they are used (a pose in Sunbird, a pipeline's form)</span></div>"""
+            continue
         rows = "".join(f"""<tr><td class="mono">{C._esc(a["name"])}{f' <span class="chip cv-mid" title="its program is installed and off">{C._esc(a["standby"])} off</span>' if a.get("standby") else ""}</td><td class="cv-dim">{C._esc(", ".join(a.get("capabilities") or [])[:90])}</td><td>{_size(a.get("size"))}</td><td class="cv-dim">{C._esc(", ".join(q.get("name") or q["id"] for q in pools if C.AV.access.holds(q, p["id"], a["name"])))}</td></tr>""" for a in o["assets"])
         ask = "" if p.get("speaks") else C._btn("What fits here", "fits_ask", face=c.face["id"], pid=p["id"], title="Asks this machine, for each model it holds, what starting it would take as things are. Nothing is started.")
         out += f"""<details class="cv-machine"{" open" if len(o["assets"]) <= 12 else ""}><summary><b>{C._esc(pname)}</b> <span class="cv-dim">{len(o["assets"])} offered</span></summary><div class="row"><span class="grow"></span>{ask}</div><div id="cv-fits-{C._esc(p["id"])}"></div><table class="cv-tbl"><tr><th>asset</th><th>does</th><th>size</th><th>in pools</th></tr>{rows}</table></details>"""

@@ -946,7 +946,7 @@ async def catalog_body(request: Request, face: str): return HTMLResponse(BESIDE[
 async def report(request: Request): return HTMLResponse(BESIDE["report_view"].report_html())
 
 @router.get("/code_updates", response_class=HTMLResponse)
-async def code_updates(request: Request): return HTMLResponse(MACHINES.updates_html())
+async def code_updates(request: Request): return HTMLResponse(MACHINES.updates_html(int(request.query_params.get("seen") or 0)))
 
 @router.get("/downloads", response_class=HTMLResponse)
 async def downloads(request: Request, face: str): return HTMLResponse(await BESIDE["resources_view"].downloads_html(face) if _admin(request) else "")   # Settings, Models following downloads under way

@@ -255,6 +255,7 @@ async def _update_noted(p: dict, src: dict, who: str) -> str:
         UPDATES["notes"].append(f"""{name}: took the new code and has not answered with it for 4 minutes. Its earlier code is kept on it (Back to the version before).""")
         return "lost"
     C._recheck(p["id"])
+    UPDATES.setdefault("changed", []).append(p["id"])   # said to the page by the next poll of the list (updates_html): that machine's parts ask for themselves again
     return "updated" if after else "same"
 
 def _picked(v) -> list: return [x for x in (v if isinstance(v, list) else [v]) if x] if v else []   # a checkbox group arrives as a list, one ticked as a string
@@ -320,12 +321,14 @@ def _all_row(face_id: str) -> str:
     ticks = "".join(f"""<label class="chip"><input type="checkbox" name="upd_m" value="{C._esc(p["id"])}" checked> {C._esc(p.get("name") or p["id"])}</label>""" for p in ps)
     return f"""<div id="cv-upd-f" class="cv-sec"><div class="row" style="flex-wrap:wrap">{ticks}</div><div class="row" style="flex-wrap:wrap"><label><input type="checkbox" name="upd_test" value="1" checked> one goes first:</label><select name="upd_first" class="module-select">{C._options([(p["id"], p.get("name") or p["id"]) for p in ps], "")}</select>{C._btn("Update these machines", "code_update_all", face=face_id, include="#cv-upd-f", confirm="Bring the ticked machines' Magpie to the source? A machine that refuses or is out of reach is skipped with nothing changed on it; you can stop waiting for any machine, or stop the update.")}<span class="cv-dim grow">In the background: leave this page if you like. Files only on a machine are kept there (removing them is done per machine).</span></div></div>"""
 
-def updates_html() -> str:
-    """The list of the last update of every machine (GET /code_updates), with a stop for each machine being waited for and for the whole update; it stops asking once the update has ended."""
-    poll = f"""hx-get="{C._P}/code_updates" hx-trigger="every 3s" hx-swap="outerHTML" """ if UPDATES.get("running") else ""
+def updates_html(seen: int = 0) -> str:
+    """The list of the last update of every machine (GET /code_updates), with a stop for each machine being waited for and for the whole update; it stops asking once the update has ended. Machines finished since the last poll (seen: how many it had been told of) are said to the page as changed, so their own parts (Magpie: up to date or behind) draw themselves again."""
+    done = UPDATES.get("changed") or []
+    told = f"""<script>window.cvChanged && cvChanged({json.dumps([f"machine:{i}" for i in done[seen:]])})</script>""" if done[seen:] else ""
+    poll = f"""hx-get="{C._P}/code_updates?seen={len(done)}" hx-trigger="every 3s" hx-swap="outerHTML" """ if UPDATES.get("running") else ""
     doing = "".join(f"""<span class="chip">{C._esc(n)} {C._btn("stop waiting", "code_update_stop", "ui-btn cv-small", pid=pid, title="Go on without it: with one-first, the next machine goes first")}</span>""" for pid, (n, _) in (UPDATES.get("doing") or {}).items())
     stop = C._btn("Stop the update", "code_update_stop", "ui-btn cv-danger", confirm="Stop the update? Machines not reached yet are left as they are.") if UPDATES.get("running") else ""
-    return f"""<div id="cv-code-all" class="cv-sec" {poll}><div class="row"><b class="grow">Update of the machines{" - under way" if UPDATES.get("running") else ""}</b>{stop}</div>{f'<div class="row" style="flex-wrap:wrap">working on: {doing}</div>' if doing else ""}<div class="mono cv-log pre-wrap">{C._esc(chr(10).join(UPDATES.get("notes", [])))}</div></div>""" if UPDATES else ""
+    return f"""<div id="cv-code-all" class="cv-sec" {poll}><div class="row"><b class="grow">Update of the machines{" - under way" if UPDATES.get("running") else ""}</b>{stop}</div>{f'<div class="row" style="flex-wrap:wrap">working on: {doing}</div>' if doing else ""}<div class="mono cv-log pre-wrap">{C._esc(chr(10).join(UPDATES.get("notes", [])))}</div>{told}</div>""" if UPDATES else ""
 
 async def _h_code_rollback(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin puts a machine's Magpie back.", True), "cv-msg")
