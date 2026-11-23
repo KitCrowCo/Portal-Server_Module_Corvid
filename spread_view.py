@@ -68,7 +68,9 @@ def _held_row(face_id: str, p: dict, n: str, v: dict) -> str:
     drop = "" if ok else C._btn("Remove from this machine", "spread_drop", "ui-btn cv-small cv-danger", face=face_id, pid=p["id"], name=n, confirm=f"""Remove pool~{n} from {_who(p)}? Work naming it there then fails until it is sent again.""")
     return f"""<details class="list-row"><summary class="row"><b class="mono">pool~{C._esc(n)}</b><span class="chip">{C._esc(v["class"])}</span><span class="{"cv-ok" if ok else "cv-mid"} grow">{C._esc(said)}</span><span class="cv-dim">a program there is told {v["advertised"]} at once</span>{drop}</summary>{"".join(_member_row(c) for c in v["candidates"])}</details>"""
 
-async def row(face_id: str, pid: str) -> str:
+async def row(face_id: str, pid: str) -> str: return f"""<div {C._tags(f"machine:{pid}", "pools", get=f"{C._P}/spread_row?face={C.quote(face_id)}&amp;pid={C.quote(pid)}")}>{await _row(face_id, pid)}</div>"""   # asks for itself again when the machine or the pools change (corvid _changed)
+
+async def _row(face_id: str, pid: str) -> str:
     p = C.AV.lib.get("provider", pid)
     try: st, knobs = await C.PROV.machine(p, "GET", "/control/status", timeout=6.0), (await C.PROV.machine(p, "GET", "/knobs", timeout=6.0))["knobs"]
     except C.PROV.ProviderError as e: return f"""<div class="list-row"><b>{C._esc(_who(p))}</b>{C._note(C.older(e, "say how its work is spread"), True)}</div>"""
@@ -185,4 +187,5 @@ async def _h_share(request, payload, imr):
     p = C.AV.lib.get("provider", payload["pid"])
     try: await C.PROV.machine(p, "PATCH", "/settings", {"path": "scheduler.background_share", "value": min(1.0, max(0.0, float(payload.get("share") or 0))), "source": f"{C._user(request)} from the portal"}, timeout=30.0)
     except (C.PROV.ProviderError, ValueError) as e: return _refuse(imr, f"Not set: {e}")
+    C._changed(imr, f"""machine:{p["id"]}""")
     return imr.oob(C._note(f"""{_who(p)}: background work may use {payload.get("share")} of each program's slots."""), "cv-msg")

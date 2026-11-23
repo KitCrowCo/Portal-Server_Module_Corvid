@@ -1,7 +1,8 @@
 """figures.py - Corvid's panels over what runs measured, beside corvid.py: a chart of one figure against another (chart), what was used, by machine and asset (usage), and the pool itself: what every machine holds and what starting it would take there (fits). The rows come from Aviary's measurement store (AV.measure, filled from the run folders); the charts are the portal's (BI.Charts).
 Nothing here knows what a figure means: the names offered are those the runs have. A person who is not an admin sees only the runs they started.
 C is a live view of corvid.py's globals, set when Corvid starts."""
-import json, time, asyncio
+import re, json, time, asyncio
+from collections import Counter
 
 C = None
 WHEN = "t"   # the x choice that is not a figure: when the work ended
@@ -67,13 +68,23 @@ async def now_html(request, face_id: str) -> str:
     async def one(p):
         try: return p, await C.PROV.machine(p, "GET", "/control/status", timeout=8.0), ""
         except C.PROV.ProviderError as e: return p, None, C.older(e, "say what it is doing")
-    for p, st, err in await asyncio.gather(*(one(p) for p in C.AV.lib.list("provider") if not p.get("speaks"))):
+    provs = C.AV.lib.list("provider")
+    src = {re.sub(r"[^A-Za-z0-9_-]", "_", q["id"])[:40]: q.get("name") or q["id"] for q in provs}   # a model source's name on a machine -> the machine it reaches (spread_view._src)
+    got, total = await asyncio.gather(*(one(p) for p in provs if not p.get("speaks"))), {"n": 0, "tps": 0.0}
+    for p, st, err in got:
+        for j in (st or {}).get("requests") or []:
+            if j.get("adapter") != "remote" and j["capability"] != "warm": total["n"], total["tps"] = total["n"] + 1, total["tps"] + float(j.get("live_tps") or (j.get("timings") or {}).get("tps") or 0)
+    out += C._dim(f"""All machines together: {total["n"]} request(s) working here and there, about {round(total["tps"])} t/s (requests a machine sent on to another are counted where they run).""")
+    for p, st, err in got:
         name = C._esc(p.get("name") or p["id"])
         if not st:
             out += f"""<div class="cv-machine"><b>{name}</b> {C._note(err, True)}</div>"""
             continue
         m = st.get("memory") or {}
-        jobs = "".join(f"""<tr><td>{C._esc(j["capability"])}</td><td class="mono">{C._esc(str(j.get("model") or ""))}</td><td>{C._esc(j["phase"])}</td><td>{j["age_s"]} s</td><td>{j.get("out_n") or ""}</td><td>{_tps(j)}</td></tr>""" for j in st.get("requests") or [] if j["capability"] != "warm")
+        mine, sent = [j for j in st.get("requests") or [] if j["capability"] != "warm" and j.get("adapter") != "remote"], [j for j in st.get("requests") or [] if j.get("adapter") == "remote"]
+        jobs = "".join(f"""<tr><td>{C._esc(j["capability"])}</td><td class="mono">{C._esc(str(j.get("model") or ""))}</td><td>{C._esc(j["phase"])}</td><td>{j["age_s"]} s</td><td>{j.get("out_n") or ""}</td><td>{_tps(j)}</td></tr>""" for j in mine)
+        to = Counter(src.get(k, k) for k in (str(j.get("model") or "").split("/", 1)[0] for j in sent))
+        jobs += f"""<tr><td colspan="6" class="cv-dim">sent on to other machines (a pool), counted where they run: {len(sent)} - {C._esc(", ".join(f"{k} {v}" for k, v in sorted(to.items())))}</td></tr>""" if sent else ""
         held = ", ".join(f"""{C._esc(s["name"])} {s.get("rss_gb") or 0:.1f} GB""" for s in st.get("services") or [] if s.get("pid"))
         recent = " | ".join(f"""{C._esc(str(d.get("model") or d.get("kind")))} {d.get("seconds")} s {C._esc(d.get("outcome") or "")}""" for d in list(st.get("recent") or [])[-4:])
         mem = f"""{m.get("ram_avail_gb", "?")} of {m.get("ram_total_gb", "?")} GB free""" + (f""" | GPU {m["gpu_used_gb"]} GB used""" if m.get("gpu_used_gb") else "") + (f""" | load {m["load1"]}""" if m.get("load1") is not None else "") + (f""" | {m["temp_c"]} C""" if m.get("temp_c") else "") if m else ""

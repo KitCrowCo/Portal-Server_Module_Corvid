@@ -11,7 +11,7 @@ TESTS = {}   # provider id -> {"running": bool, "notes": [...], "result": {...}}
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({"corvid_res_sync": [_h_sync], "corvid_res_test": [_h_test], "corvid_res_test_all": [_h_test_all], "corvid_res_copy": [_h_copy], "corvid_res_remove": [_h_remove], "corvid_res_pull": [_h_pull], "corvid_res_dl": [_h_dl], "corvid_res_dl_rm": [_h_dl_rm], "corvid_res_naming": [_h_naming]})
+    C.IM.scripts.update({"corvid_res_sync": [_h_sync], "corvid_res_test": [_h_test], "corvid_res_test_all": [_h_test_all], "corvid_res_copy": [_h_copy], "corvid_res_bring": [_h_bring], "corvid_res_remove": [_h_remove], "corvid_res_pull": [_h_pull], "corvid_res_dl": [_h_dl], "corvid_res_dl_rm": [_h_dl_rm], "corvid_res_naming": [_h_naming]})
 
 # --- Figures as text ---
 
@@ -154,14 +154,8 @@ async def p_models(c) -> str:
             rm = C._btn("remove", "res_remove", "ui-btn cv-small cv-danger", face=c.face["id"], mid=m["id"], grp=g["id"], name=cp["name"], last="1" if only else "", confirm=f"""Remove {cp["name"]} from {g["name"]}?{" This is the only copy anywhere: it will be gone." if only else " Other copies stay."}""") if admin else ""
             return f"""<td><span class="chip cv-ok" title="{C._esc(cp.get("location") or "")}">here</span> {rm}</td>"""
         if not admin or not m["copies"]: return """<td class="cv-dim">-</td>"""
-        if not (srcs := [x for x in m["copies"] if kinds_of.get(x["grp"]) == "machine"]): return """<td class="cv-dim" title="Held only by a server that keeps its own files: it cannot send them from here">-</td>"""
-        if len(srcs) == 1:
-            src = srcs[0]["grp"]
-            give = lambda label, move: C._btn(label, "res_copy", "ui-btn cv-small", face=c.face["id"], mid=m["id"], src=src, dst=g["id"], move="1" if move else "", confirm=f"""{"Move" if move else "Copy"} it from {names.get(src, src)} to {g["name"]}?{" It is removed from " + names.get(src, src) + " once the copy is checked." if move else ""}""", title=f"""Sent straight from {names.get(src, src)}; checked by size and header once there""")
-            return f"""<td class="cv-dim">- {give("copy here", False)}{give("move here", True)}</td>"""
-        opts = "".join(f"""<option value="{x["grp"]}">{C._esc(names.get(x["grp"], x["grp"]))}</option>""" for x in srcs)
-        fid = f"""cv-mv-{C._elid(m["id"])}-{g["id"]}"""
-        return f"""<td class="cv-dim">- <form class="row" style="flex-wrap:wrap" id="{fid}"><select name="src" class="module-select" title="From where: choose a machine that has a copy of it">{opts}</select>{C._btn("Copy", "res_copy", "ui-btn cv-small", face=c.face["id"], mid=m["id"], dst=g["id"], include=f"#{fid}")}{C._btn("Move", "res_copy", "ui-btn cv-small", face=c.face["id"], mid=m["id"], dst=g["id"], move="1", include=f"#{fid}", confirm="It is removed from where it was once the copy is checked.")}</form></td>"""
+        if not any(kinds_of.get(x["grp"]) == "machine" for x in m["copies"]): return """<td class="cv-dim" title="Held only by a server that keeps its own files: it cannot send them from here">-</td>"""
+        return f"""<td class="cv-dim">- {C._btn("bring here ...", "res_bring", "ui-btn cv-small", face=c.face["id"], mid=m["id"], dst=g["id"], title="Copy or move it here, from a machine that has it (chosen in the window)")}</td>"""
     rules = R.naming()
     named = sorted(((R.name_of(min(cp["name"] for cp in m["copies"]), m["facts"], rules), m) for m in ms), key=lambda x: (x[0][0], x[0][1], x[1]["size"]))
     def row(i, bv, m):
@@ -170,28 +164,34 @@ async def p_models(c) -> str:
         first = i == 0 or named[i - 1][0][0] != bv[0]
         locs = {C._esc(names.get(cp["grp"], cp["grp"])): C._esc(cp.get("location") or "") for cp in m["copies"]}
         loc = "<br>".join(f"""<span class="cv-key">{w}</span> {p or "-"}""" for w, p in locs.items())
-        return f"""<tr class="cv-mrow"><td class="mono"><b>{C._esc(bv[0]) if first else ""}</b></td><td class="mono">{C._esc(bv[1] or "-")}</td><td class="mono cv-dim" style="overflow-wrap:anywhere">{C._esc(", ".join(nm))}</td><td class="cv-dim">{C._esc(", ".join(kinds) or "-")}</td><td>{_num(round(m["size"] / 1e9, 1), "GB")}</td><td class="cv-loc cv-dim mono" style="overflow-wrap:anywhere">{loc}</td>{"".join(cell(m, g) for g in machines)}</tr>"""
+        return f"""<tr class="cv-mrow" data-kinds="{C._esc(" ".join(kinds))}" data-size="{m["size"]}" data-copies="{len(m["copies"])}" data-name="{C._esc(bv[0].lower())}"><td class="mono"><b>{C._esc(bv[0]) if first else ""}</b></td><td class="mono">{C._esc(bv[1] or "-")}</td><td class="mono cv-dim" style="overflow-wrap:anywhere">{C._esc(", ".join(nm))}</td><td class="cv-dim">{C._esc(", ".join(kinds) or "-")}</td><td>{_num(round(m["size"] / 1e9, 1), "GB")}</td><td class="cv-loc cv-dim mono" style="overflow-wrap:anywhere">{loc}</td>{"".join(cell(m, g) for g in machines)}</tr>"""
     poll = f"""<div id="cv-res-tests" hx-get="{C._P}/res_tests" hx-trigger="load, every 3s" hx-swap="innerHTML"></div>""" if TESTS else ""
     head = f"""<thead><tr><th title="the base name: files of one model in other quantizations are together">model</th><th title="quantization: the file header's, the server's, or the name's">variant</th><th>names it has</th><th>does</th><th>size</th><th title="where each copy sits">place</th>{"".join(f"<th>{C._esc(g['name'])}</th>" for g in machines)}</tr></thead>"""
     servers = [g for g in machines if g["kind"] == "server"]
     pulls = "".join(f"""<form class="row" style="flex-wrap:wrap" onsubmit="return false" id="cv-pull-{n}"><span class="cv-key">{C._esc(g["name"])}</span><input name="model" class="module-select" placeholder="model name, as its registry names it" title="For example qwen3:8b. The server fetches it itself, from the registry it is set to use (an outside server unless it was pointed elsewhere).">{C._btn("Pull", "res_pull", "ui-btn cv-small", face=c.face["id"], grp=g["id"], include=f"#cv-pull-{n}")}<span class="cv-dim">or on that machine: <span class="mono">ollama pull &lt;name&gt;</span> | <span class="mono">ollama rm &lt;name&gt;</span></span></form>""" for n, g in enumerate(servers)) if admin else ""
     limits = f"""<div class="sec">Servers that are not nodes</div>{C._dim("They list their models and run them; from here a model can be removed or pulled. They do not say where their files are, so nothing is copied to or from them, and their memory and loading are their own.")}{pulls}""" if servers else ""
     body = f"""<tbody id="cv-mb">{"".join(row(i, bv, m) for i, (bv, m) in enumerate(named)) or '<tr><td class="cv-dim">no models listed yet: Read the machines again</td></tr>'}</tbody>"""
-    ctl = f"""<div class="row" style="flex-wrap:wrap"><input id="cv-mf" class="module-select" placeholder="hide what is not looked for (e.g. lora, embedding)" style="width:14em" title="Rows whose name or what they do does not hold this are hidden; the filter is remembered on this page"><span class="grow"></span><button type="button" class="ui-btn cv-small" id="cv-loc">places</button></div>"""
+    kinds = sorted({k for v in does.values() for k in v})
+    ctl = f"""<div class="row" style="flex-wrap:wrap"><input id="cv-mf" class="module-select" placeholder="find (name or what it does)" style="width:12em" title="Rows whose name or what they do does not hold this are hidden; remembered on this page"><select id="cv-mk" class="module-select" title="Only models that do this"><option value="">does anything</option>{"".join(C._option(k, k, "") for k in kinds)}</select><label class="cv-dim" title="LoRAs and other add-ons that are not models on their own"><input type="checkbox" id="cv-mlora" checked> hide LoRAs</label><select id="cv-ms" class="module-select" title="Order of the rows"><option value="name">by name</option><option value="size">largest first</option><option value="copies">fewest copies first</option></select><span class="grow"></span><button type="button" class="ui-btn cv-small" id="cv-loc">places</button></div>"""
     js = """<script>(function () {
       var mb = document.getElementById('cv-mb'); if (!mb) return;
       var tb = mb.closest('table');
-      var f = document.getElementById('cv-mf'), l = document.getElementById('cv-loc');
-      try { f.value = sessionStorage.getItem('cv-models-q') || '' } catch (e) {}
+      var f = document.getElementById('cv-mf'), l = document.getElementById('cv-loc'), k = document.getElementById('cv-mk'), lo = document.getElementById('cv-mlora'), so = document.getElementById('cv-ms');
+      var keep = function (id, el, prop) { try { var v = sessionStorage.getItem(id); if (v !== null) el[prop] = prop === 'checked' ? v === '1' : v; } catch (e) {} };
+      keep('cv-models-q', f, 'value'); keep('cv-models-k', k, 'value'); keep('cv-models-lora', lo, 'checked'); keep('cv-models-s', so, 'value');
       function go() {
-        var q = f.value.trim().toLowerCase();
-        try { sessionStorage.setItem('cv-models-q', f.value) } catch (e) {}
-        for (var r = 0; r < mb.rows.length; r++) {
-          var t = (mb.rows[r].textContent || '').toLowerCase();
-          mb.rows[r].style.display = (!q || t.indexOf(q) >= 0) ? '' : 'none';
-        }
+        var q = f.value.trim().toLowerCase(), kind = k.value, rows = Array.prototype.slice.call(mb.rows);
+        try { sessionStorage.setItem('cv-models-q', f.value); sessionStorage.setItem('cv-models-k', kind); sessionStorage.setItem('cv-models-lora', lo.checked ? '1' : '0'); sessionStorage.setItem('cv-models-s', so.value); } catch (e) {}
+        rows.forEach(function (r) {
+          var ks = (r.dataset.kinds || '').split(' '), t = (r.textContent || '').toLowerCase();
+          var lora = ks.length && ks.every(function (x) { return x.indexOf('lora') >= 0; });
+          r.style.display = (!q || t.indexOf(q) >= 0) && (!kind || ks.indexOf(kind) >= 0) && !(lo.checked && lora) ? '' : 'none';
+        });
+        var by = so.value, num = function (r, a) { return parseFloat(r.dataset[a] || '0'); };
+        rows.sort(function (a, b) { return by === 'size' ? num(b, 'size') - num(a, 'size') : by === 'copies' ? num(a, 'copies') - num(b, 'copies') : 0; });
+        if (by !== 'name') rows.forEach(function (r) { mb.appendChild(r); });
       }
-      f.addEventListener('input', go); go();
+      [f, k, lo, so].forEach(function (el) { el.addEventListener(el === f ? 'input' : 'change', go); }); go();
       var cols = tb.querySelectorAll('tr > :nth-child(6)'), on = false;
       function places() {
         for (var i = 0; i < cols.length; i++) cols[i].style.display = on ? '' : 'none';
@@ -220,6 +220,15 @@ async def _h_copy(request, payload, imr):
         t["running"] = False
     asyncio.create_task(go())
     return await C._refresh(request, imr, payload["face"], C._note(f"""{"Moving" if payload.get("move") else "Copying"} {C._esc(name)}: this page follows it."""))
+
+async def _h_bring(request, payload, imr):
+    """The window that brings a model to a machine: from which machine that holds it (each with where its copy sits), copied or moved."""
+    R, names = C.AV.resources, {g["id"]: g["name"] for g in C.AV.resources.groups()}
+    srcs, dst = [x for x in R.copies(payload["mid"]) if (next((g for g in R.groups() if g["id"] == x["grp"]), {}).get("kind") == "machine")], payload["dst"]
+    opts = "".join(f"""<option value="{C._esc(x["grp"])}">{C._esc(names.get(x["grp"], x["grp"]))} - {C._esc(x.get("location") or "")}</option>""" for x in srcs)
+    fid = "cv-bring-f"
+    form = f"""<form id="{fid}" class="cv-form" onsubmit="return false"><label class="row"><span class="cv-dim">from</span><select name="src" class="module-select grow">{opts}</select></label><div class="row"><span class="grow"></span>{C._btn("Copy here", "res_copy", face=payload["face"], mid=payload["mid"], dst=dst, include="#" + fid, title="Sent straight from that machine; checked by size and header once there")}{C._btn("Move here", "res_copy", face=payload["face"], mid=payload["mid"], dst=dst, move="1", include="#" + fid, confirm="It is removed from where it was once the copy is checked.")}</div></form>"""
+    return imr.oob(C.UI.modal("cv-bring", f"""{C._esc(next((x["name"] for x in srcs), payload["mid"]))} to {C._esc(names.get(dst, dst))}""", form, width="95%", max_width="36rem"), "cv-modal")
 
 async def _h_remove(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin removes models.", True), "cv-msg")

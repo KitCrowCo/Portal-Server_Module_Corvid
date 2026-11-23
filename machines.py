@@ -92,7 +92,8 @@ async def section(face_id: str, admin: bool, look: tuple, src: dict, opened: boo
     order = {"active": 0, "updating": 1, "installed": 1}
     rows = "".join(row(m) for m in sorted(d["modules"], key=lambda m: (order.get(m["state"], 2), m["name"])))
     on = sum(m["state"] == "active" for m in d["modules"])
-    return f"""<details class="cv-machine"{" open" if opened else ""}><summary><b>{C._esc(pname)}</b> <span class="cv-dim">{C._esc(p["url"])} | {on} active, {sum(m["state"] == "installed" for m in d["modules"])} installed, {len(d["modules"])} known | </span>{age_chip(face_id, p["id"], mods[2])}</summary>{said}{await _code(face_id, p, src, admin)}{rows}{await _services(face_id, p)}{await _locations(face_id, p)}<div class="cv-role"><div class="row"><b class="grow">Its settings</b>{C._btn("Show", "knobs_form", face=face_id, pid=p["id"], title="Every value this machine lets a manager set, by program")}</div><div id="cv-knobs-{C._esc(p["id"])}"></div></div></details>"""
+    again = C._tags("machine:" + p["id"], get=f"""{C._P}/machine_section?face={C.quote(face_id)}&amp;pid={C.quote(p["id"])}""")   # asks for itself again when the machine changes (corvid _changed)
+    return f"""<details class="cv-machine" id="{C._elid("cv-mach-" + p["id"])}" {again}{" open" if opened else ""}><summary><b>{C._esc(pname)}</b> <span class="cv-dim">{C._esc(p["url"])} | {on} active, {sum(m["state"] == "installed" for m in d["modules"])} installed, {len(d["modules"])} known | </span>{age_chip(face_id, p["id"], mods[2])}</summary>{said}{await _code(face_id, p, src, admin)}{rows}{await _services(face_id, p)}{await _locations(face_id, p)}<div class="cv-role"><div class="row"><b class="grow">Its settings</b>{C._btn("Show", "knobs_form", face=face_id, pid=p["id"], title="Every value this machine lets a manager set, by program")}</div><div id="cv-knobs-{C._esc(p["id"])}"></div></div></details>"""
 
 def age_chip(face_id: str, pid: str, drawn: dict) -> str:
     """How old the drawn answer is. While the machine is asked again it asks for itself (GET /machine_age); when a newer answer is in, it offers to show it."""
@@ -118,26 +119,31 @@ def _knob_value(k: dict, raw):
     return int(float(raw)) if k["type"] == "integer" else float(raw) if k["type"] == "number" else raw
 
 async def _h_knobs_form(request, payload, imr):
-    p, el = C.AV.lib.get("provider", payload["pid"]), f"""cv-knobs-{payload["pid"]}"""
+    """The machine's settings form, drawn into payload "into" (default its section in Machines); "only": the comma-separated keys to show (the loading rules), else every setting by module."""
+    p, el = C.AV.lib.get("provider", payload["pid"]), payload.get("into") or f"""cv-knobs-{payload["pid"]}"""
     if payload.get("close"): return imr.oob("", el)
     try: knobs = (await C.PROV.machine(p, "GET", "/knobs", timeout=10.0))["knobs"]
     except C.PROV.ProviderError as e: return imr.oob(C._note(C.older(e, "list its settings"), True), el)
+    knobs = [k for k in knobs if k["key"] in payload["only"].split(",")] if payload.get("only") else knobs
     shown = lambda k: json.dumps(k["value"]) if isinstance(k["value"], bool) else k["value"]
-    groups = "".join(f"""<details class="sec"><summary><b>{C._esc(m)}</b> <span class="cv-dim">{len(ks)} settings{", " + str(sum(1 for k in ks if k["value"] is not None)) + " set" if any(k["value"] is not None for k in ks) else ""}</span></summary>{C._group([_knob_field(k) for k in ks]).render({k["key"]: shown(k) for k in ks if k["value"] is not None}, name_prefix="k_")}</details>""" for m, ks in {m: [k for k in knobs if k["module"] == m] for m in dict.fromkeys(k["module"] for k in knobs)}.items())
+    groups = "".join(f"""<details class="sec" {"open" if payload.get("only") else ""}><summary><b>{C._esc(m)}</b> <span class="cv-dim">{len(ks)} settings{", " + str(sum(1 for k in ks if k["value"] is not None)) + " set" if any(k["value"] is not None for k in ks) else ""}</span></summary>{C._group([_knob_field(k) for k in ks]).render({k["key"]: shown(k) for k in ks if k["value"] is not None}, name_prefix="k_")}</details>""" for m, ks in {m: [k for k in knobs if k["module"] == m] for m in dict.fromkeys(k["module"] for k in knobs)}.items())
     fid = f"""cv-knobs-f-{payload["pid"]}"""
-    return imr.oob(f"""<form class="cv-form" id="{fid}" onsubmit="return false">{C._dim("A value left empty is the machine's own. Only what you change is sent; the machine keeps the version before each change.")}{groups}<div class="row"><span class="grow"></span>{C._btn("Save what changed", "knobs_save", face=payload["face"], pid=p["id"], include="#" + fid)}{C._btn("Close", "knobs_form", pid=p["id"], close="1")}</div></form>""", el)
+    return imr.oob(f"""<form class="cv-form" id="{fid}" onsubmit="return false">{C._dim("A value left empty is the machine's own. Only what you change is sent; the machine keeps the version before each change.")}{groups}<div class="row"><span class="grow"></span>{C._btn("Save what changed", "knobs_save", face=payload["face"], pid=p["id"], into=el, only=payload.get("only", ""), include="#" + fid)}{C._btn("Close", "knobs_form", pid=p["id"], into=el, close="1")}</div></form>""", el)
 
 async def _h_knobs_save(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin changes a machine's settings.", True), "cv-msg")
     p = C.AV.lib.get("provider", payload["pid"])
     try:
         knobs = (await C.PROV.machine(p, "GET", "/knobs", timeout=10.0))["knobs"]
+        knobs = [k for k in knobs if k["key"] in payload["only"].split(",")] if payload.get("only") else knobs
         got = C._group([_knob_field(k) for k in knobs]).parse(payload, "k_")
         changed = {k["key"]: v for k in knobs if f"""k_{k["key"]}""" in payload and (v := _knob_value(k, got[k["key"]])) != (None if k["value"] in ("", [], {}) else k["value"])}   # an empty value that stays empty is no change
         for key, v in changed.items(): await C.PROV.machine(p, "PATCH", "/settings", {"path": key, "value": v, "source": f"{C._user(request)} from the portal"}, timeout=30.0)
     except (C.PROV.ProviderError, C.BI.SettingsError, ValueError) as e: return imr.oob(C._note(f"Not all saved: {e}", True), "cv-msg")
     C._recheck(p["id"])
-    return await C._refresh(request, imr, payload["face"], C._note(f"""{p.get("name") or p["id"]}: """ + (", ".join(f"{k} = {C._shown(v) if v is not None else 'its own again'}" for k, v in changed.items()) if changed else "nothing was changed") + "."))
+    imr.oob(C._note(f"""{p.get("name") or p["id"]}: """ + (", ".join(f"""{k} = {C._shown(v) if v is not None else "its own again"}""" for k, v in changed.items()) if changed else "nothing was changed") + "."), "cv-msg")
+    C._changed(imr, f"""machine:{p["id"]}""")   # every part showing this machine asks for itself again; the rest of the page stays
+    return imr.oob("", payload.get("into") or f"""cv-knobs-{p["id"]}""")   # the form closes; the rest of the page stays as it was
 
 # --- Magpie's own code: the portal's copy (a Tool Library folder, kept from git or uploaded) against each machine's ---
 

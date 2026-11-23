@@ -36,6 +36,10 @@ def _attr(name: str, v: str) -> str: return f""" {name}="{_esc(v)}" """.rstrip()
 def _act(t: str, confirm: str = None, include: str = None, **kw) -> str: return f"""hx-post="/im/in" hx-swap="none" hx-vals="{_esc(json.dumps({"type": "corvid_" + t, "branch": IM.branch_id, "lvl": 1, **kw}))}"{_attr("hx-include", include)}{_attr("hx-confirm", confirm)}"""
 def _btn(label: str, t: str, cls: str = "ui-btn", title: str = "", **kw) -> str: return f"""<button type="button" class="{cls}"{_attr("title", title)} {_act(t, **kw)}>{label}</button>"""
 def _dim(text: str) -> str: return f"""<div class="cv-dim">{text}</div>""" if text else ""
+def _tags(*tags, get: str) -> str: return f"""data-tags="{_esc(" ".join(tags))}" hx-get="{get}" hx-trigger="cv-refresh" hx-swap="outerHTML" """   # a part of the page that asks for itself again when one of its tags is said to have changed (_changed); get answers the part whole, these attributes included
+def _changed(imr, *tags):
+    """Says to the page that what these tags stand for changed ("machine:<id>", "pools", ...): each part showing it asks for itself again; nothing else is redrawn."""
+    return imr.oob(f"""<script>window.cvChanged && cvChanged({json.dumps(list(tags))})</script>""", "cv-sig")
 def _note_oob(text: str, bad: bool = True) -> str: return f"""<div id="cv-msg" hx-swap-oob="innerHTML">{_note(text, bad)}</div>"""   # a note pushed to the page while nothing asked for it
 def _note(text: str, bad: bool = False) -> str: return f"""<div class="{"cv-err" if bad else "cv-note"}">{_esc(text)}</div>"""
 def _shown(v) -> str: return "" if v is None else v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
@@ -835,7 +839,7 @@ async def _region(request, state: dict, region: str, msg: str = "") -> str:
         if _embeds(host): bar = _folded(host, tab, guest, face, vid) if tab.get("rows") == "folded" else f"""<div class="row cv-rows"><div class="grow">{bar}</div><span class="chip cv-link" title="Fold these rows away; what is shown stays" {_act("open_tab", id=host["id"], rows="folded")}>&#x25B4;</span></div>"""
     if region == "main" and len(parts) == 1 and parts[0][0]["panel"] == "conversation": return bar + parts[0][1]   # a conversation alone fills the workspace
     body = "".join(_sec(spec.get("title", ""), html_) for spec, html_ in parts)
-    top = f"""{_dim(_esc(face.get("about", "")))}<div id="cv-msg">{msg}</div><div id="cv-modal"></div>""" if region == "main" else ""   # cv-modal: a window opened over the workspace (UI.modal); redrawing the workspace closes it
+    top = f"""<div class="row">{_dim(_esc(face.get("about", "")))}<span class="grow"></span><button type="button" class="ui-btn cv-small" title="Ask again for every part of this page that shows changing things (machines, pools, runs), without redrawing the rest" onpointerdown="cvChanged(['*'])">&#x21BB;</button></div><div id="cv-msg">{msg}</div><div id="cv-modal"></div><div id="cv-sig" style="display:none"></div>""" if region == "main" else ""   # cv-modal: a window opened over the workspace (UI.modal); redrawing the workspace closes it
     return f"""{bar}<div class="scroll-pane cv">{top}{body}{"<div id='cv-run-view'></div>" if region == "right" else ""}</div>"""
 
 async def _tab_content(request, state: dict):
@@ -926,7 +930,7 @@ async def machine_section(request: Request, face: str, pid: str, open: str = "")
 async def machine_age(request: Request, face: str, pid: str, t: float): return HTMLResponse(MACHINES.age_chip(face, pid, {**(AV.seen.rows.get(f"{pid}:modules") or {"t": 0.0, "error": ""}), "t": t}))
 
 @router.get("/loading", response_class=HTMLResponse)
-async def loading_row(request: Request, pid: str): return HTMLResponse(await BESIDE["loading_view"].row(AV.lib.get("provider", pid)))
+async def loading_row(request: Request, pid: str, face: str = "", inside: int = 0, wrap: int = 0): return HTMLResponse(await (BESIDE["loading_view"].wrapped(AV.lib.get("provider", pid), face) if wrap else BESIDE["loading_view"].row(AV.lib.get("provider", pid), face, bool(inside))))
 
 @router.get("/prompts", response_class=HTMLResponse)
 async def prompts_list(request: Request, face: str): return HTMLResponse(await BESIDE["prompts_view"].p_prompts(SimpleNamespace(request=request, face=AV.lib.get("face", face), key="", spec={})))
@@ -983,6 +987,13 @@ if (!window.cvKeepOpen) {   /* a panel redrawn on its own (polling, an answer) k
     document.body.addEventListener('htmx:oobBeforeSwap', function(e){ var t = e.detail.target; if (t && t.querySelectorAll) t.querySelectorAll('details[id]').forEach(function(d){ window.cvKeepOpen[d.id] = d.open; }); });
     document.body.addEventListener('htmx:afterSettle', function(){ document.querySelectorAll('details[id]').forEach(function(d){ if (d.id in window.cvKeepOpen) d.open = window.cvKeepOpen[d.id]; }); });
 }
+/* What changed, said once for the whole page (_changed): every part whose data-tags names one of the tags (a whole kind like "machine", or one like "machine:n2"; "*" for all) asks for itself again with its own hx-get on the event cv-refresh. Parts know what they show; the server only says what changed. */
+window.cvChanged = window.cvChanged || function (tags) {
+    document.querySelectorAll('[data-tags]').forEach(function (el) {
+        var mine = el.dataset.tags.split(' ');
+        if (tags.indexOf('*') >= 0 || mine.some(function (t) { return tags.indexOf(t) >= 0 || tags.indexOf(t.split(':')[0]) >= 0; })) htmx.trigger(el, 'cv-refresh');
+    });
+};
 """
 
 CSS = """

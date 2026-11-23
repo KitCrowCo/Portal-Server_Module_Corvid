@@ -7,6 +7,12 @@
    {
     "id": "operations",
     "name": "Operations",
+    "left": [
+     {
+      "panel": "now",
+      "title": "Work now on every machine (pool work counted where it runs)"
+     }
+    ],
     "main": [
      {
       "panel": "spread",
@@ -50,6 +56,12 @@
    {
     "id": "machines",
     "name": "Machines",
+    "left": [
+     {
+      "panel": "now",
+      "title": "Work now on every machine"
+     }
+    ],
     "main": [
      {
       "panel": "providers",
@@ -84,6 +96,12 @@
      {
       "panel": "models",
       "title": "Models, and where each copy is"
+     }
+    ],
+    "right": [
+     {
+      "panel": "fits",
+      "title": "What fits where (asked per machine)"
      }
     ]
    },
