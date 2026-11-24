@@ -13,7 +13,7 @@ def _profile_id(c) -> str:
     conv, t = C._conv_spec(c.face), C._current(c.request, c.face, c.tab)
     pl = C.AV.lib.get("pipeline", C._pipe(conv, t)) if C.AV.lib.has("pipeline", C._pipe(conv, t)) else {}
     me = C._user(c.request)
-    mine = [x["id"] for x in C.AV.lib.list("agent") if not x.get("owner") or me in (x["owner"], *(x.get("users") or []))]
+    mine = [x["id"] for x in C.AV.lib.list("agent") if not x.get("owner") or me in (x["owner"], *(x.get("users") or [])) or "*" in (x.get("users") or [])]
     return str({**{k: v.get("default") for k, v in (pl.get("params") or {}).items()}, **C._base(conv, t), **t.get("inputs", {})}.get("profile") or (mine[0] if len(mine) == 1 else ""))   # none chosen: the one AI this person may work with (as the run decides it, agents.prepare)
 
 def _dir(name: str): return C.ENV["tools"]["aviary"].agent_loop.SPACES_DIR / name
@@ -69,7 +69,8 @@ async def p_member(c) -> str:
     pr, g = C.AV.lib.get("agent", aid), C.AV.lib.get("agent", aid).get("grants") or {}
     d = g.get("delegate")
     granted = "".join(f"""<div class="row"><span class="cv-dim" style="min-width:6rem">{C._esc(k)}</span><span class="mono" style="overflow-wrap:anywhere">{C._esc(json.dumps(v, ensure_ascii=False) if not isinstance(v, str) else v)}</span></div>""" for k, v in g.items() if k != "delegate")
-    works = f"""Works for {C._esc(pr.get("owner") or "nobody")}{f" (and {C._esc(', '.join(pr['users']))})" if pr.get("users") else ""}"""
+    others = ", ".join("everyone" if u == "*" else u for u in pr.get("users") or [])
+    works = f"""Works for {C._esc(pr.get("owner") or "everyone (no one person)")}{f" (and {C._esc(others)})" if others else ""}"""
     hands = f"""May hand tasks to sub-agents: {d.get("most", 3)} per answer, {d.get("rounds", 30)} rounds each, with part of these grants.""" if d else "Does not hand tasks on."
     space = f"""<b>Its own space</b> <span class="cv-dim">{C._esc(g["space"])}: written without asking</span>{_space(g["space"])}""" if g.get("space") else ""
     projects = f"""<b>Projects</b>{_projects(aid, pr.get("owner") or C._user(c.request), g.get("projects"))}""" if g.get("projects") else ""

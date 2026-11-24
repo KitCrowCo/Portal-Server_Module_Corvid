@@ -12,6 +12,32 @@ def init(c):
 
 # --- Reading ---
 
+def _notes(r, *what) -> list:
+    f = r.dir / "journal.jsonl"
+    return [e for e in map(json.loads, f.read_text().splitlines()) if e["what"] in what] if f.exists() else []
+
+def _placed(e: dict) -> str:
+    """A role's placement in words: the model, the machine, what the machine said it needs, and whether it waits."""
+    who = (C.AV.lib.get("provider", e["provider"]) if C.AV.lib.has("provider", e["provider"]) else {}).get("name") or e["provider"]
+    need = f""" (needs about {e["need_gb"]} GB)""" if e.get("need_gb") else ""
+    return f"""{C._esc(e["role"])}: {C._esc(e["asset"])} on {C._esc(who)}{need}{" - waits for the machine" if e.get("fits") == "wait" else ""}"""
+
+def _n(u: dict, *keys) -> int: return int(next((u[k] for k in keys if u.get(k) is not None), 0) or 0)   # a token count under any of the names programs use
+
+def about(r) -> str:
+    """What a turn took, under the progress line: each role's machine and model with what the machine said it needs, the last request's tokens (in, out, against the window asked for or met), all requests' together, and any conversation fitted to a window."""
+    placed = [e for k in _tree(r) for e in _notes(k, "placed")]
+    work = [e for k in _tree(r) for e in _notes(k, "work")]
+    fit = [e for k in _tree(r) for e in _notes(k, "fit")]
+    seen = {}
+    for e in placed: seen[(e["role"], e["provider"], e["asset"])] = e
+    where = " | ".join(_placed(e) for e in seen.values())
+    last, ins, outs = (work[-1].get("usage") or {}) if work else {}, sum(_n(e.get("usage") or {}, "prompt_n", "prompt_tokens", "prompt_eval_count") for e in work), sum(_n(e.get("usage") or {}, "gen_n", "completion_tokens", "eval_count") for e in work)
+    win = int(r.data.get("num_ctx") or 0) or (fit[-1].get("window") if fit else 0)
+    tokens = f"""last request: {_n(last, "prompt_n", "prompt_tokens", "prompt_eval_count")} tokens in{f" of a {win} window" if win else ""}, {_n(last, "gen_n", "completion_tokens", "eval_count")} out | {len(work)} request(s): {ins} in, {outs} out""" if work else ""
+    trimmed = f"""fitted to the window {len(fit)} time(s), the latest keeping {fit[-1].get("messages")} messages""" if fit else ""
+    return "".join(C._dim(x) for x in (where, tokens, trimmed) if x)
+
 def _entries(r) -> list:
     f = r.dir / "journal.jsonl"
     return [{**e, "run": r.id} for e in map(json.loads, f.read_text().splitlines()) if e["what"] in ("round", "check")] if f.exists() else []
@@ -69,4 +95,4 @@ async def p_trace(c) -> str:
     t = C._current(c.request, c.face, c.tab)
     r = C.AV.director.runs.get(t["pending"]) if t["pending"] else None
     if not r: return f"""<div {C.BESIDE["status_view"]._again(c, 15)}>{C._dim("Nothing has run in this conversation yet.")}</div>"""
-    return f"""<div {C.BESIDE["status_view"]._again(c, 2 if r.meta["state"] in C.LIVE else 15)}>{progress(r)}{C._note(r.meta["error"], True) if r.meta.get("error") else ""}{tasks(r)}<details id="{_id("rounds", r.id)}" open><summary><b>Rounds</b></summary>{run_trace(r) or C._dim("This turn made no agent rounds (or ran before rounds were recorded).")}</details><div class="row">{C._btn("Open the run", "run_view", "ui-btn cv-small", id=r.id)}{C._btn("Change ...", "run_edit", "ui-btn cv-small", face=c.face["id"], id=r.id, title="Its form: Start anew, or Go on with this run from where it is (more rounds, a larger context window)") if r.meta["state"] not in C.LIVE else ""}</div></div>"""
+    return f"""<div {C.BESIDE["status_view"]._again(c, 2 if r.meta["state"] in C.LIVE else 15)}>{progress(r)}{about(r)}{C._note(r.meta["error"], True) if r.meta.get("error") else ""}{tasks(r)}<details id="{_id("rounds", r.id)}" open><summary><b>Rounds</b></summary>{run_trace(r) or C._dim("This turn made no agent rounds (or ran before rounds were recorded).")}</details><div class="row">{C._btn("Open the run", "run_view", "ui-btn cv-small", id=r.id)}{C._btn("Change ...", "run_edit", "ui-btn cv-small", face=c.face["id"], id=r.id, title="Its form: Start anew, or Go on with this run from where it is (more rounds, a larger context window)") if r.meta["state"] not in C.LIVE else ""}</div></div>"""

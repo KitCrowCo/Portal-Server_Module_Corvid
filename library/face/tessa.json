@@ -82,8 +82,9 @@
     },
     {
      "panel": "library",
-     "title": "Modes",
+     "title": "AI members and modes",
      "kinds": [
+      "agent",
       "mode"
      ]
     }
