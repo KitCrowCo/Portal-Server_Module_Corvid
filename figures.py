@@ -2,7 +2,6 @@
 Nothing here knows what a figure means: the names offered are those the runs have. A person who is not an admin sees only the runs they started.
 C is a live view of corvid.py's globals, set when Corvid starts."""
 import re, json, time, asyncio
-from collections import Counter
 
 C = None
 WHEN = "t"   # the x choice that is not a figure: when the work ended
@@ -69,7 +68,7 @@ async def now_html(request, face_id: str) -> str:
         try: return p, await C.PROV.machine(p, "GET", "/control/status", timeout=8.0), ""
         except C.PROV.ProviderError as e: return p, None, C.older(e, "say what it is doing")
     provs = C.AV.lib.list("provider")
-    src = {re.sub(r"[^A-Za-z0-9_-]", "_", q["id"])[:40]: q.get("name") or q["id"] for q in provs}   # a model source's name on a machine -> the machine it reaches (spread_view._src)
+    src, urls = {re.sub(r"[^A-Za-z0-9_-]", "_", q["id"])[:40]: q.get("name") or q["id"] for q in provs}, {_host(q.get("url")) for q in provs}   # a model source's name on a machine -> the machine it reaches (spread_view._src); urls: a source that is a machine of this portal (by address, whatever it was named) has its own table
     got, total = await asyncio.gather(*(one(p) for p in provs if not p.get("speaks"))), {"n": 0, "tps": 0.0}
     for p, st, err in got:
         for j in (st or {}).get("requests") or []:
@@ -81,23 +80,38 @@ async def now_html(request, face_id: str) -> str:
             out += f"""<div class="cv-machine"><b>{name}</b> {C._note(err, True)}</div>"""
             continue
         m = st.get("memory") or {}
-        mine, sent = [j for j in st.get("requests") or [] if j["capability"] != "warm" and j.get("adapter") != "remote"], [j for j in st.get("requests") or [] if j.get("adapter") == "remote"]
-        jobs = "".join(_grouped(mine))
-        to = Counter(src.get(k, k) for k in (str(j.get("model") or "").split("/", 1)[0] for j in sent))
-        jobs += f"""<tr><td colspan="6" class="cv-dim">also passed on from here (shown where they run): {C._esc(", ".join(f"{k} {v}" for k, v in sorted(to.items())))}</td></tr>""" if sent else ""
+        mine = [j for j in st.get("requests") or [] if j["capability"] != "warm" and j.get("adapter") != "remote"]   # requests passed on to another machine are shown where they run, not here
         held = ", ".join(f"""{C._esc(s["name"])} {s.get("rss_gb") or 0:.1f} GB""" for s in st.get("services") or [] if s.get("pid"))
         recent = " | ".join(f"""{C._esc(str(d.get("model") or d.get("kind")))} {d.get("seconds")} s {C._esc(d.get("outcome") or "")}""" for d in list(st.get("recent") or [])[-4:])
         mem = f"""{m.get("ram_avail_gb", "?")} of {m.get("ram_total_gb", "?")} GB free""" + (f""" | GPU {m["gpu_used_gb"]} GB used""" if m.get("gpu_used_gb") else "") + (f""" | load {m["load1"]}""" if m.get("load1") is not None else "") + (f""" | {m["temp_c"]} C""" if m.get("temp_c") else "") if m else ""
-        out += f"""<div class="cv-machine"><div class="row"><b class="grow">{name}</b><span class="cv-dim">{mem} | {len(st.get("queued") or [])} waiting</span></div><table class="cv-tbl"><tr><th>doing</th><th>model</th><th>working</th><th>waiting</th><th>longest</th><th>speed (all working)</th></tr>{jobs or '<tr><td colspan="6" class="cv-dim">nothing running</td></tr>'}</table>{C._dim("holding memory: " + held) if held else ""}{C._dim("last finished: " + recent) if recent else ""}</div>"""
-        out += _sources_now(name, {**st, "sources": {n: v for n, v in (st.get("sources") or {}).items() if n not in src}})   # a source that is another machine of this portal has its own table already
+        out += f"""<div class="cv-machine"><div class="row"><b class="grow">{name}</b><span class="cv-dim">{mem} | {sum(1 for j in mine if j["phase"] != "queued")} working, {sum(1 for j in mine if j["phase"] == "queued")} waiting here</span></div>{_streams(p["id"], mine)}{C._dim("holding memory: " + held) if held else ""}{C._dim("last finished: " + recent) if recent else ""}</div>"""
+        out += _sources_now(name, {**st, "sources": {n: v for n, v in (st.get("sources") or {}).items() if n not in src and _host(v.get("url")) not in urls}})
     out += "".join(await asyncio.gather(*(_server_now(p) for p in provs if p.get("speaks"))))
     return out + C._dim(f"Every {NOW_EVERY_S} s. A running job's speed is counted from what it has streamed (about a token a piece); a finished one's is the program's own figure.")
 
-def _grouped(jobs: list) -> list:
-    """A machine's requests as one row per kind of work and model: how many are working and waiting, the longest, and their speeds together. A flood (a knowledge ingest) is one row, not a row per request."""
-    by = {}
+def _host(url) -> str: return re.sub(r"^\w+://", "", str(url or "")).rstrip("/").lower()
+
+def _ctx(j: dict) -> tuple:
+    """A request's context as its machine reads it while it streams: tokens held (of them reused from the cache) against its share of the window, and the memory they take."""
+    x = j.get("ctx") or {}
+    if not x.get("of"): return "-", "-"
+    pct, reused = f""" ({round(100 * x["used"] / x["of"])}%)""" if x.get("used") else "", f""" - {x["cached"]} reused""" if x.get("cached") else ""
+    return f"""{x.get("used", 0)} / {x["of"]}{pct}{reused}""", f"""{x.get("gb", 0)} GB"""
+
+def _stream(j: dict) -> str:
+    used, gb = _ctx(j)
+    return f"""<tr><td>{C._esc(j["phase"])}</td><td>{C._esc(j["capability"])}</td><td class="mono">{C._esc(str(j.get("model") or ""))}</td><td>{j["age_s"]} s</td><td>{j.get("out_n") or 0}</td><td>{_tps(j) or "-"}</td><td>{C._esc(used)}</td><td>{gb}</td></tr>"""
+
+def _streams(pid: str, jobs: list) -> str:
+    """A machine's requests that run there: per kind of work and model a line for all of them together, each working request on its own line (tokens written, speed, its context in tokens and memory), and the waiting ones folded under a line of their own. Requests passed on to another machine are shown there."""
+    by, rows = {}, ""
     for j in jobs: by.setdefault((j["capability"], str(j.get("model") or "")), []).append(j)
-    return [f"""<tr><td>{C._esc(cap)}</td><td class="mono">{C._esc(model)}</td><td>{sum(1 for j in js if j["phase"] in ("running", "loading"))}</td><td>{sum(1 for j in js if j["phase"] == "queued")}</td><td>{max(j["age_s"] for j in js)} s</td><td>{round(sum(float(j.get("live_tps") or (j.get("timings") or {}).get("tps") or 0) for j in js if j["phase"] == "running"))} t/s</td></tr>""" for (cap, model), js in sorted(by.items())]
+    for (cap, model), js in sorted(by.items()):
+        work, wait = [j for j in js if j["phase"] != "queued"], [j for j in js if j["phase"] == "queued"]
+        rows += f"""<tr class="cv-sum"><td><b>all</b></td><td>{C._esc(cap)}</td><td class="mono">{C._esc(model)}</td><td>{max((j["age_s"] for j in work), default=0)} s longest</td><td>{sum(int(j.get("out_n") or 0) for j in work)}</td><td>{round(sum(float(j.get("live_tps") or 0) for j in work))} t/s</td><td>{len(work)} working, {len(wait)} waiting</td><td>{round(sum(float((j.get("ctx") or {}).get("gb") or 0) for j in work), 2)} GB</td></tr>"""
+        rows += "".join(_stream(j) for j in sorted(work, key=lambda j: -j["age_s"]))
+        rows += f"""<tr><td colspan="8"><details id="cv-wait-{C._esc(pid)}-{C._esc(cap)}-{re.sub(r"[^A-Za-z0-9_-]", "_", model)}"><summary class="cv-dim">{len(wait)} waiting - longest {max(j["age_s"] for j in wait)} s</summary><table class="cv-tbl">{"".join(_stream(j) for j in sorted(wait, key=lambda j: -j["age_s"]))}</table></details></td></tr>""" if wait else ""
+    return f"""<table class="cv-tbl"><tr><th>state</th><th>doing</th><th>model</th><th>for</th><th>written</th><th>speed</th><th>context: tokens held / its window</th><th>context memory</th></tr>{rows or '<tr><td colspan="8" class="cv-dim">nothing running</td></tr>'}</table>"""
 
 def _loaded(name: str, note: str, loaded: list) -> str:
     """What a server outside Magpie (an Ollama) holds loaded, as it says: each model's size and quantization, memory, the part on the GPU, context, kept until."""

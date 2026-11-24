@@ -145,6 +145,25 @@ async def p_guide(c) -> str:
     rows = "".join(f"""<div class="row"><span class="{"cv-ok" if ok else "cv-dim"}">{"&#x2713;" if ok else "&#x25CB;"}</span><span class="grow">{C._esc(label)}{C._dim(C._esc(hint))}</span></div>""" for ok, label, hint in steps)
     return rows
 
+# --- Help: the portal guide (an Aviary library context, so a person reads it here and a model can be given it) ---
+GUIDE_ID = "portal_guide"
+
+def _sections(text: str) -> list:
+    """The guide cut at its second-level headings: [(heading, markdown)], the part before the first heading as "About this guide"."""
+    parts = re.split(r"(?m)^## ", text)
+    return [("About this guide", parts[0])] + [(p.split("\n", 1)[0].strip(), p.split("\n", 1)[1] if "\n" in p else "") for p in parts[1:]]
+
+def _section(i: int, head: str, body: str, open_at: str) -> str: return f"""<details class="cv-guide-sec" id="cv-guide-{i}"{" open" if open_at and open_at.lower() in head.lower() else ""}><summary><b>{C._esc(head)}</b></summary>{C.BI.md_plus_transpiler(body)}</details>"""
+
+async def _h_help(request, payload, imr):
+    """The portal guide in a window over the page: every section folded, the one about this face open, a search that keeps the sections holding all the words typed. The guide is the library context portal_guide - a copy saved in the library (Settings, Library) is what shows, so it can be added to or corrected."""
+    if not C.AV.lib.has("context", GUIDE_ID): return imr.oob(C._note("The guide (library context portal_guide) is not in the library.", True), "cv-msg")
+    parts, at = _sections(C.AV.lib.get("context", GUIDE_ID)["text"]), str(payload.get("open") or "")
+    at = at if at and any(at.lower() in h.lower() for h, _ in parts) else parts[1][0] if len(parts) > 1 else ""   # the section about this face, else the overview
+    secs = "".join(_section(i, h, b, at) for i, (h, b) in enumerate(parts))
+    find = """<input type="search" class="grow" placeholder="find a word (every word typed must be in a section)" oninput="var w=this.value.toLowerCase().split(/\\s+/).filter(Boolean);document.querySelectorAll('.cv-guide-sec').forEach(function(d){var t=d.textContent.toLowerCase(),hit=w.every(function(x){return t.indexOf(x)>=0});d.style.display=hit?'':'none';d.open=w.length>0&&hit})">"""
+    return imr.oob(C.UI.modal("cv-help", "Guide: what the words mean here, and how the parts fit", f"""<div class="row">{find}</div>{C._dim("The same text can be given to a model as a context (Contexts: Portal guide).")}{secs}""", width="95%", max_width="60rem"), "cv-help-slot")
+
 def _kind(kind: str) -> dict: return C.AV.lib.get("kind", kind) if C.AV.lib.has("kind", kind) else {}   # what a kind is for and which of its parts a form shows (library kind "kind"); a kind without one is edited as JSON
 def _people() -> list:
     """The portal's user names."""
@@ -214,4 +233,4 @@ async def _h_lib_remove(request, payload, imr):
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({"corvid_" + fn.__name__[3:]: [fn] for fn in (_h_bindings_save, _h_lib_open, _h_lib_remove, _h_lib_save, _h_limits_save, _h_provider_check, _h_provider_del, _h_provider_form, _h_provider_save)})
+    C.IM.scripts.update({"corvid_" + fn.__name__[3:]: [fn] for fn in (_h_bindings_save, _h_help, _h_lib_open, _h_lib_remove, _h_lib_save, _h_limits_save, _h_provider_check, _h_provider_del, _h_provider_form, _h_provider_save)})

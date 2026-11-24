@@ -1,0 +1,21 @@
+{
+ "name": "Workshop",
+ "icon": "&#x1F9EA;",
+ "order": 20,
+ "about": "Specialized and experimental pipelines being developed or personalized (poses, simulations, coding, the portal's own work in Workbench): each project with its own views and a Design view. Which pipeline groups show here is this face's runs panel (groups); a project of its own is a face with \"under\": \"workshop\".",
+ "profiles": [
+  "default"
+ ],
+ "main": [
+  {
+   "panel": "runs",
+   "title": "Specialty pipelines and their runs",
+   "groups": [
+    "pose",
+    "simulation",
+    "tools",
+    "documents"
+   ]
+  }
+ ]
+}

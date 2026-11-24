@@ -1,0 +1,92 @@
+{
+ "name": "Designer",
+ "icon": "&#x1F9E9;",
+ "order": 50,
+ "about": "Making pipelines deterministically: their steps, their parts (prompts, contexts, skills, kinds, translators) and the faces that go with them; and running any pipeline with every part shown.",
+ "profiles": [
+  "default"
+ ],
+ "views": [
+  {
+   "id": "build",
+   "name": "Build",
+   "main": [
+    {
+     "panel": "flow",
+     "part": "picture"
+    },
+    {
+     "panel": "library",
+     "title": "Pipelines and what they use",
+     "kinds": [
+      "pipeline",
+      "mode",
+      "prompt",
+      "context",
+      "skill",
+      "pool",
+      "kind"
+     ]
+    }
+   ],
+   "left": [
+    {
+     "panel": "flow",
+     "part": "list",
+     "title": "Pipelines"
+    }
+   ],
+   "right": [
+    {
+     "panel": "flow",
+     "part": "step",
+     "title": "Step"
+    }
+   ]
+  },
+  {
+   "id": "parts",
+   "name": "Parts",
+   "main": [
+    {
+     "panel": "library",
+     "title": "Parts pipelines are made of",
+     "kinds": [
+      "prompt",
+      "context",
+      "skill",
+      "translator",
+      "kind",
+      "face",
+      "policy",
+      "space"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "lab",
+   "name": "Lab",
+   "main": [
+    {
+     "panel": "runs",
+     "title": "Run any pipeline, follow it, every part shown",
+     "show": {}
+    }
+   ],
+   "right": [
+    {
+     "panel": "review",
+     "title": "Proposed changes"
+    },
+    {
+     "panel": "library",
+     "title": "Schedules",
+     "kinds": [
+      "schedule"
+     ]
+    }
+   ]
+  }
+ ]
+}

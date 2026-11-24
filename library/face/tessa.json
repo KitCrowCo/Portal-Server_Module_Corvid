@@ -2,14 +2,14 @@
  "name": "Tessa",
  "icon": "&#x1F4AC;",
  "order": 10,
- "about": "The overarching assistant and its lab: converse with any pipeline, knowledge and model; run and watch any pipeline step by step; agents; and build and tune the pipelines and modes everything else uses.",
+ "about": "Tessa, the portal's AI as one entity: Collab is where you work with it on anything (it can start chats, agent runs and tasks of its own); Tessa sets who it is (model, how it answers, memory); Agents are the members it can hand work to.",
  "profiles": [
   "default"
  ],
  "views": [
   {
-   "id": "chat",
-   "name": "Converse",
+   "id": "collab",
+   "name": "Collab",
    "main": [
     {
      "panel": "conversation",
@@ -19,19 +19,13 @@
      "inputs": {
       "system": "You are Tessa, a capable and direct working partner. Say what you know, say what you do not, and ask when a request is unclear."
      },
-     "pipelines": [
-      "chat_turn",
-      "chat_with_knowledge",
-      "agent_turn",
-      "orchestrator"
-     ],
-     "modes": "*"
+     "identity": "tessa"
     }
    ],
    "left": [
     {
      "panel": "conversations",
-     "title": "Conversations"
+     "title": "What we are working on"
     }
    ],
    "right": [
@@ -41,7 +35,7 @@
     },
     {
      "panel": "params",
-     "title": "This conversation"
+     "title": "This collaboration"
     },
     {
      "panel": "roles",
@@ -50,13 +44,26 @@
    ]
   },
   {
-   "id": "lab",
-   "name": "Lab",
+   "id": "self",
+   "name": "Tessa",
    "main": [
     {
-     "panel": "runs",
-     "title": "Run any pipeline, every part shown",
-     "show": {}
+     "panel": "library",
+     "title": "Who Tessa is: identity and the modes it can answer in",
+     "kinds": [
+      "identity",
+      "mode"
+     ]
+    }
+   ],
+   "right": [
+    {
+     "panel": "library",
+     "title": "Contexts and skills it can be given",
+     "kinds": [
+      "context",
+      "skill"
+     ]
     }
    ]
   },
@@ -87,43 +94,6 @@
       "agent",
       "mode"
      ]
-    }
-   ]
-  },
-  {
-   "id": "build",
-   "name": "Build",
-   "main": [
-    {
-     "panel": "flow",
-     "part": "picture"
-    },
-    {
-     "panel": "library",
-     "title": "Pipelines and what they use",
-     "kinds": [
-      "pipeline",
-      "mode",
-      "prompt",
-      "context",
-      "skill",
-      "pool",
-      "kind"
-     ]
-    }
-   ],
-   "left": [
-    {
-     "panel": "flow",
-     "part": "list",
-     "title": "Pipelines"
-    }
-   ],
-   "right": [
-    {
-     "panel": "flow",
-     "part": "step",
-     "title": "Step"
     }
    ]
   }
