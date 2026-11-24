@@ -20,7 +20,8 @@ def _placed(e: dict) -> str:
     """A role's placement in words: the model, the machine, what the machine said it needs, and whether it waits."""
     who = (C.AV.lib.get("provider", e["provider"]) if C.AV.lib.has("provider", e["provider"]) else {}).get("name") or e["provider"]
     need = f""" (needs about {e["need_gb"]} GB)""" if e.get("need_gb") else ""
-    return f"""{C._esc(e["role"])}: {C._esc(e["asset"])} on {C._esc(who)}{need}{" - waits for the machine" if e.get("fits") == "wait" else ""}"""
+    warn = f""" <span class="cv-mid" title="{C._esc(e.get("will", ""))}">- sent although its plan says it does not fit (the load decides; hover for the machine's answer)</span>""" if e.get("fits") == "try" else ""
+    return f"""{C._esc(e["role"])}: {C._esc(e["asset"])} on {C._esc(who)}{need}{" - waits for the machine" if e.get("fits") == "wait" else ""}{warn}"""
 
 def _n(u: dict, *keys) -> int: return int(next((u[k] for k in keys if u.get(k) is not None), 0) or 0)   # a token count under any of the names programs use
 

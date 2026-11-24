@@ -141,6 +141,11 @@ async def p_fits(c) -> str:
         out += f"""<details class="cv-machine"{" open" if len(o["assets"]) <= 12 else ""}><summary><b>{C._esc(pname)}</b> <span class="cv-dim">{len(o["assets"])} offered</span></summary><div class="row"><span class="grow"></span>{ask}</div><div id="cv-fits-{C._esc(p["id"])}"></div><table class="cv-tbl"><tr><th>asset</th><th>does</th><th>size</th><th>in pools</th></tr>{rows}</table></details>"""
     return f"""{C._dim("Everything the machines offer that is open to you: the pool work is placed from. A role is filled from it by a profile's candidates, a named pool, or a pin (Settings, Providers and roles; Library, Pools).")}{out or C._dim("no provider yet")}"""
 
+def _weighed(need: dict) -> str:
+    """What the machine's own planner weighed for a model (each choice it could load, the chosen one marked) and how its estimate compares with a real load, folded under the row."""
+    rows, said = "".join(f"""<div class="{"" if c.get("chosen") else "cv-dim"}">{C._esc(c["label"])}</div>""" for c in need.get("choices") or []), " - " + C._esc(need["checked"]) if need.get("checked") else ""
+    return f"""<details><summary>choices{said}</summary>{rows}</details>""" if rows or said else ""
+
 async def _fits_html(face_id: str, p: dict, assets: list, admin: bool) -> str:
     gate = asyncio.Semaphore(4)
     async def one(a):
@@ -153,7 +158,7 @@ async def _fits_html(face_id: str, p: dict, assets: list, admin: bool) -> str:
         if not pl: return f"""<tr><td class="mono">{C._esc(a["name"])}</td><td colspan="4">{C._note(err, True)}</td></tr>"""
         ways = "".join(C._btn(C._esc(w["label"]), "fits_apply", "ui-btn cv-small", face=face_id, pid=p["id"], set=json.dumps(w["set"]), confirm=f"""Change this machine's settings so it fits? {w.get("cost", "")}""") for w in pl.get("ways", []) if admin and w.get("fits") and not w.get("auto") and w.get("set"))
         need = pl["needs"]
-        return f"""<tr><td class="mono">{C._esc(a["name"])}</td><td><span class="chip {chip[pl["fits"]][0]}">{"running" if pl.get("running") else chip[pl["fits"]][1]}</span></td><td title="{C._esc(json.dumps(need.get("parts") or {}))}">{pl.get("need_gb", need.get("ram_gb", 0)):.1f} GB <span class="cv-dim">{C._esc(need.get("source", ""))}</span></td><td class="cv-dim">{C._esc(pl.get("will", ""))}</td><td>{ways}</td></tr>"""
+        return f"""<tr><td class="mono">{C._esc(a["name"])}</td><td><span class="chip {chip[pl["fits"]][0]}">{"running" if pl.get("running") else chip[pl["fits"]][1]}</span></td><td title="{C._esc(json.dumps(need.get("parts") or {}))}">{pl.get("need_gb", need.get("ram_gb", 0)):.1f} GB <span class="cv-dim">{C._esc(need.get("source", ""))}</span></td><td class="cv-dim">{C._esc(pl.get("will", ""))}{_weighed(need)}</td><td>{ways}</td></tr>"""
     have = next((pl["have"] for _, pl, _ in got if pl), None)
     mem = C._dim(f"""{have["free_gb"]} GB free of {have["ram_total_gb"]} ({have["reserve_gb"]} kept for the system); {have["free_if_idle_stopped_gb"]} if idle programs stop, {have["free_if_alone_gb"]} alone. Holding memory now: {C._esc(", ".join(f"{h['service']} {h['ram_gb']} GB" for h in have["holders"]) or "nothing")}.""") if have else ""
     return f"""{mem}<table class="cv-tbl"><tr><th>model</th><th>now</th><th>needs</th><th>what the machine would do</th><th>ways</th></tr>{"".join(row(*g) for g in got) or "<tr><td>nothing here needs starting</td></tr>"}</table>"""

@@ -591,11 +591,12 @@ async def p_params(c) -> str:
     levels = _levels(conv.get("show", {}), params)
     if all(v == "fixed" for v in levels.values()): return pick + _dim("This face keeps its own values for everything.")
     pick += f"""<form class="row" id="cv-mode-f" onsubmit="return false"><input name="mode_name" class="module-select grow" placeholder="name for a new mode" title="A mode keeps what answers here, the values below and who fills the roles, under a name. Every face that offers modes can then use it.">{_btn("Save as a mode", "mode_save", face=c.face["id"], cid=t["id"], include="#cv-mode-f", title="As this conversation is set now")}</form>""" if _admin(c.request) and conv.get("modes") == "*" else ""
-    here = "Set in this conversation: " + ", ".join(params[k].get("label") or k for k in own if k in params) if own else "Nothing is set in this conversation: these are the face's values."
     back = _btn("Back to the face's", "param_save", face=c.face["id"], cid=t["id"], clear="1") if own else ""
     to_face = _btn("Make these the face's", "param_save", face=c.face["id"], cid=t["id"], to_face="1", include="#cv-param-f", confirm="Use these values for every conversation of this face that sets none of its own?") if _admin(c.request) else ""
     values = {k: own.get(k, _base(conv, t).get(k, v.get("default"))) for k, v in params.items()}
-    return f"""{pick}<form id="cv-param-f" onsubmit="return false">{_exposed(_param_fields({"params": params}, assets), levels, _spread(values, params), "p_", "cv-param-f")}</form>{_dim(_esc(here))}<div class="row">{_btn("Use in this conversation", "param_save", face=c.face["id"], cid=t["id"], include="#cv-param-f")}{back}{to_face}</div>"""
+    return f"""{pick}<form id="cv-param-f" onsubmit="return false" hx-trigger="change" {_act("param_save", face=c.face["id"], cid=t["id"], auto="1")}>{_exposed(_param_fields({"params": params}, assets), levels, _spread(values, params), "p_", "cv-param-f")}</form><div id="cv-param-said">{_dim(_esc(_set_here(own, params)))}</div><div class="row">{back}{to_face}</div>"""
+
+def _set_here(own: dict, params: dict) -> str: return "Set in this conversation (kept as soon as a value changes): " + ", ".join(f"""{params[k].get("label") or k} = {_shown(v)}""" for k, v in own.items() if k in params) if own else "Nothing is set in this conversation: these are the face's values. A value changed here is kept for this conversation at once."
 
 async def _h_param_save(request, payload, imr):
     user, face = _user(request), AV.lib.get("face", payload["face"])
@@ -607,7 +608,9 @@ async def _h_param_save(request, payload, imr):
         if not _admin(request): return imr.oob(_note("Only a portal admin changes a face.", True), "cv-msg")
         conv["inputs"] = {**conv.get("inputs", {}), **vals}   # conv is the panel's own entry inside face, so the face now carries the values
         AV.lib.save("face", {k: v for k, v in face.items() if k not in ("modified", "by")}, by=user)
-    _talk_save(user, {**t, "inputs": {} if payload.get("clear") or payload.get("to_face") else {k: v for k, v in vals.items() if v != _base(conv, t).get(k, params[k].get("default"))}})
+    kept = {} if payload.get("clear") or payload.get("to_face") else {k: v for k, v in vals.items() if v != _base(conv, t).get(k, params[k].get("default"))}
+    _talk_save(user, {**t, "inputs": kept})
+    if payload.get("auto"): return imr.oob(_dim(_esc(_set_here(kept, params))), "cv-param-said")   # a changed field: kept at once, the form left as it is (focus and what is open stay)
     state = _tabs(await TM._load(request))
     return imr.oob(await _region(request, state, "right"), "cv-right")
 

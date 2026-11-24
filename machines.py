@@ -88,6 +88,7 @@ async def section(face_id: str, admin: bool, look: tuple, src: dict, opened: boo
         live = install_view(pid, name) if (pid, name) in INSTALLS else ""
         err = C._note(m["error"], True) if m.get("error") else ""
         behind = C._dim(C._esc("Its install changed since it was installed, in ways only installing again takes: " + "; ".join(m["installed"]["behind"]))) if (m.get("installed") or {}).get("behind") else ""
+        behind += C._dim(C._esc("Built from " + ", ".join(f"{k} {v}" for k, v in m["installed"]["sources"].items()) + " - Install again brings these to the ref it asks for (master: the newest) and builds again")) if (m.get("installed") or {}).get("sources") else ""
         return f"""<div class="list-row"><div class="row"><b>{C._esc(m.get("label") or name)}</b><span class="chip {"cv-ok" if st_ == "active" else "cv-mid" if st_ in ("installed", "updating") else ""}">{C._esc(st_)}</span><span class="cv-dim grow">{C._esc(", ".join(m.get("provides") or []))}</span>{acts}</div>{err}{behind}<div id="cv-mod-{C._esc(pid)}-{C._esc(name)}">{live}</div></div>"""
     order = {"active": 0, "updating": 1, "installed": 1}
     rows = "".join(row(m) for m in sorted(d["modules"], key=lambda m: (order.get(m["state"], 2), m["name"])))
