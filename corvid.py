@@ -117,10 +117,12 @@ _POOL = "~pool"   # a choice that is a pool, not one asset: "~pool|<pool id>"
 def _choices(offers: list, need: dict, empty: str, pools: bool = True) -> list:
     """Select options for one role: every asset a provider offers for all the role needs, as "<provider id>|<asset>", then every pool with a member among them."""
     fits = lambda a: all(c in a.get("capabilities", []) for c in need.get("needs") or [])
-    have = [(o["p"], a["name"], a.get("standby", ""), a.get("fits", "yes")) for o in offers for a in o["assets"] if fits(a)]   # fits: what the machine knows of the asset's fit for this capability (yes / owner / unknown / no)
+    routed = {re.sub(r"[^A-Za-z0-9_-]", "_", q["id"])[:40] for q in AV.lib.list("provider")}   # a route one machine keeps to another machine of this portal (named after it): its models are that machine's own and are offered there, so not again through the route
+    have = [(o["p"], a["name"], a.get("standby", ""), a.get("fits", "yes")) for o in offers for a in o["assets"] if fits(a) and not (a.get("adapter") == "remote" and a["name"].split("/", 1)[0] in routed)]   # fits: what the machine knows of the asset's fit for this capability (yes / owner / unknown / no)
     sets = ([(_POOL + "|*", "anything that fits now (any machine, any model that can)")] if have else []) + [(_POOL + "|" + p["id"], f"""any of the pool {p.get("name") or p["id"]}""") for p in AV.lib.list("pool") if any(AV.access.holds(p, q["id"], n) for q, n, *_ in have)] if pools else []
     empty += "" if have else f"""  -  no machine offers {" + ".join(need.get("needs") or ["it"])} now (its program off or not installed, or no model files where it looks)"""
-    return [("", empty)] + [(p["id"] + "|" + n, n + "  -  " + (p.get("name") or p["id"]) + (f"  (its program {off} is off: turned on when used)" if off else "") + ({"owner": "  (offered by the owner's choice)", "unknown": "  (fit not known)", "no": "  (does not fit by its header)"}.get(ok, ""))) for p, n, off, ok in have] + sets
+    lab = lambda n: (lambda v: f"""{v["base"]}{" " + v["variant"] if v.get("variant") else ""}""" if v.get("base") else n)((AV.resources.naming().get("names") or {}).get(n) or {})   # a model's label (Settings, Models, its window), else its name
+    return [("", empty)] + [(p["id"] + "|" + n, lab(n) + "  -  " + (p.get("name") or p["id"]) + (f"  (its program {off} is off: turned on when used)" if off else "") + ({"owner": "  (offered by the owner's choice)", "unknown": "  (fit not known)", "no": "  (does not fit by its header)"}.get(ok, ""))) for p, n, off, ok in have] + sets
 
 def _role_fields(roles: dict, offers: list, empty: str) -> list:
     """One choice per role; a role that takes several assets at once (its "many") has a tick list of further ones under it."""

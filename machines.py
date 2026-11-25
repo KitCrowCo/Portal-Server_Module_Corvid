@@ -363,6 +363,12 @@ async def _h_svc_log(request, payload, imr):
     except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), el)
     return imr.oob(f"""<div class="quote-block mono cv-log">{C._esc(chr(10).join(tail)) or "(empty)"}</div>{C._btn("Close", "svc_log", pid=payload["pid"], svc=payload["svc"], close="1")}""", el)
 
+def _crash_html(c: dict) -> str:
+    """The node's last llama-server crash in full: when, which model, how it ended and why (with the hint), what was planned and learned from it, and its last lines."""
+    head = f"""<b>Last crash</b> {C._esc(c.get("t", ""))} - {C._esc(c.get("model", ""))} - {C._esc(c.get("kind", ""))} (exit {C._esc(c.get("returncode"))}){" - " + C._esc(c["hint"]) if c.get("hint") else ""}"""
+    facts = "".join(f"""<div class="mono cv-dim pre-wrap" style="overflow-wrap:anywhere">{k}: {C._esc(json.dumps(c[k], ensure_ascii=False))}</div>""" for k in ("mode", "params", "est", "notes", "learned", "experiments", "env") if c.get(k) not in (None, "", [], {}))
+    return f"""<div class="list-row">{head}{facts}<details><summary class="cv-dim">its last {len(c.get("tail") or [])} lines</summary><pre class="mono pre-wrap scroll-pane" style="max-height:50vh">{C._esc(chr(10).join(c.get("tail") or []))}</pre></details></div>"""
+
 async def _h_learned(request, payload, imr):
     """The llama planner's learned limits per model, its launch log and its rules (Magpie /api/optimizer/learned); forget one model's, all, or empty the log (asked first)."""
     el, p = f"""cv-learn-{payload["pid"]}""", C.AV.lib.get("provider", payload["pid"])
@@ -373,11 +379,11 @@ async def _h_learned(request, payload, imr):
         got = await C.PROV.machine(p, "GET", "/api/optimizer/learned", timeout=10.0)
     except C.PROV.ProviderError as e: return imr.oob(C._note(C.older(e, "say what its planner learned"), True), el)
     kw = {"pid": payload["pid"]}
-    rows = "".join(f"""<tr><td class="mono">{C._esc(m)}</td><td class="mono cv-dim" style="overflow-wrap:anywhere">{C._esc(json.dumps(v, ensure_ascii=False))[:400]}</td><td>{C._btn("Forget", "learned", "ui-btn cv-small", verb="forget", model=m, confirm=f"Forget what was learned for {m}? Its next start is planned as for a model never started here.", **kw) if C._admin(request) else ""}</td></tr>""" for m, v in sorted(got["learned"].items()))
+    rows = "".join(f"""<tr><td class="mono">{C._esc(m)}</td><td class="mono cv-dim pre-wrap" style="overflow-wrap:anywhere">{C._esc(json.dumps(v, ensure_ascii=False, indent=1))}</td><td>{C._btn("Forget", "learned", "ui-btn cv-small", verb="forget", model=m, confirm=f"Forget what was learned for {m}? Its next start is planned as for a model never started here.", **kw) if C._admin(request) else ""}</td></tr>""" for m, v in sorted(got["learned"].items()))
     crash = got.get("last_crash") or {}
     rules = f"""Rules: {C._esc(got["rules"])} ({C._esc(got["rules_from"])}) - learned limits reset by themselves when the rules or the machine change. Launch log: {C._esc(got["launch_log"])}, {got["launches"]} launch(es)."""
     acts = (C._btn("Forget all", "learned", "ui-btn cv-danger", verb="forget", confirm="Forget everything the planner learned on this machine (every model)?", **kw) + C._btn(f"""Empty the launch log ({got["launches"]})""", "learned", "ui-btn cv-danger", verb="clear_log", confirm="Empty this machine's launch and crash log? What was learned stays.", **kw)) if C._admin(request) else ""
-    return imr.oob(f"""<div class="quote-block"><table class="cv-tbl"><tr><th>model</th><th>what it learned (budgets capped by earlier failures, faults, corrections)</th><th></th></tr>{rows or '<tr><td colspan="3" class="cv-dim">nothing learned: no start has failed since the machine or the rules last changed</td></tr>'}</table>{C._dim("last crash since the node started: " + C._esc(json.dumps(crash, ensure_ascii=False)[:300])) if crash else ""}{C._dim(rules)}<div class="row">{acts}{C._btn("Close", "learned", close="1", **kw)}</div></div>""", el)
+    return imr.oob(f"""<div class="quote-block"><table class="cv-tbl"><tr><th>model</th><th>what it learned (budgets capped by earlier failures, faults, corrections)</th><th></th></tr>{rows or '<tr><td colspan="3" class="cv-dim">nothing learned: no start has failed since the machine or the rules last changed</td></tr>'}</table>{_crash_html(crash) if crash else ""}{C._dim(rules)}<div class="row">{acts}{C._btn("Close", "learned", close="1", **kw)}</div></div>""", el)
 
 KINDS = ("text_models", "image_models", "audio_models", "loras")   # the kinds of model: folders inside models unless set on their own (the node's DIVISIONS)
 ORDER = ("models",) + KINDS

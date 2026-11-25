@@ -11,7 +11,7 @@ TESTS = {}   # provider id -> {"running": bool, "notes": [...], "result": {...}}
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({"corvid_res_sync": [_h_sync], "corvid_res_test": [_h_test], "corvid_res_test_all": [_h_test_all], "corvid_res_copy": [_h_copy], "corvid_res_bring": [_h_bring], "corvid_res_info": [_h_info], "corvid_res_rename": [_h_rename], "corvid_res_remove": [_h_remove], "corvid_res_pull": [_h_pull], "corvid_res_dl": [_h_dl], "corvid_res_dl_rm": [_h_dl_rm], "corvid_res_naming": [_h_naming], "corvid_res_forget": [_h_forget], "corvid_res_unstore": [_h_unstore]})
+    C.IM.scripts.update({"corvid_res_sync": [_h_sync], "corvid_res_test": [_h_test], "corvid_res_test_all": [_h_test_all], "corvid_res_copy": [_h_copy], "corvid_res_bring": [_h_bring], "corvid_res_info": [_h_info], "corvid_res_rename": [_h_rename], "corvid_res_label": [_h_label], "corvid_res_remove": [_h_remove], "corvid_res_pull": [_h_pull], "corvid_res_dl": [_h_dl], "corvid_res_dl_rm": [_h_dl_rm], "corvid_res_naming": [_h_naming], "corvid_res_forget": [_h_forget], "corvid_res_unstore": [_h_unstore]})
 
 # --- Figures as text ---
 
@@ -53,12 +53,22 @@ def _fig(f: dict, unit: str = "") -> str:
 
 SHAPING = ("tbf", "htb", "hfsc", "cake", "cbq", "netem")   # queues that limit or delay what an interface sends
 
+def _why_slow(n: dict, sp: int) -> str:
+    """Which side holds a wired link below gigabit, from what each end offered when the link was negotiated (Magpie reads it with ethtool, and the NetworkManager profile's own link settings): this machine's settings, the other end (switch port or cable), or neither (the driver or firmware). Without those readings, the three usual causes are named."""
+    ours, theirs, top, nm = n.get("offered_max"), n.get("partner_max"), n.get("supported_max"), {k: n[k] for k in ("nm_profile_speed", "nm_profile_duplex", "nm_profile_autoneg") if n.get(k)}
+    if nm: return f"""link at {sp} Mbit/s: the NetworkManager profile "{n.get("nm_profile", "")}" sets {", ".join(f"{k[11:]} {v}" for k, v in nm.items())} - clear it (nmcli connection modify "{n.get("nm_profile", "")}" 802-3-ethernet.speed 0 802-3-ethernet.duplex "" 802-3-ethernet.auto-negotiate yes) and reconnect"""
+    if n.get("autoneg") == "off": return f"link at {sp} Mbit/s with auto-negotiation off on this machine - a fixed speed is set here (ethtool -s {n['name']} autoneg on)"
+    if ours and top and ours <= sp < top: return f"link at {sp} Mbit/s: this machine offers only {ours} though it supports {top} - a setting here limits what it offers (ethtool -s {n['name']} advertise / a udev or systemd .link file / a NetworkManager dispatcher)"
+    if theirs and theirs <= sp: return f"link at {sp} Mbit/s: the other end (switch port, or the cable's pairs) offered only {theirs}"
+    if ours and theirs and min(ours, theirs) > sp: return f"""link at {sp} Mbit/s though both ends offer {min(ours, theirs)}: the driver ({n.get("driver") or "?"}) or firmware{" - Energy-Efficient Ethernet is " + n["eee"] + ", a common cause with Realtek parts (ethtool --set-eee " + n["name"] + " eee off)" if n.get("eee", "").startswith("enabled") else ""}"""
+    return f"link at {sp} Mbit/s (a cable, port or setting holding it below gigabit; this machine's Magpie reads which side once ethtool is installed there)"
+
 def _net_notes(n: dict, mates: list = ()) -> list:
     """What about one interface usually explains a slow path: a link that negotiated below gigabit, half duplex, a shaping queue, errors or drops counted since boot; with the machine's other interfaces (mates): a connected wired link with no address, or the default route going out a slower link than another that is up."""
     sp, out = n.get("speed_mbit"), []
     if n.get("default_route") and sp and (fast := max((m for m in mates if m is not n and m.get("state") == "up" and (m.get("speed_mbit") or 0) > sp), key=lambda m: m["speed_mbit"], default=None)): out.append(f"""default route goes out here at {sp} Mbit/s while {fast["name"]} is up at {fast["speed_mbit"]}""")
     if n.get("kind") == "ethernet" and n.get("state") == "up" and not n.get("addrs"): out.append("connected but has no address: nothing is sent through it")
-    if n.get("kind") == "ethernet" and sp and sp < 1000: out.append(f"link at {sp} Mbit/s (a cable, port or setting holding it below gigabit)")
+    if n.get("kind") == "ethernet" and sp and sp < 1000: out.append(_why_slow(n, sp))
     if n.get("duplex") == "half": out.append("half duplex (a mismatch with the other end slows one direction most)")
     if n.get("qdisc") in SHAPING: out.append(f"""sends through a {n["qdisc"]} queue (it limits or delays what leaves)""")
     if (e := n.get("rx_errors", 0) + n.get("tx_errors", 0)): out.append(f"{e} errors since boot")
@@ -269,8 +279,19 @@ async def _h_info(request, payload, imr):
     head = "".join(f"""<tr><td>{C._esc(k)}</td><td class="mono">{C._esc(v)}</td></tr>""" for k, v in facts.items() if k not in ("name", "size", "source", "files") and isinstance(v, (str, int, float)) and v not in ("", None)) or """<tr><td class="cv-dim">no header read (not a GGUF, or no machine answered)</td></tr>"""
     opts = "".join(C._option(cp["grp"] + "|" + cp["name"], f"""{names.get(cp["grp"], {}).get("name") or cp["grp"]}: {cp["name"]}""", "") for cp in copies)
     form = f"""<form id="cv-ren-f" class="cv-form" onsubmit="return false"><div class="row"><select name="which" class="module-select grow"><option value="*">every copy</option>{opts}</select><input name="to" class="module-select grow" placeholder="new name" value="{C._esc(copies[0]["name"] if copies else "")}" title="Letters, digits, . _ + - (and one : for an Ollama tag). The file (or Ollama tag) is renamed on that machine; programs then list it under the new name"></div><div class="row"><span class="grow"></span>{C._btn("Rename", "res_rename", face=payload["face"], mid=payload["mid"], include="#cv-ren-f", confirm="Rename it? Pipelines, pools or groups that name the old name must be pointed at the new one.")}</div></form>"""
-    body = f"""<div id="cv-ren-msg"></div><table class="cv-tbl"><tr><th>machine</th><th>name there</th><th>its files</th></tr>{"".join(rows)}</table><b>Header</b><table class="cv-tbl">{head}</table><b>Rename</b>{form}{C._dim("Facts that do not belong in a name (quantization, who made it) are read from the header and the naming rules (Advanced, below the table), so a short name loses nothing.")}"""
+    lab = next((v for cp in copies if (v := C.AV.resources.naming().get("names", {}).get(cp["name"]))), {})
+    label = f"""<form id="cv-lab-f" class="cv-form" onsubmit="return false"><div class="row"><input name="base" class="module-select grow" placeholder="what it is called here, e.g. qwen3.8-9b" value="{C._esc(lab.get("base", ""))}" title="The name it is shown and chosen by in the portal (Models, every choice of a model). The files keep their own names, so where it came from stays traceable."><input name="variant" class="module-select" style="width:8em" placeholder="variant, e.g. Q6_K" value="{C._esc(lab.get("variant", ""))}"></div><div class="row"><span class="cv-dim grow">Every copy's name ({C._esc(", ".join(sorted({cp["name"] for cp in copies})))}) gets this label; empty both to take it off.</span>{C._btn("Label it", "res_label", face=payload["face"], mid=payload["mid"], include="#cv-lab-f")}</div></form>""" if C._admin(request) else ""
+    body = f"""<div id="cv-ren-msg"></div><table class="cv-tbl"><tr><th>machine</th><th>name there</th><th>its files</th></tr>{"".join(rows)}</table><b>Header</b><table class="cv-tbl">{head}</table><b>Label (the files keep their names)</b>{label}<b>Rename the files</b>{form}{C._dim("Facts that do not belong in a name (quantization, who made it) are read from the header and the naming rules (Advanced, below the table), so a short name loses nothing.")}"""
     return imr.oob(C.UI.modal("cv-res-info", "Model", body, width="95%", max_width="48rem"), "cv-modal")
+
+async def _h_label(request, payload, imr):
+    """A model's label: the naming rules' exact entry ("names") for every name its copies have - what Settings, Models and every choice of a model show; the files are not touched. Both fields empty: the entries go."""
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin labels models.", True), "cv-ren-msg")
+    R = C.AV.resources
+    rules, base, variant = R.naming(), (payload.get("base") or "").strip(), (payload.get("variant") or "").strip()
+    names = {cp["name"] for cp in R.copies(payload["mid"])}
+    R.set_naming({**rules, "names": {**{k: v for k, v in (rules.get("names") or {}).items() if k not in names}, **({n: {"base": base, **({"variant": variant} if variant else {})} for n in names} if base else {})}})
+    return imr.oob(C._note(f"""{"Labelled " + base + (" " + variant if variant else "") if base else "Label taken off"} for {", ".join(sorted(names))}. Read the machines again (or reopen the page) to see it in the table; choices of a model show it at once."""), "cv-ren-msg")
 
 async def _h_rename(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin renames models.", True), "cv-ren-msg")
@@ -372,8 +393,9 @@ async def _dl_nodes() -> list:
 def _dl_row(face_id: str, g: dict, p: dict, d: dict) -> str:
     bar = f"""<progress max="{d["size"]}" value="{d["got"]}" style="width:8em"></progress> {d["got"] / 1e9:.2f} of {d["size"] / 1e9:.2f} GB""" if d.get("live") and d.get("size") else C._esc(d["status"])
     again = C._btn("continue", "res_dl", "ui-btn cv-small", face=face_id, pid=p["id"], name=d["name"], url=d["url"], location=d["location"], folder=d["folder"], title="Asks for it again: it continues from where it stopped") if not d.get("live") and d["status"] not in ("here",) else ""
-    rm = C._btn("stop and delete" if d.get("live") else "delete", "res_dl_rm", "ui-btn cv-small cv-danger", face=face_id, pid=p["id"], name=d["name"], confirm=f"""Delete {d["name"]} from {g["name"]} ({d["path"]})? The file this download brought is removed{", and the download stopped" if d.get("live") else ""}.""")
-    return f"""<tr><td>{C._esc(g["name"])}</td><td class="mono" style="overflow-wrap:anywhere" title="{C._esc(d["url"])}">{C._esc(d["name"])}</td><td class="mono cv-dim">{C._esc(d["location"])}/{C._esc(d["folder"])}</td><td>{bar}</td><td>{again}{rm}</td></tr>"""
+    forget = C._btn("forget", "res_dl_rm", "ui-btn cv-small", face=face_id, pid=p["id"], name=d["name"], forget="1", title="Takes this line off the list only: the file stays where it is, as any other model file (Models above)") if not d.get("live") else ""
+    rm = C._btn("stop and delete the file" if d.get("live") else "delete the file", "res_dl_rm", "ui-btn cv-small cv-danger", face=face_id, pid=p["id"], name=d["name"], confirm=f"""Delete the FILE {d["name"]} from {g["name"]} ({d["path"]})? The model file this download brought is removed{", and the download stopped" if d.get("live") else ""}. To clear only this line and keep the file, use forget.""") if d["status"] != "the file is gone from its place" else ""
+    return f"""<tr><td>{C._esc(g["name"])}</td><td class="mono" style="overflow-wrap:anywhere" title="{C._esc(d["url"])}">{C._esc(d["name"])}</td><td class="mono cv-dim">{C._esc(d["location"])}/{C._esc(d["folder"])}</td><td>{bar}</td><td>{again}{forget}{rm}</td></tr>"""
 
 async def downloads_html(face_id: str) -> str:
     """Bringing a file onto a node from an address, and every download the nodes hold, followed every 3 s while one is under way."""
@@ -385,7 +407,8 @@ async def downloads_html(face_id: str) -> str:
     opts = "".join(f"""<option value="{C._esc(p["id"])}">{C._esc(g["name"])}</option>""" for g, p in on)
     form = f"""<form id="cv-dl-f" class="row" style="flex-wrap:wrap" onsubmit="return false"><select name="pid" class="module-select">{opts}</select><input name="url" class="module-select grow" placeholder="https://huggingface.co/<owner>/<repository>/resolve/main/<file>.gguf" title="The file itself. The Catalog (Asio) finds models and fills this in with Get."><input name="name" class="module-select" placeholder="name there (the file's own)" title="Empty: the file's name in the address"><input name="location" class="module-select" style="width:8em" value="text_models" title="One of the machine's places: text_models, image_models, audio_models, models"><input name="folder" class="module-select" style="width:8em" value="gguf_local" title="The folder inside it the program looks in: gguf_local for GGUF models"><input name="token" type="password" class="module-select" style="width:8em" placeholder="access token" title="Only for a repository that asks for one: used for this download, not kept">{C._btn("Download", "res_dl", "ui-btn", face=face_id, include="#cv-dl-f")}</form>""" if on else ""
     why = "; ".join(f"""{g["name"]}: {"not reached - " + e if e else "its downloads program is not active (Settings, Machines, " + g["name"] + ", its programs: activate downloads)"}""" for g, e in off)
-    table = f"""<div class="scroll-pane"><table class="cv-tbl"><tr><th>machine</th><th>file</th><th>into</th><th>state</th><th></th></tr>{rows}</table></div>""" if rows else ""
+    ended = "".join(C._btn(f"""forget finished on {g["name"]}""", "res_dl_rm", "ui-btn cv-small", face=face_id, pid=p["id"], done="1", title="Takes off the list every download of this machine whose file is here or gone; the files stay (stopped or failed ones stay listed, to continue or delete)") for g, p, ds, _ in nodes if any(not d.get("live") and d["status"] in ("here", "the file is gone from its place") for d in ds or []))
+    table = f"""<div class="row" style="flex-wrap:wrap">{ended}</div><div class="scroll-pane"><table class="cv-tbl"><tr><th>machine</th><th>file</th><th>into</th><th>state</th><th></th></tr>{rows}</table></div>""" if rows else ""
     return f"""<div id="cv-dl" {poll}><div class="sec">Bring a model onto a machine</div>{C._dim("The machine fetches the file itself from the address (an outside server: the address given, nothing else), continuing a download that stopped; nothing that exists is replaced. Ollama servers fetch their own: Pull, above.")}{form}{C._dim(C._esc(why))}{table}</div>"""
 
 def _dl_name(url: str) -> str: return unquote(PurePosixPath(urlsplit(url).path).name)
@@ -400,10 +423,17 @@ async def _h_dl(request, payload, imr):
     return _both(imr, C._note(f"Downloading {name}: its progress shows below."), await downloads_html(payload["face"]))
 
 async def _h_dl_rm(request, payload, imr):
+    """A download's line forgotten (forget: the file stays), every finished line of a machine forgotten (done: its downloads whose file is here, or gone), or the download stopped and its file deleted."""
     if not C._admin(request): return imr.oob(C._note("Only a portal admin deletes downloads.", True), "cv-msg")
-    try: await C.PROV.manage(_p(payload["pid"]), "DELETE", "download", payload["name"], query="?confirm=1")
-    except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
-    return _both(imr, C._note(f"""Deleted {payload["name"]}."""), await downloads_html(payload["face"]))
+    p, said = _p(payload["pid"]), []
+    try:
+        names = [d["name"] for d in (await C.PROV.manage(p, "GET", "download"))["assets"] if not d.get("live") and (d["status"] in ("here", "the file is gone from its place") or payload.get("all_ended"))] if payload.get("done") else [payload["name"]]
+        for n in names:
+            await C.PROV.manage(p, "DELETE", "download", n, query="?confirm=1" + ("&forget=1" if payload.get("forget") or payload.get("done") else ""))
+            said.append(n)
+    except C.PROV.ProviderError as e: return _both(imr, C._note(f"""{str(e)}{" (done before it: " + ", ".join(said) + ")" if said else ""}""", True), await downloads_html(payload["face"]))
+    how = "Forgot (files kept)" if payload.get("forget") or payload.get("done") else "Deleted the file of"
+    return _both(imr, C._note(f"""{how}: {", ".join(said) or "nothing to forget"}."""), await downloads_html(payload["face"]))
 
 def _both(imr, note: str, dl: str):
     imr.oob(note, "cv-msg")

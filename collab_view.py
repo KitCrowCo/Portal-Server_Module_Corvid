@@ -38,12 +38,16 @@ def stream_of(face: dict):
     return t
 
 def _all(t: dict, user: str) -> bool: return not is_stream(t["id"]) or S()["admin"](user)
-def shown(t: dict, user: str) -> list: return t["messages"] if _all(t, user) else [m for m in t["messages"] if m.get("with") == user]   # what a person sees of a conversation: a stream shows a person who is not a primary user only what was said with them
+def shown(t: dict, user: str) -> list:
+    """What a person sees of a conversation: all of it; of a stream, only what was said with them unless they are a primary user, and only its latest part (identity "show_last", default 200 messages) - a stream never ends, and the page draws what it shows. The stream itself keeps everything; recall decides what a turn is given."""
+    if not is_stream(t["id"]): return t["messages"]
+    ms = t["messages"] if _all(t, user) else [m for m in t["messages"] if m.get("with") == user]
+    return ms[-int(_ident(t.get("identity", "")).get("show_last") or 200):]
 def recalled(t: dict, user: str) -> list:
     """The messages a turn is given: all of a conversation; of a stream, what the identity's recall says."""
     if not is_stream(t["id"]): return t["messages"]
     i = _ident(t.get("identity", ""))
-    ms, last = t["messages"] if _all(t, user) or not i.get("recall_within_partner", True) else shown(t, user), int(i.get("recall_last") or 0)
+    ms, last = t["messages"] if _all(t, user) or not i.get("recall_within_partner", True) else [m for m in t["messages"] if m.get("with") == user], int(i.get("recall_last") or 0)
     return ms[-last:] if last else ms
 
 async def tags(request, t: dict) -> dict:
