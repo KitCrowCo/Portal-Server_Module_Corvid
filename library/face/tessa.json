@@ -2,7 +2,7 @@
  "name": "Tessa",
  "icon": "&#x1F4AC;",
  "order": 10,
- "about": "Tessa, the portal's AI as one entity: Collab is where you work with it on anything (it can start chats, agent runs and tasks of its own); Tessa sets who it is (model, how it answers, memory); Agents are the members it can hand work to.",
+ "about": "Tessa, the portal's AI as one entity with one stream that is never switched or emptied. Collab: the projects on the left are what is set before it (pointers to chats, runs and views, in the middle); the stream on the right is Tessa itself. Tessa: who it is and how it answers. Lab: how Tessa works with the pipelines and tools made in Designer. Agents: the members it can hand work to.",
  "profiles": [
   "default"
  ],
@@ -12,34 +12,30 @@
    "name": "Collab",
    "main": [
     {
-     "panel": "conversation",
+     "panel": "workspace"
+    }
+   ],
+   "left": [
+    {
+     "panel": "projects",
+     "title": "What we are working on (projects)"
+    }
+   ],
+   "right": [
+    {
+     "panel": "stream",
+     "inline": true,
+     "identity": "tessa",
      "pipeline": "chat_turn",
      "answer": "text",
      "thinking": "thinking",
      "inputs": {
       "system": "You are Tessa, a capable and direct working partner. Say what you know, say what you do not, and ask when a request is unclear."
-     },
-     "identity": "tessa"
-    }
-   ],
-   "left": [
-    {
-     "panel": "conversations",
-     "title": "What we are working on"
-    }
-   ],
-   "right": [
+     }
+    },
     {
      "panel": "trace",
      "title": "Its work now: steps, tasks handed on, rounds"
-    },
-    {
-     "panel": "params",
-     "title": "This collaboration"
-    },
-    {
-     "panel": "roles",
-     "title": "Who answers here"
     }
    ]
   },
@@ -54,6 +50,14 @@
       "identity",
       "mode"
      ]
+    },
+    {
+     "panel": "params",
+     "title": "How it answers now (values for its stream)"
+    },
+    {
+     "panel": "roles",
+     "title": "Who answers for it"
     }
    ],
    "right": [
@@ -63,6 +67,30 @@
      "kinds": [
       "context",
       "skill"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "lab",
+   "name": "Lab",
+   "main": [
+    {
+     "panel": "runs",
+     "title": "Try the pipelines Tessa works with, every part shown",
+     "show": {}
+    }
+   ],
+   "right": [
+    {
+     "panel": "review",
+     "title": "Proposed changes"
+    },
+    {
+     "panel": "library",
+     "title": "Schedules",
+     "kinds": [
+      "schedule"
      ]
     }
    ]

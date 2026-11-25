@@ -26,8 +26,8 @@ def _beside(name: str):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
-BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf", "resources_view", "needs_view", "prompts_view", "loading_view", "status_view", "flow_view", "report_view", "watch_view", "members_view", "trace_view", "catalog_view", "spread_view", "scopes_view")}   # media: gallery and voice; assets: what providers hold (assets, records, graph); machines: each provider's programs, services, locations and own code; figures: what runs measured (chart, usage); shelf: providers, bindings, guide, limits and the library; watch_view: dashboards of views tied to a run's keys
-MEDIA, ASSETS, MACHINES, FIGURES, SHELF = BESIDE["media"], BESIDE["assets"], BESIDE["machines"], BESIDE["figures"], BESIDE["shelf"]
+BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf", "resources_view", "needs_view", "prompts_view", "loading_view", "status_view", "flow_view", "report_view", "watch_view", "members_view", "trace_view", "catalog_view", "spread_view", "scopes_view", "collab_view")}   # media: gallery and voice; assets: what providers hold (assets, records, graph); machines: each provider's programs, services, locations and own code; figures: what runs measured (chart, usage); shelf: providers, bindings, guide, limits and the library; watch_view: dashboards of views tied to a run's keys; collab_view: an AI account's one stream and the collab projects set before it
+MEDIA, ASSETS, MACHINES, FIGURES, SHELF, COLLAB = BESIDE["media"], BESIDE["assets"], BESIDE["machines"], BESIDE["figures"], BESIDE["shelf"], BESIDE["collab_view"]
 
 # --- Parts ---
 
@@ -53,7 +53,12 @@ def _tab_row(bar_id: str, host_id: str, items: list) -> str:
     """A row of the portal's own tabs (UI.tab_bar / UI.tab) that switch something shown inside a face: items [(label, active, values for the face's open intent)]."""
     return UI.tab_bar("".join(UI.tab(_esc(label), active=on, focus_attrs=_act("open_tab", id=host_id, **kw)) for label, on, kw in items), id=bar_id, nesting_level=2)
 
-def _faces() -> list: return sorted(AV.lib.list("face"), key=lambda f: f.get("order", 50))
+def _faces() -> list:
+    """The faces, in their order. A project whose host face is gone is shown under the face that took over that host's projects ("hosts": [the old host ids])."""
+    fs = AV.lib.list("face")
+    have, to = {f["id"] for f in fs}, {h: f["id"] for f in fs for h in f.get("hosts", [])}
+    return sorted(({**f, "under": to.get(f["under"], f["under"])} if f.get("under") and f["under"] not in have else f for f in fs), key=lambda f: f.get("order", 50))
+def _host(face_id: str) -> str: return next((f.get("under") for f in _faces() if f["id"] == face_id), None) or face_id   # the face whose tab shows this one: its host for a project, else itself
 DESIGN = {"id": "design", "name": "Design", "left": [{"panel": "flow", "part": "list", "title": "Pipelines"}], "main": [{"panel": "flow", "part": "picture"}], "right": [{"panel": "flow", "part": "step", "title": "Step"}]}   # the view every project has: tools left, the picture as the workspace, the picked step right
 
 def _views(face: dict) -> list: return [*face.get("views", []), *([DESIGN] if face.get("under") and not any(v["id"] == "design" for v in face.get("views", [])) else [])]
@@ -63,7 +68,7 @@ def _layout(face: dict, tab: dict) -> dict:
     vs = _views(face)
     return next((v for v in vs if v["id"] == tab.get("view")), vs[0]) if vs else face
 def _spec(face: dict, key: str) -> dict: return _layout(face, {"view": key.split(":")[0]})[key.split(":")[1].split(".")[0]][int(key.split(".")[1])]   # key: "<view id>:<region>.<n>"
-def _conv_spec(face: dict) -> dict: return next(sp for lay in (face.get("views") or [face]) for sp in lay.get("main", []) if sp["panel"] == "conversation")
+def _conv_spec(face: dict) -> dict: return next(sp for lay in (face.get("views") or [face]) for region in ("main", "right", "left") for sp in lay.get(region, []) if sp["panel"] in ("conversation", "stream"))   # the face's conversation panel, or its stream panel (the one conversation of its AI account)
 def _modes(conv: dict, face_id: str) -> list: return [m for m in AV.lib.list("mode") if AV.lib.has("pipeline", m.get("pipeline", "")) and (conv.get("modes") == "*" or face_id in (m.get("faces") or []))]   # the saved ways of answering (library kind "mode": a pipeline with its inputs and who fills its roles) offered in a face: every one where the face says so ("modes": "*"), else those that name the face
 def _identity(conv: dict) -> dict: return AV.lib.get("identity", conv["identity"]) if conv.get("identity") and AV.lib.has("identity", conv["identity"]) else {}   # who answers in a conversation panel that names an identity (library kind identity): fixed by the identity, not chosen per conversation
 def _mode(conv: dict, t: dict) -> dict: return AV.lib.get("mode", i["mode"]) if (i := _identity(conv)).get("mode") and AV.lib.has("mode", i["mode"]) else next((m for m in _modes(conv, t["face"]) if m["id"] == t.get("mode")), {})   # the mode a conversation is in, when the face still offers it
@@ -492,8 +497,10 @@ async def _h_review(request, payload, imr):
 # A conversation is a file: <data>/conversations/<user>/<id>.json {"id", "face", "title", "messages", "pins": {role: binding}, "pending": run id}. Each turn starts a run of the pipeline the face's conversation panel names; what the run's steps report while they work is shown as it comes.
 
 def _talk_dir(user: str) -> Path: return DATA / "conversations" / user
-def _talk(user: str, cid: str) -> dict: return json.loads((_talk_dir(user) / f"{cid}.json").read_text())
-def _talk_save(user: str, t: dict): BI.write_json_atomic(_talk_dir(user) / f"""{t["id"]}.json""", t)
+def _tpath(user: str, cid: str) -> Path: return COLLAB.path(cid) if COLLAB.is_stream(cid) else _talk_dir(user) / f"{cid}.json"   # a stream is kept apart from anyone's conversations: it belongs to its AI account
+def _talk(user: str, cid: str) -> dict: return json.loads(_tpath(user, cid).read_text())
+def _talk_save(user: str, t: dict): BI.write_json_atomic(_tpath(user, t["id"]), t)
+def _files(user: str) -> list: return [*_talk_dir(user).glob("*.json"), *COLLAB.files(user)]   # every conversation a message of this person may be in: their own, and the streams they may use
 def _talks(user: str, face_id: str) -> list: return sorted((t for t in (json.loads(f.read_text()) for f in _talk_dir(user).glob("*.json")) if t["face"] == face_id), key=lambda t: t["changed"], reverse=True)
 def _talk_new(user: str, face_id: str) -> dict:
     t = {"id": uuid.uuid4().hex[:10], "face": face_id, "title": "New conversation", "messages": [], "pins": {}, "pending": "", "changed": time.time()}
@@ -503,13 +510,13 @@ def _talk_new(user: str, face_id: str) -> dict:
 
 def _cid_key(face_id: str) -> str: return f"cid_{face_id}"   # what a tab remembers as the conversation shown, per face: a host and the projects it shows (Tessa and its Workbench) each keep their own
 def _current(request, face: dict, tab: dict) -> dict:
-    """The conversation this face's tab shows: the one it names, else the latest, else a new one."""
+    """The conversation this face's tab shows: the face's stream when it has one (a stream is never switched), else the one the tab names, else the latest, else a new one."""
+    if (s := COLLAB.stream_of(face)): return s
     user, all_ = _user(request), _talks(_user(request), face["id"])
     return next((t for t in all_ if t["id"] in (tab.get(_cid_key(face["id"])), tab.get("cid"))), None) or (all_[0] if all_ else _talk_new(user, face["id"]))
 def _opens(face_id: str, cid: str) -> dict:
     """The open_tab values that show a face's conversation: in the tab of the face, or of its host for a face shown inside another (a project) - a project has no tab of its own."""
-    f = AV.lib.get("face", face_id) if AV.lib.has("face", face_id) else {}
-    return {"id": f.get("under") or face_id, _cid_key(face_id): cid}
+    return {"id": _host(face_id), _cid_key(face_id): cid}
 
 def _working(t: dict) -> bool: return bool(t["pending"]) and t["pending"] in AV.director.runs and AV.director.runs[t["pending"]].meta["state"] in LIVE
 def _stop_vals(cid: str) -> dict: return {"type": "corvid_stop", "cid": cid, "lvl": 1, "branch": IM.branch_id}
@@ -617,7 +624,7 @@ async def _h_param_save(request, payload, imr):
 
 def _pipe_pick(face: dict, conv: dict, t: dict) -> str:
     """For the conversation shown: its mode among those the face offers (a saved way of answering: what answers, with which values and roles), and the choice among the pipelines the face allows. Nothing where the face offers neither."""
-    if i := _identity(conv): return _dim(f"""Answering as {_esc(i.get("name") or conv["identity"])}: {_esc(_mode(conv, t).get("name") or AV.lib.get("pipeline", _pipe(conv, t)).get("name") or _pipe(conv, t))}. Who it is (model, how it answers, memory) is set in Tessa > Tessa; values below are for this collaboration only.""")
+    if i := _identity(conv): return _dim(f"""Answering as {_esc(i.get("name") or conv["identity"])}: {_esc(_mode(conv, t).get("name") or AV.lib.get("pipeline", _pipe(conv, t)).get("name") or _pipe(conv, t))}. Who it is (account, model, how it answers, memory) is set in the identity; the values below are what its stream answers with.""")
     ids, modes = [conv["pipeline"]] + [i for i in conv.get("pipelines", []) if i != conv["pipeline"] and AV.lib.has("pipeline", i)], _modes(conv, face["id"])
     fm = [BI.SettingField("mode", "Mode", "select", options=[("", "(none: as set below)")] + [(m["id"], m.get("name") or m["id"]) for m in modes], hint=_mode(conv, t).get("about") or "A saved way of answering: what answers, its values and who fills its roles. What is set in this conversation stands above it.", hx_intent="corvid_talk_mode", hx_target="none")] if modes else []
     fp = [BI.SettingField("pipeline", "What answers", "select", options=[(i, AV.lib.get("pipeline", i).get("name") or i) for i in ids], hint="For this conversation; its roles and options follow it.", hx_intent="corvid_talk_pipe", hx_target="none")] if len(ids) > 1 and not _mode(conv, t) else []
@@ -661,11 +668,11 @@ async def _h_talk_del(request, payload, imr):
     return await _show(request, imr, payload["face"], "")
 
 def _msg(role: str, text: str, **more) -> dict: return {"id": uuid.uuid4().hex[:8], "role": role, "content": text, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"), **more}
-def _acted(t: dict) -> list: return [{**m, "actions": [*(m.get("actions") or []), {"vals": {"type": "corvid_talk_branch", "cid": t["id"], "mid": m["id"], "face": t["face"], "lvl": 1}, "title": "Another attempt from here: a new conversation with the messages up to this one", "icon": "&#x2442;"}]} if m.get("id") else m for m in t["messages"]]   # every message offers a new attempt from it (not stored with the message)
-def _msgs_html(t: dict, user: str) -> str: return _cm(t["face"]).render_messages(_acted(t), viewer_name=user)
+def _acted(t: dict) -> list: return [{**m, "actions": [*(m.get("actions") or []), {"vals": {"type": "corvid_talk_branch", "cid": t["id"], "mid": m["id"], "face": t["face"], "lvl": 1}, "title": "Another attempt from here: a new conversation with the messages up to this one", "icon": "&#x2442;"}]} if m.get("id") and not COLLAB.is_stream(t["id"]) else m for m in t["messages"]]   # every message of a conversation offers a new attempt from it (not stored with the message); a stream has no other attempts
+def _msgs_html(t: dict, user: str) -> str: return _cm(t["face"]).render_messages(_acted({**t, "messages": COLLAB.shown(t, user)}), viewer_name=user)
 def _find(user: str, mid: str) -> tuple:
     """The conversation of this person that holds the message, and the message's place in it."""
-    for t in (json.loads(f.read_text()) for f in _talk_dir(user).glob("*.json")):
+    for t in (json.loads(f.read_text()) for f in _files(user)):
         for i, m in enumerate(t["messages"]):
             if m["id"] == mid: return t, i
     raise KeyError(mid)
@@ -675,7 +682,7 @@ async def _h_say(request, payload, imr):
     user, cid, content = _user(request), payload.get("cid", ""), (payload.get("content") or "").strip()
     t, files = _talk(user, cid), MEDIA.message_files(user, payload.get("cid", ""), payload.get("att"))
     if not (content or files) or _working(t): return imr
-    imr.raw(_take(user, t, _msg("user", content, user_name=user, **({"files": files} if files else {}))))
+    imr.raw(_take(user, t, _msg("user", content, user_name=user, **({"files": files} if files else {}), **(await COLLAB.tags(request, t)))))
     imr.oob("", f"cm-att-{cid}")   # the picked files went with the message
     cm = _cm(t["face"])
     imr.raw(f"""<textarea id="cm-in-{cid}" name="content" class="cm-input" placeholder="{_esc(cm.placeholder)}" hx-swap-oob="outerHTML"></textarea>""")
@@ -701,6 +708,7 @@ async def _again(request, imr, t: dict, i: int):
     """The talk cut back to message i (a person's) and answered again from there. What came after it is taken off every page showing the talk; it is not lost: it is kept in the conversation's file under "earlier"."""
     user, cid = _user(request), t["id"]
     if _working(t): return imr.raw(_chat_note(cid, "It is still answering: stop that first (the stop button), then ask again."))
+    if (why := COLLAB.cut_refused(t, i, user)): return imr.raw(_chat_note(cid, why))
     if t["messages"][i + 1:]: t.setdefault("earlier", []).append({"cut": time.time(), "messages": t["messages"][i + 1:]})
     t["messages"] = t["messages"][:i + 1]
     _talk_save(user, {**t, "changed": time.time()})
@@ -735,8 +743,8 @@ def _turn_inputs(spec: dict, t: dict, user: str, think: bool = False) -> dict:
     """A turn's inputs: the face's and the conversation's values, the talk so far, and its session - a machine that keeps a model's state per piece of work keeps this conversation's apart from the others."""
     params, last = AV.lib.get("pipeline", _pipe(spec, t)).get("params") or {}, t["messages"][-1] if t["messages"] else {}
     unread = [f for f in last.get("files") or [] if f.get("image")] if not last.get("seen") else []   # pictures of the message being answered that nothing has read yet (once read, what was read is kept with the message)
-    msgs = [{"role": m["role"], "content": MEDIA.for_model(user, t["id"], m) + ("\n\n[Pictures are attached, but this conversation's pipeline cannot read pictures: choose one that can, such as Chat turn.]" if m is last and unread and "pictures" not in params else "")} for m in t["messages"] if m["role"] in ("user", "assistant")]
-    return {**{k: v for k, v in {**_base(spec, t), **t.get("inputs", {})}.items() if not (v == "" and k in params and "default" not in params[k])}, "messages": msgs, **({"pictures": MEDIA.pictures(user, t["id"], last)} if unread and "pictures" in params else {}), **({"think": True} if think else {}), **({"session": f"""{user}-{t["id"]}"""} if "session" in params else {})}
+    msgs = [{"role": m["role"], "content": MEDIA.for_model(user, t["id"], m) + ("\n\n[Pictures are attached, but this conversation's pipeline cannot read pictures: choose one that can, such as Chat turn.]" if m is last and unread and "pictures" not in params else "")} for m in COLLAB.recalled(t, user) if m["role"] in ("user", "assistant")]
+    return COLLAB.with_project(t, user, params, {**{k: v for k, v in {**_base(spec, t), **t.get("inputs", {})}.items() if not (v == "" and k in params and "default" not in params[k])}, "messages": msgs, **({"pictures": MEDIA.pictures(user, t["id"], last)} if unread and "pictures" in params else {}), **({"think": True} if think else {}), **({"session": f"""{user}-{t["id"]}"""} if "session" in params else {})})   # a stream's turn also carries the project loaded where it was asked
 
 async def _turn(user: str, t: dict, think: bool, may: list, spoken: bool = False):
     """One turn, for a talk whose last message is the person's: the face's pipeline runs with the talk so far and the inputs that hold for it (the face's, then the conversation's own), what its steps report is shown as it comes, and its answer (or why there is none) joins the talk with ways to open the run and to have it answered again."""
@@ -764,7 +772,7 @@ async def _turn(user: str, t: dict, think: bool, may: list, spoken: bool = False
     if state == "done" and r.data.get("seen_text") and (asked := next((m for m in reversed(t["messages"]) if m["role"] == "user"), None)):
         asked["seen"] = r.data["seen_text"]   # what the eyes role read stays with the message: later turns and answers again read it, not the pictures
         await push(cm.render_message(asked, is_me=True, can_edit=True, can_delete=True).replace("<div ", """<div hx-swap-oob="outerHTML" """, 1))
-    t["messages"].append({**out, "id": mid})
+    t["messages"].append({**out, **COLLAB.answer_tags(t), "id": mid})
     _talk_save(user, {**t, "pending": "", "changed": time.time()})
     await push(cm.append_message_html(cid, t["messages"][-1], viewer_name=user) + cm.stream_clear_html(cid) + cm.working_hide_html(cid) + (f"""<div id="cv-run-view" hx-swap-oob="innerHTML">{_run_view(r)}</div>""" if state != "done" else ""))
     if sp and state == "done": asyncio.create_task(MEDIA.spoken(user, t, mid, sp, t["messages"][-1]["content"]))   # what is left is said; the joined recording stays on the answer, for its player
@@ -792,13 +800,13 @@ async def _h_stop(request, payload, imr):
 
 async def _h_msg_delete(request, payload, imr):
     user = _user(request)
-    for t in (json.loads(f.read_text()) for f in _talk_dir(user).glob("*.json")):
+    for t in (json.loads(f.read_text()) for f in _files(user)):
         if any(m["id"] == payload["id"] for m in t["messages"]):
-            _talk_save(user, t := {**t, "messages": [m for m in t["messages"] if m["id"] != payload["id"]]})
+            _talk_save(user, t := {**t, "messages": [m for m in t["messages"] if m["id"] != payload["id"]], **({"earlier": [*t.get("earlier", []), {"removed": time.time(), "messages": [m for m in t["messages"] if m["id"] == payload["id"]]}]} if COLLAB.is_stream(t["id"]) else {})})   # a message taken out of a stream is kept under "earlier": a stream loses nothing
             await _shown_everywhere(t, user)
     return imr.oob("", f"""cm-msg-{payload["id"]}""", swap="delete")
 
-PANELS = {"needs": BESIDE["needs_view"].p_needs, "status": BESIDE["status_view"].p_status, "loading": BESIDE["loading_view"].p_loading, "prompts": BESIDE["prompts_view"].p_prompts, "prompt": BESIDE["prompts_view"].p_prompt, "make": BESIDE["prompts_view"].p_make, "latest": BESIDE["prompts_view"].p_latest, "progress": BESIDE["prompts_view"].p_progress, "providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "speech": MEDIA.p_speech, "models": BESIDE["resources_view"].p_models, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources, "flow": BESIDE["flow_view"].p_flow, "report": BESIDE["report_view"].p_report, "watch": BESIDE["watch_view"].p_watch, "member": BESIDE["members_view"].p_member, "trace": BESIDE["trace_view"].p_trace, "catalog": BESIDE["catalog_view"].p_catalog, "spread": BESIDE["spread_view"].p_spread, "scopes": BESIDE["scopes_view"].p_scopes}
+PANELS = {"needs": BESIDE["needs_view"].p_needs, "status": BESIDE["status_view"].p_status, "loading": BESIDE["loading_view"].p_loading, "prompts": BESIDE["prompts_view"].p_prompts, "prompt": BESIDE["prompts_view"].p_prompt, "make": BESIDE["prompts_view"].p_make, "latest": BESIDE["prompts_view"].p_latest, "progress": BESIDE["prompts_view"].p_progress, "providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "speech": MEDIA.p_speech, "models": BESIDE["resources_view"].p_models, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources, "flow": BESIDE["flow_view"].p_flow, "report": BESIDE["report_view"].p_report, "watch": BESIDE["watch_view"].p_watch, "member": BESIDE["members_view"].p_member, "trace": BESIDE["trace_view"].p_trace, "catalog": BESIDE["catalog_view"].p_catalog, "spread": BESIDE["spread_view"].p_spread, "scopes": BESIDE["scopes_view"].p_scopes, "stream": COLLAB.p_stream, "projects": COLLAB.p_projects, "workspace": COLLAB.p_workspace}
 
 # --- The face shell: faces are tabs; the active one's panels fill the workspace and the two side toolbars ---
 
@@ -870,7 +878,7 @@ def _with_sides(base_fn):
 async def _refresh(request, imr, face_id: str, msg: str = "", regions: tuple = ()):
     """The face redrawn, with a message at the top of the workspace: everything, or only the regions named ("left", "right", "main") - a change beside a form (a prompt chosen on the left) leaves what is being filled in on the form as it is."""
     state = _tabs(await TM._load(request))
-    if _guest(AV.lib.get("face", state["active"]), state["tabs"][state["active"]])[0] is None or state["tabs"][state["active"]]["embed"].split(":")[0] != face_id: state["active"] = (AV.lib.get("face", face_id).get("under") if AV.lib.has("face", face_id) else None) or face_id   # a face shown inside another stays inside it; a project is redrawn in its host
+    if _guest(AV.lib.get("face", state["active"]), state["tabs"][state["active"]])[0] is None or state["tabs"][state["active"]]["embed"].split(":")[0] != face_id: state["active"] = _host(face_id)   # a face shown inside another stays inside it; a project is redrawn in its host
     for region, el in REGIONS.items():
         if not regions or region in regions: imr.oob(await _region(request, state, region, msg), el)
     if regions and "main" not in regions and msg: imr.oob(msg, "cv-msg")

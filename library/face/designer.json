@@ -2,7 +2,7 @@
  "name": "Designer",
  "icon": "&#x1F9E9;",
  "order": 50,
- "about": "Making pipelines deterministically: their steps, their parts (prompts, contexts, skills, kinds, translators) and the faces that go with them; and running any pipeline with every part shown.",
+ "about": "The tools pipelines are made of and the labs built with them: Build (steps), Parts (prompts, contexts, skills, kinds, translators, faces), Specialty (experimental and personalized pipelines); projects such as Workbench in the row above, each with its own views and a Design view.",
  "profiles": [
   "default"
  ],
@@ -65,28 +65,23 @@
    ]
   },
   {
-   "id": "lab",
-   "name": "Lab",
+   "id": "specialty",
+   "name": "Specialty",
    "main": [
     {
      "panel": "runs",
-     "title": "Run any pipeline, follow it, every part shown",
-     "show": {}
-    }
-   ],
-   "right": [
-    {
-     "panel": "review",
-     "title": "Proposed changes"
-    },
-    {
-     "panel": "library",
-     "title": "Schedules",
-     "kinds": [
-      "schedule"
+     "title": "Specialty and experimental pipelines and their runs",
+     "groups": [
+      "pose",
+      "simulation",
+      "tools",
+      "documents"
      ]
     }
    ]
   }
+ ],
+ "hosts": [
+  "workshop"
  ]
 }

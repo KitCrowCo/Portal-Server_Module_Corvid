@@ -2,7 +2,7 @@
  "name": "Workbench",
  "icon": "&#x1F6E0;",
  "order": 25,
- "under": "workshop",
+ "under": "designer",
  "about": "Working with an AI member of the household on the portal and its projects: you say what you want or what is broken; it keeps the issues and plans in the project, works them or hands them on, and proposes each change. You accept or decline in Review. What it may reach is its profile (Members).",
  "profiles": [
   "default"
