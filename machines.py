@@ -26,6 +26,24 @@ async def _heard(p: dict, what: str, path: str) -> dict:
     key = f"""{p["id"]}:{what}"""
     return await C.AV.seen.fresh(key, lambda: C.PROV.machine(p, "GET", path, timeout=20.0), LOOK_S, 3.0 if (C.AV.seen.rows.get(key) or {}).get("asked") == 0.0 else 0.0)
 
+# --- Telling open pages what changed: every answer a machine gives is kept centrally (Aviary seen); when one changes what a page would show, every part tagged with that machine asks for itself again ---
+
+_GIST = {"code": lambda v: v.get("fingerprint"), "modules": lambda v: sorted((m.get("name"), m.get("state")) for m in v.get("modules") or []), "services": lambda v: sorted((x.get("name"), x.get("status"), x.get("model")) for x in v.get("services") or []), "assets": lambda v: sorted(str(a.get("name")) for a in v.get("models") or v.get("assets") or [] if isinstance(a, dict))}   # what of an answer a page shows that matters for redrawing it (figures that move with every ask, like uptime or idle time, do not)
+_TELL: dict = {"tags": set(), "later": None}
+
+def seen_said(key: str, before: dict, after: dict):
+    """Aviary seen's listener: a machine's answer that came back, went missing, arrived for the first time or changed in what pages show says "machine:<id>" changed, once for all of them within half a second."""
+    pid, _, what = key.partition(":")
+    gist = _GIST.get(what.split(":")[0], lambda v: None)   # anything else: only whether it answers
+    now_ok, was_ok = not after.get("error"), before["value"] is not None and not before["error"]
+    if now_ok == was_ok and not (now_ok and gist(after.get("value") or {}) != gist(before["value"] or {})): return
+    _TELL["tags"].add(f"machine:{pid}")
+    if not _TELL["later"]: _TELL["later"] = asyncio.get_running_loop().call_later(0.5, lambda: asyncio.ensure_future(_tell()))
+
+async def _tell():
+    tags, _TELL["tags"], _TELL["later"] = sorted(_TELL["tags"]), set(), None
+    for user in list(C.WS.active_connections): await C.ENV["push_to_client"](user, {"t": "trigger", "event": "cv-changed", "detail": {"tags": tags}})
+
 async def _look(p: dict) -> tuple:
     """What a machine last said of itself: its programs, what it is doing, its code - each (the answer or None, why the last ask failed, the kept entry)."""
     return p, *[(r["value"], r["error"], r) for r in [await _heard(p, w, path) for w, path in (("modules", "/modules"), ("status", "/control/status"), ("code", "/node/code"))]]
@@ -111,8 +129,8 @@ _AUTO = "(as it decides)"
 def _knob_field(k: dict):
     """One setting as a form field. Left empty (or on the first choice) it is the machine's own value again."""
     said = " ".join(x for x in (k.get("effect", ""), f"""Now: {C._shown(k["current"])}.""" if k.get("current") not in (None, "") else "", f"""Set by {k["set_by"]}.""" if k.get("set_by") not in (None, "", "auto") else "", "Takes effect at the program's next start." if k.get("when") not in (None, "now") else "") if x)
-    if k.get("choices") or k["type"] == "boolean": return C.BI.SettingField(k["key"], k.get("label") or k["name"], "select", options=[("", _AUTO), *((json.dumps(c) if isinstance(c, bool) else str(c), "yes" if c is True else "no" if c is False else str(c)) for c in (k.get("choices") or [True, False]))], hint=said)
-    return C.BI.SettingField(k["key"], k.get("label") or k["name"], "json" if k["type"] in ("list", "object") else "text", default=[] if k["type"] == "list" else {} if k["type"] == "object" else "", hint=said)
+    if k.get("choices") or k["type"] == "boolean": return C.BI.SettingField(k["key"], k.get("label") or k["name"], "select", options=[("", _AUTO), *((json.dumps(c) if isinstance(c, bool) else str(c), "yes" if c is True else "no" if c is False else str(c)) for c in (k.get("choices") or [True, False]))], hint=said, advanced=bool(k.get("advanced")))
+    return C.BI.SettingField(k["key"], k.get("label") or k["name"], "json" if k["type"] in ("list", "object") else "text", default=[] if k["type"] == "list" else {} if k["type"] == "object" else "", hint=said, advanced=bool(k.get("advanced")))   # "advanced": in the form's Advanced part
 
 def _knob_value(k: dict, raw):
     """A form value as the setting's type; nothing given is None (the machine's own value)."""
@@ -130,7 +148,7 @@ async def _h_knobs_form(request, payload, imr):
     shown = lambda k: json.dumps(k["value"]) if isinstance(k["value"], bool) else k["value"]
     groups = "".join(f"""<details class="sec" {"open" if payload.get("only") else ""}><summary><b>{C._esc(m)}</b> <span class="cv-dim">{len(ks)} settings{", " + str(sum(1 for k in ks if k["value"] is not None)) + " set" if any(k["value"] is not None for k in ks) else ""}</span></summary>{C._group([_knob_field(k) for k in ks]).render({k["key"]: shown(k) for k in ks if k["value"] is not None}, name_prefix="k_")}</details>""" for m, ks in {m: [k for k in knobs if k["module"] == m] for m in dict.fromkeys(k["module"] for k in knobs)}.items())
     fid = f"""cv-knobs-f-{payload["pid"]}"""
-    return imr.oob(f"""<form class="cv-form" id="{fid}" onsubmit="return false">{C._dim("A value left empty is the machine's own. Only what you change is sent; the machine keeps the version before each change.")}{groups}<div class="row"><span class="grow"></span>{C._btn("Save what changed", "knobs_save", face=payload["face"], pid=p["id"], into=el, only=payload.get("only", ""), include="#" + fid)}{C._btn("Close", "knobs_form", pid=p["id"], into=el, close="1")}</div></form>""", el)
+    return imr.oob(f"""<form class="cv-form" id="{fid}" onsubmit="return false">{C._dim("A value left empty is the machine's own. Only what you change is sent; the machine keeps the version before each change.")}{groups}<div class="row"><span class="grow"></span>{C._btn("Save what changed", "knobs_save", face=payload.get("face", ""), pid=p["id"], into=el, only=payload.get("only", ""), include="#" + fid)}{C._btn("Close", "knobs_form", pid=p["id"], into=el, close="1")}</div></form>""", el)
 
 async def _h_knobs_save(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin changes a machine's settings.", True), "cv-msg")
@@ -384,6 +402,30 @@ def _crash_html(c: dict) -> str:
     facts = "".join(f"""<div class="mono cv-dim pre-wrap" style="overflow-wrap:anywhere">{k}: {C._esc(json.dumps(c[k], ensure_ascii=False))}</div>""" for k in ("mode", "params", "est", "notes", "learned", "experiments", "env") if c.get(k) not in (None, "", [], {}))
     return f"""<div class="list-row">{head}{facts}<details><summary class="cv-dim">its last {len(c.get("tail") or [])} lines</summary><pre class="mono pre-wrap scroll-pane" style="max-height:50vh">{C._esc(chr(10).join(c.get("tail") or []))}</pre></details></div>"""
 
+# --- Memory on one machine, from where a start was refused for it (a conversation's failed answer) ---
+
+async def _free_html(p: dict, cid: str) -> str:
+    """What holds a machine's memory now and what can be done about it, as shown inside a conversation: its memory (total, available, kept for the system, free to promise), each running program with what it holds and a Stop, memory reserved by programs being started, and the two settings that decide how far over a load may go (resources.reserve_gb, llama.overcommit_gb)."""
+    el, b, sv = f"""cv-free-{C._elid(p["id"])}""", await C.PROV.machine(p, "GET", "/budget", timeout=10.0), (await C.PROV.machine(p, "GET", "/services", timeout=10.0))["services"]
+    up = [x for x in sv if x["status"] not in ("stopped",) and not x["status"].startswith("exited")]
+    rows = "".join(f"""<div class="row"><span class="mono grow">{C._esc(x["name"])} <span class="cv-dim">{C._esc(x.get("model") or "")} {(b["leases"].get(x["name"]) or {}).get("ram_gb", x.get("rss_gb") or 0):.1f} GB{", working" if x.get("active") else ""}</span></span>{C._btn("Stop", "free_memory", pid=p["id"], cid=cid, svc=x["name"], title="Finishes what it is doing, then stops and gives its memory back")}</div>""" for x in up)
+    coming = "".join(f"""<div class="cv-dim">{C._esc(n)}: {l["ram_gb"]:.1f} GB reserved while it starts</div>""" for n, l in b["leases"].items() if not l.get("measured") and n not in {x["name"] for x in up})
+    knobs = f"""cv-knobs-free-{C._elid(p["id"])}"""
+    return f"""<div id='{el}' class="cv-sec"><div class="row"><b class="grow">Memory on {C._esc(p.get("name") or p["id"])}</b>{C._btn("Ask again", "free_memory", pid=p["id"], cid=cid, again="1")}{C._btn("Close", "free_memory", pid=p["id"], cid=cid, close="1")}</div><div class="cv-dim">{b["ram_total_gb"]} GB in all, {b["ram_avail_gb"]} GB available now, {b["reserve_gb"]} GB kept for the system, {b["free_to_promise_gb"]} GB free to promise to a program.</div>{rows or C._dim("No program of this node is running.")}{coming}<div class="row">{C._btn("How far over a load may go", "knobs_form", pid=p["id"], into=knobs, only="llama.overcommit_gb,resources.reserve_gb", title="llama.overcommit_gb: how many GB an estimate may be over the system-RAM budget before a start is refused (default 1). resources.reserve_gb: memory kept for the system (default 2.5).")}<span class="cv-dim grow">Then send your message again (its edit button, then Save and send again).</span></div><div id="{knobs}"></div></div>"""
+
+async def _h_free_memory(request, payload, imr):
+    """Memory on a machine, shown in a conversation below a refused start: drawn ("pid", "cid"), redrawn after a program is stopped ("svc"), or closed ("close")."""
+    p, el = C.AV.lib.get("provider", payload["pid"]), f"""cv-free-{C._elid(payload["pid"])}"""
+    if payload.get("close"): return imr.oob("", el, swap="delete")
+    try:
+        if payload.get("svc"):
+            if not C._admin(request): return imr.oob(C._note("Only a portal admin stops a machine's programs.", True), "cv-msg")
+            await C.PROV.machine(p, "POST", f"""/services/{quote(payload["svc"])}/stop""", {}, timeout=300.0)
+            C._recheck(p["id"])
+        html = await _free_html(p, payload["cid"])
+    except C.PROV.ProviderError as e: html = f"""<div id='{el}'>{C._note(C.older(e, "say what holds its memory"), True)}</div>"""
+    return imr.raw(html.replace(f"<div id='{el}'", f"<div id='{el}' hx-swap-oob='true'", 1)) if payload.get("svc") or payload.get("again") else imr.raw(f"""<div id="cm-msgs-{C._esc(payload["cid"])}" hx-swap-oob="beforeend">{html}</div>""")
+
 async def _h_learned(request, payload, imr):
     """The llama planner's learned limits per model, its launch log and its rules (Magpie /api/optimizer/learned); forget one model's, all, or empty the log (asked first)."""
     el, p = f"""cv-learn-{payload["pid"]}""", C.AV.lib.get("provider", payload["pid"])
@@ -550,4 +592,5 @@ async def _h_machine_act(request, payload, imr):
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({f"corvid_{k}": [_opens(fn)] for k, fn in {"machine_seen": _h_machine_seen, "machine_form": _h_machine_form, "machine_install": _h_machine_install, "machine_act": _h_machine_act, "svc_log": _h_svc_log, "learned": _h_learned, "loc_form": _h_loc_form, "loc_save": _h_loc_save, "loc_copy_form": _h_loc_copy_form, "loc_copy": _h_loc_copy, "code_source": _h_code_source, "code_update_all": _h_code_update_all, "code_update_stop": _h_code_update_stop, "code_pull": _h_code_pull, "code_form": _h_code_form, "code_update": _h_code_update, "code_rollback": _h_code_rollback, "programs_update": _h_programs_update, "knobs_form": _h_knobs_form, "knobs_save": _h_knobs_save}.items()})   # corvid.py routes /install (an install's progress, polled) to install_view above
+    C.AV.seen.listeners.append(seen_said)
+    C.IM.scripts.update({f"corvid_{k}": [_opens(fn)] for k, fn in {"machine_seen": _h_machine_seen, "machine_form": _h_machine_form, "machine_install": _h_machine_install, "machine_act": _h_machine_act, "svc_log": _h_svc_log, "learned": _h_learned, "loc_form": _h_loc_form, "loc_save": _h_loc_save, "loc_copy_form": _h_loc_copy_form, "loc_copy": _h_loc_copy, "code_source": _h_code_source, "code_update_all": _h_code_update_all, "code_update_stop": _h_code_update_stop, "code_pull": _h_code_pull, "code_form": _h_code_form, "code_update": _h_code_update, "code_rollback": _h_code_rollback, "programs_update": _h_programs_update, "knobs_form": _h_knobs_form, "knobs_save": _h_knobs_save, "free_memory": _h_free_memory}.items()})   # corvid.py routes /install (an install's progress, polled) to install_view above
