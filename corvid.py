@@ -758,7 +758,7 @@ async def _turn(user: str, t: dict, think: bool, may: list, spoken: bool = False
         if ev.get("type") not in ("text", "thinking"): return
         seen[ev["type"]] += ev["text"]
         if sp and ev["type"] == "text": sp.feed(ev["text"])
-        if time.time() - seen["sent"] > 0.12: seen["sent"] = time.time(); asyncio.ensure_future(push(cm.stream_content_html(cid, seen["text"], seen["thinking"][-2000:])))
+        if time.time() - seen["sent"] > 0.12: seen["sent"] = time.time(); asyncio.ensure_future(push(cm.stream_content_html(cid, MEDIA.plain(seen["text"]), seen["thinking"][-2000:])))
     inputs = _turn_inputs(spec, t, user, think)
     try: rid = await AV.start(_pipe(spec, t), inputs, owner=user, profiles=face.get("profiles", []), pins=_pins(spec, t), watch=watch, may=may, case=face.get("case"))
     except (ValueError, KeyError) as e:
@@ -769,7 +769,7 @@ async def _turn(user: str, t: dict, think: bool, may: list, spoken: bool = False
     _talk_save(user, {**t, "pending": rid, "changed": time.time()})
     state, r, mid = await AV.director.wait(rid), AV.director.runs[rid], uuid.uuid4().hex[:8]
     acts = [{"icon": "&#x2699;", "title": "The run behind this", "vals": {"type": "corvid_run_view", "id": rid, "lvl": 1, "branch": IM.branch_id}}, {"icon": "&#x21BA;", "title": "Answer again", "vals": {"type": "corvid_msg_retry", "id": mid, "lvl": 1, "branch": IM.branch_id}}, *([{"icon": "&#x1F4C4;", "title": "Save as a Word file", "vals": {"type": "corvid_msg_docx", "id": mid, "lvl": 1, "branch": IM.branch_id}}] if _office() else [])]
-    out = _msg("assistant", _shown(r.data.get(spec.get("answer", "text"))), persona_name=face.get("name") or face["id"], thinking=_shown(r.data.get(spec.get("thinking", ""))), model=(next(iter((r.meta.get("bound") or {}).values()), {}) or {}).get("asset", ""), actions=acts) if state == "done" else _msg("system", f"""No answer: the run is {state}. {r.meta.get("error", "")}""", actions=acts[:1])
+    out = _msg("assistant", MEDIA.plain(_shown(r.data.get(spec.get("answer", "text")))), persona_name=face.get("name") or face["id"], thinking=_shown(r.data.get(spec.get("thinking", ""))), model=(next(iter((r.meta.get("bound") or {}).values()), {}) or {}).get("asset", ""), actions=acts) if state == "done" else _msg("system", f"""No answer: the run is {state}. {r.meta.get("error", "")}""", actions=acts[:1])
     t = _talk(user, cid)
     if state == "done" and r.data.get("seen_text") and (asked := next((m for m in reversed(t["messages"]) if m["role"] == "user"), None)):
         asked["seen"] = r.data["seen_text"]   # what the eyes role read stays with the message: later turns and answers again read it, not the pictures
@@ -777,7 +777,7 @@ async def _turn(user: str, t: dict, think: bool, may: list, spoken: bool = False
     t["messages"].append({**out, **COLLAB.answer_tags(t), "id": mid})
     _talk_save(user, {**t, "pending": "", "changed": time.time()})
     await push(cm.append_message_html(cid, t["messages"][-1], viewer_name=user) + cm.stream_clear_html(cid) + cm.working_hide_html(cid) + (f"""<div id="cv-run-view" hx-swap-oob="innerHTML">{_run_view(r)}</div>""" if state != "done" else ""))
-    if sp and state == "done": asyncio.create_task(MEDIA.spoken(user, t, mid, sp, t["messages"][-1]["content"]))   # what is left is said; the joined recording stays on the answer, for its player
+    if sp and state == "done": asyncio.create_task(MEDIA.spoken(user, t, mid, sp, _shown(r.data.get(spec.get("answer", "text")))))   # the answer as written, its language tags still in: they choose the voices   # what is left is said; the joined recording stays on the answer, for its player
     elif sp: sp.cancel()
 
 def _office(): return ENV["tools"].get("office_files") if hasattr(ENV["tools"].get("office_files"), "md_to_docx") else None   # the portal's Office Files tool, when it is installed and writes Word files
@@ -798,6 +798,7 @@ async def _h_msg_docx(request, payload, imr):
 async def _h_stop(request, payload, imr):
     t = _talk(_user(request), payload["cid"])
     if _working(t): AV.director.stop(t["pending"], now=True)
+    await ENV["push_to_client"](_user(request), {"t": "trigger", "event": "cm-voice-stop", "detail": {"sid": t["id"]}})   # what is already being said of it stops too
     return imr
 
 async def _h_msg_delete(request, payload, imr):

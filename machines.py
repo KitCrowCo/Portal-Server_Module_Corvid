@@ -215,20 +215,23 @@ async def _h_code_form(request, payload, imr):
     lst = lambda title, rows: f"""<details><summary class="cv-dim">{title}: {len(rows)}</summary><div class="mono cv-log">{C._esc(chr(10).join(rows))}</div></details>""" if rows else ""
     extra = f"""<label class="row"><input type="checkbox" name="remove" value="1"> also remove the {len(d["only_there"])} files there that the source does not have (kept on the machine, so the version before brings them back)</label>""" if d["only_there"] else ""
     fid = f"""cv-code-f-{payload["pid"]}"""
-    return imr.oob(f"""<form class="cv-form" id="{fid}" onsubmit="return false">{route}{lst("replaced", d["changed"])}{lst("new", d["new"])}{lst("only on this machine", d["only_there"])}{extra}{C._dim("The machine applies it to a copy first; it is refused, with nothing changed, if that copy does not compile and start. Then it keeps what it had and starts again with the new code.")}<div class="row"><span class="grow"></span>{C._btn("Update", "code_update", face=payload["face"], pid=p["id"], include="#" + fid, confirm="Bring this machine's Magpie up to date now? Work under way on it ends; it starts again by itself.")}{C._btn("Close", "code_form", pid=p["id"], close="1")}</div></form>""", el)
+    return imr.oob(f"""<form class="cv-form" id="{fid}" onsubmit="return false">{route}{lst("replaced", d["changed"])}{lst("new", d["new"])}{lst("only on this machine", d["only_there"])}{extra}<div class="row">{_work_pick()}</div>{C._dim("The machine applies it to a copy first; it is refused, with nothing changed, if that copy does not compile and start. Then it keeps what it had and starts again with the new code.")}<div class="row"><span class="grow"></span>{C._btn("Update", "code_update", face=payload["face"], pid=p["id"], include="#" + fid, confirm="Bring this machine's Magpie up to date now? It starts again by itself, after its work under way as chosen.")}{C._btn("Close", "code_form", pid=p["id"], close="1")}</div></form>""", el)
 
-async def _update_one(p: dict, src: dict, remove: bool, who: str) -> tuple:
+WORK = [("finish", "let it finish first (up to 10 min), then start again"), ("stop", "stop it now and start again")]   # what an update does with work under way on a machine (Magpie PUT /node/code "work")
+def _work_pick(name: str = "work") -> str: return f"""<label class="cv-dim" title="Work under way on the machine (a chat, an ingestion, a picture) when the new code is in: let it end before the machine starts again, or end it at once. Until it starts again the machine runs its old code.">work under way: <select name="{name}" class="module-select">{C._options(WORK, "finish")}</select></label>"""
+
+async def _update_one(p: dict, src: dict, remove: bool, who: str, work: str = "finish") -> tuple:
     """One machine's Magpie brought to the source: what differs is sent, the machine checks a copy and starts again with it. Answers (what was done, the fingerprint it will run with - "" when nothing was sent or it does not start again by itself); raises ProviderError when the machine refuses or cannot be reached (nothing changed there then)."""
     d = await asyncio.to_thread(_differ, src, await C.PROV.machine(p, "GET", "/node/code", timeout=20.0))
     if not (d["changed"] or d["new"] or (remove and d["only_there"])): return f"""{p.get("name") or p["id"]}: already the same as the source.""", ""
     files = {r: base64.b64encode((src["folder"] / r).read_bytes()).decode() for r in [*d["changed"], *d["new"]]}
-    got = await C.PROV.machine(p, "PUT", "/node/code", {"files": files, "remove": d["only_there"] if remove else [], "from": f"""{src["tool"]} ({src.get("git") or "uploaded"}), by {who} from the portal"""}, timeout=1900.0)
+    got = await C.PROV.machine(p, "PUT", "/node/code", {"files": files, "remove": d["only_there"] if remove else [], "from": f"""{src["tool"]} ({src.get("git") or "uploaded"}), by {who} from the portal""", "work": work}, timeout=1900.0)
     return f"""{p.get("name") or p["id"]}: {len(got["replaced"])} replaced, {len(got["added"])} new, {len(got["removed"])} removed ({got["before"]} -> {got["after"]}). """ + (f"""It is starting again ({got["by"]}).""" if got["restarting"] else got.get("note", "")) + (f""" {got["requirements"]}.""" if got.get("requirements") else ""), got["after"] if got["restarting"] else ""
 
 async def _h_code_update(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin updates a machine's Magpie.", True), "cv-msg")
     p = C.AV.lib.get("provider", payload["pid"])
-    try: said, _ = await _update_one(p, _source(), bool(payload.get("remove")), C._user(request))
+    try: said, _ = await _update_one(p, _source(), bool(payload.get("remove")), C._user(request), payload.get("work") or "finish")
     except C.PROV.ProviderError as e: return imr.oob(C._note(C.older(e, "take its own code"), True), f"""cv-code-{p["id"]}""")
     C._recheck(p["id"])
     return await C._refresh(request, imr, payload["face"], C._note(said))
@@ -237,19 +240,26 @@ UPDATES: dict = {}   # the last "Update every machine": {"running", "notes"}, sh
 _TASKS = set()   # its task: the event loop holds tasks only weakly
 
 async def _back(p: dict, after: str, wait_s: float = 240.0) -> str:
-    """"" once the machine answers again running the new code (its fingerprint is after); otherwise, after wait_s, what it last said instead (an error, or the fingerprint it answered with). The old process may still answer for a moment, so an answer alone is not enough. Each ask may take up to 30 s: a node that has just started is busy, and its code listing reads every file of its code."""
-    last, t0 = "no answer yet", time.time()
+    """"" once the machine answers again running the new code (its fingerprint is after); otherwise what it last said instead (an error, or the fingerprint it answered with) once wait_s has passed with nothing to wait for. While the old process says it is still finishing its work before starting again (Magpie "restart"), the wait runs from when that ends. Asked even while it is marked down (TRY_ANYWAY: a restart is expected to miss a few asks), each ask up to 30 s. The phase on the list (UPDATES["phase"]) follows it."""
+    C.PROV.TRY_ANYWAY.set(True)   # this task only
+    last, t0, ph = "no answer yet", time.time(), UPDATES.setdefault("phase", {})
     while time.time() - t0 < wait_s:
         await asyncio.sleep(5)
-        try: last = f"""it answered running {got} instead""" if (got := (await C.PROV.machine(p, "GET", "/node/code", timeout=30.0)).get("fingerprint")) != after else ""
-        except C.PROV.ProviderError as e: last = str(e)
-        if not last: return ""
+        try: got = await C.PROV.machine(p, "GET", "/node/code", timeout=30.0)
+        except C.PROV.ProviderError as e: got, last, ph[p["id"]] = None, str(e), "starting again (not answering yet)"
+        if got is None: continue
+        if got.get("fingerprint") == after: return ""
+        last, r = f"""it answered running {got.get("fingerprint")} instead""", got.get("restart") or {}
+        if r.get("jobs") and r.get("work") == "finish":
+            t0, ph[p["id"]] = time.time(), f"""letting {r["jobs"]} job(s) under way finish (up to {max(0, int(r.get("until", 0) - time.time()))} s more)"""
+        else: ph[p["id"]] = "ending its work and programs, then starting again"
     return last
 
 async def _update_noted(p: dict, src: dict, who: str) -> str:
     """One machine of an update of every machine, its outcome noted on the list: "same" (already the source), "updated" (answering again with the new code), "refused" (it refused or could not be reached before anything changed there: safe to go on with the others), "lost" (it took the new code and has not answered with it for 4 minutes)."""
-    name = p.get("name") or p["id"]
-    try: said, after = await _update_one(p, src, False, who)
+    name, ph = p.get("name") or p["id"], UPDATES.setdefault("phase", {})
+    ph[p["id"]] = "sending the changed files (the machine checks a copy)"
+    try: said, after = await _update_one(p, src, False, who, UPDATES.get("work") or "finish")
     except C.PROV.ProviderError as e:
         UPDATES["notes"].append(f"""{name}: not updated, nothing changed there - {e}""")
         return "refused"
@@ -257,9 +267,9 @@ async def _update_noted(p: dict, src: dict, who: str) -> str:
     if after and (why := await _back(p, after)):
         UPDATES["notes"].append(f"""{name}: took the new code and has not answered with it for 4 minutes (last: {why}). Its earlier code is kept on it (Back to the version before).""")
         return "lost"
-    if UPDATES.get("programs"): await programs_update(p)   # then its programs built from source, one after another
-    C._recheck(p["id"])
-    UPDATES.setdefault("changed", []).append(p["id"])   # said to the page by the next poll of the list (updates_html): that machine's parts ask for themselves again
+    if UPDATES.get("programs"):   # then its programs built from source, one after another
+        ph[p["id"]] = "running the new code; now building its programs from source (Install again)"
+        await programs_update(p)
     return "updated" if after else "same"
 
 def _picked(v) -> list: return [x for x in (v if isinstance(v, list) else [v]) if x] if v else []   # a checkbox group arrives as a list, one ticked as a string
@@ -274,7 +284,12 @@ async def _waited(p: dict, src: dict, who: str) -> str:
             UPDATES["notes"].append(f"""{p.get("name") or p["id"]}: stopped waiting for it. If it had taken the new code it runs it once it starts again; Back to the version before is on its own page.""")
             return "skipped"
         raise
-    finally: UPDATES["doing"].pop(p["id"], None)
+    finally:
+        UPDATES["doing"].pop(p["id"], None)
+        UPDATES.get("phase", {}).pop(p["id"], None)
+        C.PROV.forget(p["id"])   # however it ended (back, lost, not waited for): its down mark from the restart goes, and what is kept of it is asked again
+        C._recheck(p["id"])
+        UPDATES.setdefault("changed", []).append(p["id"])   # said to the page by the next poll of the list (updates_html): that machine's parts ask for themselves again
 
 async def _h_code_update_all(request, payload, imr):
     """The chosen Magpie machines brought to the source in the background. With "test first": the chosen first machine alone, then (once it answers again with the new code, or already runs it) the others at once; a first that refuses, is out of reach or is skipped by the person hands "first" to the next in line. Without: all at once. A machine that refuses or cannot be reached changes nothing and does not stop the others; one that takes the new code and does not come back stops the update while it is the first (the source itself may be at fault). Each machine can be stopped waiting for, and the whole update stopped (UPDATES["task"]); what a machine already took stays (its page: Back to the version before)."""
@@ -286,7 +301,7 @@ async def _h_code_update_all(request, payload, imr):
     first = next((p for p in chosen if p["id"] == payload.get("upd_first")), chosen[0])
     src, who, test = _source(), C._user(request), str(payload.get("upd_test") or "") in ("1", "on", "true")
     UPDATES.clear()
-    UPDATES.update(running=True, doing={}, skip=set(), programs=str(payload.get("upd_programs") or "") in ("1", "on", "true"), notes=[f"""{len(chosen)} machine(s) from {src["tool"]}: {f"{first.get('name') or first['id']} first, then the rest together" if test else "all at once"}"""])
+    UPDATES.update(running=True, doing={}, phase={}, skip=set(), work=payload.get("upd_work") or "finish", programs=str(payload.get("upd_programs") or "") in ("1", "on", "true"), notes=[f"""{len(chosen)} machine(s) from {src["tool"]}: {f"{first.get('name') or first['id']} first, then the rest together" if test else "all at once"}"""])
     async def all_at_once(ps):
         outcomes = await asyncio.gather(*(_waited(q, src, who) for q in ps))
         UPDATES["notes"].append(f"""done{f", {outcomes.count('refused')} refused or out of reach (nothing changed on them: update them again later)" if outcomes.count("refused") else ""}{f", {outcomes.count('lost')} did not come back" if outcomes.count("lost") else ""}{f", {outcomes.count('skipped')} not waited for" if outcomes.count("skipped") else ""}""")
@@ -323,16 +338,16 @@ def _all_row(face_id: str) -> str:
     if UPDATES.get("running"): return ""
     ps = [p for p in C.AV.lib.list("provider") if not p.get("speaks")]
     ticks = "".join(f"""<label class="chip"><input type="checkbox" name="upd_m" value="{C._esc(p["id"])}" checked> {C._esc(p.get("name") or p["id"])}</label>""" for p in ps)
-    return f"""<div id="cv-upd-f" class="cv-sec"><div class="row" style="flex-wrap:wrap">{ticks}</div><div class="row" style="flex-wrap:wrap"><label><input type="checkbox" name="upd_test" value="1" checked> one goes first:</label><select name="upd_first" class="module-select">{C._options([(p["id"], p.get("name") or p["id"]) for p in ps], "")}</select><label title="After its Magpie answers again: each program it built from source (llama.cpp and the like) brought to the ref it asks for (master: the newest) and built again, one after another, as Install again does. Running programs keep the build they started with until they next start."><input type="checkbox" name="upd_programs" value="1"> then their programs built from source</label>{C._btn("Update these machines", "code_update_all", face=face_id, include="#cv-upd-f", confirm="Bring the ticked machines' Magpie to the source? A machine that refuses or is out of reach is skipped with nothing changed on it; you can stop waiting for any machine, or stop the update.")}<span class="cv-dim grow">In the background: leave this page if you like. Files only on a machine are kept there (removing them is done per machine).</span></div></div>"""
+    return f"""<div id="cv-upd-f" class="cv-sec"><div class="row" style="flex-wrap:wrap">{ticks}</div><div class="row" style="flex-wrap:wrap"><label><input type="checkbox" name="upd_test" value="1" checked> one goes first:</label><select name="upd_first" class="module-select">{C._options([(p["id"], p.get("name") or p["id"]) for p in ps], "")}</select><label title="After its Magpie answers again: each program it built from source (llama.cpp and the like) brought to the ref it asks for (master: the newest) and built again, one after another, as Install again does. Running programs keep the build they started with until they next start."><input type="checkbox" name="upd_programs" value="1"> then their programs built from source</label>{_work_pick("upd_work")}{C._btn("Update these machines", "code_update_all", face=face_id, include="#cv-upd-f", confirm="Bring the ticked machines' Magpie to the source? A machine that refuses or is out of reach is skipped with nothing changed on it; you can stop waiting for any machine, or stop the update.")}<span class="cv-dim grow">In the background: leave this page if you like. Files only on a machine are kept there (removing them is done per machine).</span></div></div>"""
 
 def updates_html(seen: int = 0) -> str:
     """The list of the last update of every machine (GET /code_updates), with a stop for each machine being waited for and for the whole update; it stops asking once the update has ended. Machines finished since the last poll (seen: how many it had been told of) are said to the page as changed, so their own parts (Magpie: up to date or behind) draw themselves again."""
     done = UPDATES.get("changed") or []
     told = f"""<script>window.cvChanged && cvChanged({json.dumps([f"machine:{i}" for i in done[seen:]])})</script>""" if done[seen:] else ""
     poll = f"""hx-get="{C._P}/code_updates?seen={len(done)}" hx-trigger="every 3s" hx-swap="outerHTML" """ if UPDATES.get("running") else ""
-    doing = "".join(f"""<span class="chip">{C._esc(n)} {C._btn("stop waiting", "code_update_stop", "ui-btn cv-small", pid=pid, title="Go on without it: with one-first, the next machine goes first")}</span>""" for pid, (n, _) in (UPDATES.get("doing") or {}).items())
+    doing = "".join(f"""<div class="row"><span class="chip">{C._esc(n)}</span><span class="cv-dim grow">{C._esc((UPDATES.get("phase") or {}).get(pid, ""))}</span>{C._btn("stop waiting", "code_update_stop", "ui-btn cv-small", pid=pid, title="Go on without it: with one-first, the next machine goes first")}</div>""" for pid, (n, _) in (UPDATES.get("doing") or {}).items())
     stop = C._btn("Stop the update", "code_update_stop", "ui-btn cv-danger", confirm="Stop the update? Machines not reached yet are left as they are.") if UPDATES.get("running") else ""
-    return f"""<div id="cv-code-all" class="cv-sec" {poll}><div class="row"><b class="grow">Update of the machines{" - under way" if UPDATES.get("running") else ""}</b>{stop}</div>{f'<div class="row" style="flex-wrap:wrap">working on: {doing}</div>' if doing else ""}<div class="mono cv-log pre-wrap">{C._esc(chr(10).join(UPDATES.get("notes", [])))}</div>{told}</div>""" if UPDATES else ""
+    return f"""<div id="cv-code-all" class="cv-sec" {poll}><div class="row"><b class="grow">Update of the machines{" - under way" if UPDATES.get("running") else ""}</b>{stop}</div>{f'<div class="cv-dim">working on:</div>{doing}' if doing else ""}<div class="mono cv-log pre-wrap">{C._esc(chr(10).join(UPDATES.get("notes", [])))}</div>{told}</div>""" if UPDATES else ""
 
 async def _h_code_rollback(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin puts a machine's Magpie back.", True), "cv-msg")

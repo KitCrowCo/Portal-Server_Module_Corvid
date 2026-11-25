@@ -2,7 +2,7 @@
  "name": "Lyrebird",
  "icon": "&#x1F426;",
  "order": 37,
- "about": "Talk and listen: type, hold the microphone to talk, or the phone for a hands-free call. Answers are spoken sentence by sentence while they are written; each keeps its recording to play again. How it speaks and listens is set on the right.",
+ "about": "Talk and listen: type, hold the microphone to talk, or the phone for a hands-free call - listening to everything, or only after a wake word. It can tell voices apart, answers in the language it is spoken to, and speaks each language with its own voice. Answers are spoken sentence by sentence while they are written; saying stop (or Stop, or the speaker button) halts them, and talking over an answer interrupts it. How it speaks and listens is set on the right.",
  "profiles": [
   "default"
  ],
@@ -32,9 +32,19 @@
       "think": "advanced"
      },
      "inputs": {
-      "system": "You are speaking aloud with the person. Answer in short spoken sentences: no lists, tables or code unless asked."
+      "system": "You are speaking aloud with the people in the room. Answer in short spoken sentences: no lists, tables or code unless asked. A spoken message may begin with who said it, like (Name): or (Name?): when that is only likely, or (another voice): - answer that person, and never write such a prefix yourself. Answer in the language you were spoken to in. When you say something in another language than the rest of your answer, wrap it in a language tag with its code, exactly like this: <lang code=\"zh\">你好</lang>. Tags are the one exception to the spoken style: write them exactly as shown; they are not read aloud."
      },
-     "speak_typed": true
+     "speak_typed": true,
+     "speech": {
+      "lang_voices": {
+       "zh": "kokoro:zf_xiaoxiao",
+       "ja": "kokoro:jf_alpha",
+       "es": "kokoro:ef_dora",
+       "fr": "kokoro:ff_siwis"
+      },
+      "listen": "",
+      "identify": true
+     }
     }
    ],
    "left": [
