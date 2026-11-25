@@ -1,7 +1,7 @@
 """machines.py - Corvid's Machines panel, beside corvid.py: each provider's own programs as it lists them (what is active, installed, could be installed, and doing it), the programs it has running (stop, kill, start again, log), the node's restart, where it keeps things (a folder browser over the machine's own folders, and the same places given to other machines), and Magpie's own code (compared with the portal's copy, brought up to date, or back to the version before).
 Everything shown is the machine's own answer; nothing here names a program.
 C is a live view of corvid.py's globals, set when Corvid starts."""
-import os, json, base64, asyncio, hashlib
+import os, json, time, base64, asyncio, hashlib
 from pathlib import Path
 from urllib.parse import quote
 
@@ -92,6 +92,7 @@ async def section(face_id: str, admin: bool, look: tuple, src: dict, opened: boo
         return f"""<div class="list-row"><div class="row"><b>{C._esc(m.get("label") or name)}</b><span class="chip {"cv-ok" if st_ == "active" else "cv-mid" if st_ in ("installed", "updating") else ""}">{C._esc(st_)}</span><span class="cv-dim grow">{C._esc(", ".join(m.get("provides") or []))}</span>{acts}</div>{err}{behind}<div id="cv-mod-{C._esc(pid)}-{C._esc(name)}">{live}</div></div>"""
     order = {"active": 0, "updating": 1, "installed": 1}
     rows = "".join(row(m) for m in sorted(d["modules"], key=lambda m: (order.get(m["state"], 2), m["name"])))
+    rows += f"""<div class="row"><span class="grow"></span>{C._btn("Update its programs", "programs_update", face=face_id, pid=p["id"], title="Each program it built from source (" + ", ".join(m.get("label") or m["name"] for m in src_mods) + ") brought to the newest and built again, one after another, with the driver and options it has. Running programs keep their build until they next start.", confirm="Build these programs again from their newest source? It takes a while and uses the machine's memory while it builds.")}</div>""" if admin and (src_mods := _from_source(d["modules"])) else ""
     on = sum(m["state"] == "active" for m in d["modules"])
     again = C._tags("machine:" + p["id"], get=f"""{C._P}/machine_section?face={C.quote(face_id)}&amp;pid={C.quote(p["id"])}""")   # asks for itself again when the machine changes (corvid _changed)
     return f"""<details class="cv-machine" id="{C._elid("cv-mach-" + p["id"])}" {again}{" open" if opened else ""}><summary><b>{C._esc(pname)}</b> <span class="cv-dim">{C._esc(p["url"])} | {on} active, {sum(m["state"] == "installed" for m in d["modules"])} installed, {len(d["modules"])} known | </span>{age_chip(face_id, p["id"], mods[2])}</summary>{said}{await _code(face_id, p, src, admin)}{rows}{await _services(face_id, p)}{await _locations(face_id, p)}<div class="cv-role"><div class="row"><b class="grow">Its settings</b>{C._btn("Show", "knobs_form", face=face_id, pid=p["id"], title="Every value this machine lets a manager set, by program")}</div><div id="cv-knobs-{C._esc(p["id"])}"></div></div></details>"""
@@ -235,14 +236,15 @@ async def _h_code_update(request, payload, imr):
 UPDATES: dict = {}   # the last "Update every machine": {"running", "notes"}, shown on Settings > Machines while it runs and after
 _TASKS = set()   # its task: the event loop holds tasks only weakly
 
-async def _back(p: dict, after: str, wait_s: float = 240.0) -> bool:
-    """True once the machine answers again running the new code (its fingerprint is after); False if it has not within wait_s. The old process may still answer for a moment, so an answer alone is not enough."""
-    for _ in range(int(wait_s / 5)):
+async def _back(p: dict, after: str, wait_s: float = 240.0) -> str:
+    """"" once the machine answers again running the new code (its fingerprint is after); otherwise, after wait_s, what it last said instead (an error, or the fingerprint it answered with). The old process may still answer for a moment, so an answer alone is not enough. Each ask may take up to 30 s: a node that has just started is busy, and its code listing reads every file of its code."""
+    last, t0 = "no answer yet", time.time()
+    while time.time() - t0 < wait_s:
         await asyncio.sleep(5)
-        try:
-            if (await C.PROV.machine(p, "GET", "/node/code", timeout=5.0)).get("fingerprint") == after: return True
-        except C.PROV.ProviderError: pass
-    return False
+        try: last = f"""it answered running {got} instead""" if (got := (await C.PROV.machine(p, "GET", "/node/code", timeout=30.0)).get("fingerprint")) != after else ""
+        except C.PROV.ProviderError as e: last = str(e)
+        if not last: return ""
+    return last
 
 async def _update_noted(p: dict, src: dict, who: str) -> str:
     """One machine of an update of every machine, its outcome noted on the list: "same" (already the source), "updated" (answering again with the new code), "refused" (it refused or could not be reached before anything changed there: safe to go on with the others), "lost" (it took the new code and has not answered with it for 4 minutes)."""
@@ -252,9 +254,10 @@ async def _update_noted(p: dict, src: dict, who: str) -> str:
         UPDATES["notes"].append(f"""{name}: not updated, nothing changed there - {e}""")
         return "refused"
     UPDATES["notes"].append(said)
-    if after and not await _back(p, after):
-        UPDATES["notes"].append(f"""{name}: took the new code and has not answered with it for 4 minutes. Its earlier code is kept on it (Back to the version before).""")
+    if after and (why := await _back(p, after)):
+        UPDATES["notes"].append(f"""{name}: took the new code and has not answered with it for 4 minutes (last: {why}). Its earlier code is kept on it (Back to the version before).""")
         return "lost"
+    if UPDATES.get("programs"): await programs_update(p)   # then its programs built from source, one after another
     C._recheck(p["id"])
     UPDATES.setdefault("changed", []).append(p["id"])   # said to the page by the next poll of the list (updates_html): that machine's parts ask for themselves again
     return "updated" if after else "same"
@@ -283,7 +286,7 @@ async def _h_code_update_all(request, payload, imr):
     first = next((p for p in chosen if p["id"] == payload.get("upd_first")), chosen[0])
     src, who, test = _source(), C._user(request), str(payload.get("upd_test") or "") in ("1", "on", "true")
     UPDATES.clear()
-    UPDATES.update(running=True, doing={}, skip=set(), notes=[f"""{len(chosen)} machine(s) from {src["tool"]}: {f"{first.get('name') or first['id']} first, then the rest together" if test else "all at once"}"""])
+    UPDATES.update(running=True, doing={}, skip=set(), programs=str(payload.get("upd_programs") or "") in ("1", "on", "true"), notes=[f"""{len(chosen)} machine(s) from {src["tool"]}: {f"{first.get('name') or first['id']} first, then the rest together" if test else "all at once"}"""])
     async def all_at_once(ps):
         outcomes = await asyncio.gather(*(_waited(q, src, who) for q in ps))
         UPDATES["notes"].append(f"""done{f", {outcomes.count('refused')} refused or out of reach (nothing changed on them: update them again later)" if outcomes.count("refused") else ""}{f", {outcomes.count('lost')} did not come back" if outcomes.count("lost") else ""}{f", {outcomes.count('skipped')} not waited for" if outcomes.count("skipped") else ""}""")
@@ -320,7 +323,7 @@ def _all_row(face_id: str) -> str:
     if UPDATES.get("running"): return ""
     ps = [p for p in C.AV.lib.list("provider") if not p.get("speaks")]
     ticks = "".join(f"""<label class="chip"><input type="checkbox" name="upd_m" value="{C._esc(p["id"])}" checked> {C._esc(p.get("name") or p["id"])}</label>""" for p in ps)
-    return f"""<div id="cv-upd-f" class="cv-sec"><div class="row" style="flex-wrap:wrap">{ticks}</div><div class="row" style="flex-wrap:wrap"><label><input type="checkbox" name="upd_test" value="1" checked> one goes first:</label><select name="upd_first" class="module-select">{C._options([(p["id"], p.get("name") or p["id"]) for p in ps], "")}</select>{C._btn("Update these machines", "code_update_all", face=face_id, include="#cv-upd-f", confirm="Bring the ticked machines' Magpie to the source? A machine that refuses or is out of reach is skipped with nothing changed on it; you can stop waiting for any machine, or stop the update.")}<span class="cv-dim grow">In the background: leave this page if you like. Files only on a machine are kept there (removing them is done per machine).</span></div></div>"""
+    return f"""<div id="cv-upd-f" class="cv-sec"><div class="row" style="flex-wrap:wrap">{ticks}</div><div class="row" style="flex-wrap:wrap"><label><input type="checkbox" name="upd_test" value="1" checked> one goes first:</label><select name="upd_first" class="module-select">{C._options([(p["id"], p.get("name") or p["id"]) for p in ps], "")}</select><label title="After its Magpie answers again: each program it built from source (llama.cpp and the like) brought to the ref it asks for (master: the newest) and built again, one after another, as Install again does. Running programs keep the build they started with until they next start."><input type="checkbox" name="upd_programs" value="1"> then their programs built from source</label>{C._btn("Update these machines", "code_update_all", face=face_id, include="#cv-upd-f", confirm="Bring the ticked machines' Magpie to the source? A machine that refuses or is out of reach is skipped with nothing changed on it; you can stop waiting for any machine, or stop the update.")}<span class="cv-dim grow">In the background: leave this page if you like. Files only on a machine are kept there (removing them is done per machine).</span></div></div>"""
 
 def updates_html(seen: int = 0) -> str:
     """The list of the last update of every machine (GET /code_updates), with a stop for each machine being waited for and for the whole update; it stops asking once the update has ended. Machines finished since the last poll (seen: how many it had been told of) are said to the page as changed, so their own parts (Magpie: up to date or behind) draw themselves again."""
@@ -461,6 +464,30 @@ async def _h_machine_form(request, payload, imr):
     values = {"driver": d["driver"], **{"opt_" + k: o.get("default", "") for k, o in d.get("options", {}).items()}}
     return imr.oob(f"""<form class="cv-form" id="cv-mf-{C._esc(name)}" onsubmit="return false"><input type="hidden" name="pid" value="{C._esc(p["id"])}"><input type="hidden" name="name" value="{C._esc(name)}">{C._group([pick, *opts]).render(values)}{sysnote}{blocks}<div class="row"><span class="grow"></span>{C._btn("Install", "machine_install", pid=p["id"], name=name, include="#cv-mf-" + name)}{C._btn("Cancel", "machine_form", pid=p["id"], name=name, close="1")}</div></form>""", el)
 
+def _from_source(mods: list) -> list: return [m for m in mods if (m.get("installed") or {}).get("sources")]   # programs a machine built from source trees: what "update its programs" builds again
+
+async def programs_update(p: dict) -> list:
+    """Every program the machine built from source, installed again with the driver and options it has (the source brought to its ref and built again), one after another so two builds never share the machine's memory; each followed under its own row as Install again is. Answers the programs it started on; a machine that cannot be asked answers none, said in the update's notes when one is under way."""
+    try: mods = _from_source((await C.PROV.machine(p, "GET", "/modules", timeout=20.0)).get("modules") or [])
+    except C.PROV.ProviderError as e:
+        if UPDATES.get("running"): UPDATES["notes"].append(f"""{p.get("name") or p["id"]}: its programs were not updated - {e}""")
+        return []
+    for m in mods:
+        if (p["id"], m["name"]) in INSTALLS and not INSTALLS[(p["id"], m["name"])]["done"]: continue   # one already being installed is left to finish
+        INSTALLS[(p["id"], m["name"])] = {"lines": [], "done": False, "ok": False}
+        await _install_task(p, m["name"], {"driver": m["installed"].get("driver") or "", "options": m["installed"].get("options") or {}})
+        if UPDATES.get("running"): UPDATES["notes"].append(f"""{p.get("name") or p["id"]}: {m.get("label") or m["name"]} {"built again from " + ", ".join(m["installed"]["sources"]) if INSTALLS[(p["id"], m["name"])]["ok"] else "could not be built again - its row on the machine's page has the lines"}""")
+    return [m["name"] for m in mods]
+
+async def _h_programs_update(request, payload, imr):
+    """One machine's programs built from source, installed again in the background (programs_update)."""
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin installs on a machine.", True), "cv-msg")
+    p = C.AV.lib.get("provider", payload["pid"])
+    _TASKS.add(t := asyncio.create_task(programs_update(p)))
+    t.add_done_callback(_TASKS.discard)
+    await asyncio.sleep(1.5)   # the first install has begun: its row shows it
+    return await C._refresh(request, imr, payload["face"], C._note(f"""{p.get("name") or p["id"]}: its programs built from source are being installed again, one after another - each row below follows its own."""))
+
 async def _install_task(p: dict, name: str, body: dict):
     rec = INSTALLS[(p["id"], name)]
     try:
@@ -502,4 +529,4 @@ async def _h_machine_act(request, payload, imr):
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({f"corvid_{k}": [_opens(fn)] for k, fn in {"machine_seen": _h_machine_seen, "machine_form": _h_machine_form, "machine_install": _h_machine_install, "machine_act": _h_machine_act, "svc_log": _h_svc_log, "learned": _h_learned, "loc_form": _h_loc_form, "loc_save": _h_loc_save, "loc_copy_form": _h_loc_copy_form, "loc_copy": _h_loc_copy, "code_source": _h_code_source, "code_update_all": _h_code_update_all, "code_update_stop": _h_code_update_stop, "code_pull": _h_code_pull, "code_form": _h_code_form, "code_update": _h_code_update, "code_rollback": _h_code_rollback, "knobs_form": _h_knobs_form, "knobs_save": _h_knobs_save}.items()})   # corvid.py routes /install (an install's progress, polled) to install_view above
+    C.IM.scripts.update({f"corvid_{k}": [_opens(fn)] for k, fn in {"machine_seen": _h_machine_seen, "machine_form": _h_machine_form, "machine_install": _h_machine_install, "machine_act": _h_machine_act, "svc_log": _h_svc_log, "learned": _h_learned, "loc_form": _h_loc_form, "loc_save": _h_loc_save, "loc_copy_form": _h_loc_copy_form, "loc_copy": _h_loc_copy, "code_source": _h_code_source, "code_update_all": _h_code_update_all, "code_update_stop": _h_code_update_stop, "code_pull": _h_code_pull, "code_form": _h_code_form, "code_update": _h_code_update, "code_rollback": _h_code_rollback, "programs_update": _h_programs_update, "knobs_form": _h_knobs_form, "knobs_save": _h_knobs_save}.items()})   # corvid.py routes /install (an install's progress, polled) to install_view above
