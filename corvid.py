@@ -26,7 +26,7 @@ def _beside(name: str):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
-BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf", "resources_view", "needs_view", "prompts_view", "loading_view", "status_view", "flow_view", "report_view", "watch_view", "members_view", "trace_view", "catalog_view", "spread_view", "scopes_view", "collab_view")}   # media: gallery and voice; assets: what providers hold (assets, records, graph); machines: each provider's programs, services, locations and own code; figures: what runs measured (chart, usage); shelf: providers, bindings, guide, limits and the library; watch_view: dashboards of views tied to a run's keys; collab_view: an AI account's one stream and the collab projects set before it
+BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf", "resources_view", "needs_view", "prompts_view", "loading_view", "status_view", "flow_view", "report_view", "watch_view", "members_view", "trace_view", "catalog_view", "spread_view", "scopes_view", "collab_view", "sent_view", "voice_lab")}   # media: gallery and voice; assets: what providers hold (assets, records, graph); machines: each provider's programs, services, locations and own code; figures: what runs measured (chart, usage); shelf: providers, bindings, guide, limits and the library; watch_view: dashboards of views tied to a run's keys; collab_view: an AI account's one stream and the collab projects set before it; sent_view: what the model was sent with the latest answer; voice_lab: Lyrebird's lab (say, hear, make a voice)
 MEDIA, ASSETS, MACHINES, FIGURES, SHELF, COLLAB = BESIDE["media"], BESIDE["assets"], BESIDE["machines"], BESIDE["figures"], BESIDE["shelf"], BESIDE["collab_view"]
 
 # --- Parts ---
@@ -73,6 +73,7 @@ def _modes(conv: dict, face_id: str) -> list: return [m for m in AV.lib.list("mo
 def _identity(conv: dict) -> dict: return AV.lib.get("identity", conv["identity"]) if conv.get("identity") and AV.lib.has("identity", conv["identity"]) else {}   # who answers in a conversation panel that names an identity (library kind identity): fixed by the identity, not chosen per conversation
 def _mode(conv: dict, t: dict) -> dict: return AV.lib.get("mode", i["mode"]) if (i := _identity(conv)).get("mode") and AV.lib.has("mode", i["mode"]) else next((m for m in _modes(conv, t["face"]) if m["id"] == t.get("mode")), {})   # the mode a conversation is in, when the face still offers it
 def _base(conv: dict, t: dict) -> dict: return {**conv.get("inputs", {}), **(_mode(conv, t).get("inputs") or {})}   # the inputs that hold where the conversation set none of its own: the face's, then its mode's
+def _conv_pipes(conv: dict, t: dict) -> list: return [AV.lib.get("pipeline", i) for i in dict.fromkeys([_pipe(conv, t), conv.get("hear"), conv.get("speak"), *([MEDIA.speech(conv, t)["attend"]] if conv.get("hear") and MEDIA.speech(conv, t)["listen"] == "aware" else [])]) if i and AV.lib.has("pipeline", i)]   # the conversation's pipeline, then the ones that hear and speak for it, and the one deciding what is meant for it
 def _pins(conv: dict, t: dict) -> dict: return {**(_mode(conv, t).get("pins") or {}), **t["pins"]}
 def _pipe(spec: dict, t: dict) -> str: return m["pipeline"] if (m := _mode(spec, t)) else t.get("pipeline") if t.get("pipeline") in spec.get("pipelines", []) else spec["pipeline"]   # the conversation's mode decides, else its own choice among those the face allows, else the face's
 def _cm(face_id: str):
@@ -197,7 +198,7 @@ def _param_fields(pl: dict, assets: dict = None) -> list:
     """A pipeline's parameters as form fields. "pick_from": [[value, label]] a fixed choice; "pick": <library kind> makes one a choice among that kind's objects (a space, a prompt, ...), with "many": true a tick list of them. "pick_assets": <capability> a tick list of what the machines offer under that capability (LoRAs: "lora"), by name. "type": "options" with "of": <role> stands for the options the asset filling that role lists for its own program: one field each (_option_fields). assets: {role: that asset, as its provider lists it} (_role_assets)."""
     picks = lambda p: [(o["id"], o.get("name") or o["id"]) for o in AV.lib.list(p["pick"])]
     def one(k, p):
-        if p.get("pick_from"): return [BI.SettingField(k, p.get("label") or k, "select", default=p.get("default"), options=[tuple(o) for o in p["pick_from"]], hint=p.get("hint", ""))]   # a fixed choice: [[value, label], ...]
+        if p.get("pick_from") or p.get("choices"): return [BI.SettingField(k, p.get("label") or k, "select", default=p.get("default"), options=[tuple(o) for o in p["pick_from"]] if p.get("pick_from") else [(str(o), str(o) or "(its own)") for o in p["choices"]], hint=p.get("hint", ""))]   # a fixed choice: [[value, label], ...], or plain values ("choices")
         if p.get("type") == "mask": return []   # drawn over its picture by _masks, not a field of its own
         if p.get("pick_assets") and p.get("strengths") and (offered := sorted({x["name"] for o in _offers_now() for x in o["assets"] if p["pick_assets"] in (x.get("capabilities") or [])})): return [BI.SettingField(f"{k}.{n}", n, "number", default=(p.get("default") or {}).get(n), step=0.05, hint=p.get("hint", "") if i == 0 else "", section=p.get("label") or k) for i, n in enumerate(offered)]   # "strengths": true - a number beside each offered file instead of a tick ("<parameter>.<file>"); gathered into {file: strength} (_gathered)
         if p.get("pick_assets") and p.get("one"): return [BI.SettingField(k, p.get("label") or k, "select", default=p.get("default") or "", options=[("", "(none)")] + sorted({(x["name"], f"""{x["name"]} - on {o["p"].get("name") or o["p"]["id"]}""") for o in _offers_now() for x in o["assets"] if p["pick_assets"] in (x.get("capabilities") or [])}), hint=p.get("hint", ""))]   # "one": true - a single choice of what the machines offer (a pose file of the pose bridge)
@@ -526,7 +527,7 @@ def _stop_vals(cid: str) -> dict: return {"type": "corvid_stop", "cid": cid, "lv
 async def p_conversation(c) -> str:
     t = _current(c.request, c.face, c.tab)
     head = f"""<b>{_esc(t["title"])}</b> {BESIDE["status_view"].prepare(c.face["id"], t["id"])}"""
-    return f"""<div class="cv-chat">{_cm(c.face["id"]).shell(t["id"], _acted(t), user=c.request.state.user, header_html=head, is_working=_working(t), stop_intent=_stop_vals(t["id"]), extra_footer=MEDIA.attach_html(t["id"]) if _conv_spec(c.face).get("attach", True) else "")}</div>"""   # "attach": false in the conversation panel's spec leaves the attach button out
+    return f"""<div class="cv-chat">{_cm(c.face["id"]).shell(t["id"], _acted(t), user=c.request.state.user, header_html=head, is_working=_working(t), stop_intent=_stop_vals(t["id"]), think=_think_now(_conv_spec(c.face), t), voice_opts=MEDIA.voice_opts(_conv_spec(c.face), t), extra_footer=MEDIA.attach_html(t["id"]) if _conv_spec(c.face).get("attach", True) else "")}</div>"""   # "attach": false in the conversation panel's spec leaves the attach button out
 
 def _talk_row(face_id: str, t: dict, cur: str) -> str:
     return f"""<div class="list-row row cv-talk{" cv-on" if t["id"] == cur else ""}" id="cv-talk-row-{t["id"]}" data-find="{_esc((t["title"] + " " + t.get("folder", "")).lower())}"><span class="grow cv-link" {_act("open_tab", **_opens(face_id, t["id"]))}><span id="cv-talk-title-{t["id"]}">{_esc(t["title"])}</span>{_dim(_when(t["changed"]))}</span>{_btn("&#x22EF;", "talk_meta", "ui-btn cv-small", title="Rename, put in a folder, another attempt, delete", face=face_id, cid=t["id"])}</div>"""
@@ -578,18 +579,19 @@ async def _h_talk_branch(request, payload, imr):
     return await _show(request, imr, t["face"], new["id"])
 
 async def p_roles(c) -> str:
-    """Who fills the roles of this face's conversation pipeline in the conversation shown: what the profile's candidates give, unless one is pinned here."""
+    """Who fills the roles of this face's conversation pipeline in the conversation shown - and of its voice pipelines (the conversation panel's "hear" and "speak": who listens, who speaks) - what the profile's candidates give, unless one is pinned here."""
     conv, t = _conv_spec(c.face), _current(c.request, c.face, c.tab)
     pl, offers = AV.lib.get("pipeline", _pipe(conv, t)) if AV.lib.has("pipeline", _pipe(conv, t)) else None, _mine(c.request, await _offers())
     if not pl: return _no_pipelines()
-    NV = BESIDE["needs_view"]
-    got = {r: await NV.now(pl["id"], r, need, _user(c.request), c.face.get("profiles", [])) for r, need in (pl.get("roles") or {}).items()}
+    NV, pls = BESIDE["needs_view"], _conv_pipes(conv, t)
+    roles = {r: need for p in pls for r, need in (p.get("roles") or {}).items()}
+    got = {r: await NV.now(next(p["id"] for p in pls if r in (p.get("roles") or {})), r, need, _user(c.request), c.face.get("profiles", [])) for r, need in roles.items()}
     def usual(r):
         g = got[r]
         return "placed when it starts (being placed now ...)" if g.get("pending") else "placed when it starts: nothing can do it now" if g.get("error") else f"""placed when it starts (now: {g["asset"]} on {(AV.lib.get("provider", g["provider"]) if AV.lib.has("provider", g["provider"]) else {}).get("name") or g["provider"]})"""
-    fields = _role_fields(pl.get("roles") or {}, offers, "")
+    fields = _role_fields(roles, offers, "")
     for f in fields: f.options, f.hx_intent, f.hx_target = [("", usual(f.name)), *f.options[1:]] if f.type == "select" else f.options, "corvid_pin", "none"
-    return f"""{_unreached(offers)}<form onsubmit="return false"><input type="hidden" name="cid" value="{_esc(t["id"])}"><input type="hidden" name="pipeline" value="{_esc(pl["id"])}">{_group(fields).render(_role_values(_pins(conv, t)), name_prefix="r_")}</form>{_dim("A choice here is a pin: it holds for this conversation and nothing switches it.")}"""
+    return f"""{_unreached(offers)}<form onsubmit="return false"><input type="hidden" name="cid" value="{_esc(t["id"])}"><input type="hidden" name="pipeline" value="{_esc(",".join(p["id"] for p in pls))}">{_group(fields).render(_role_values(_pins(conv, t)), name_prefix="r_")}</form>{_dim("A choice here is a pin: it holds for this conversation and nothing switches it.")}"""
 
 async def p_params(c) -> str:
     """The inputs of the face's conversation pipeline as they hold for the conversation shown: its own value where one was set here, else the face's, else the pipeline's default. How much is shown is the conversation panel's "show" (see _levels)."""
@@ -604,7 +606,7 @@ async def p_params(c) -> str:
     back = _btn("Back to the face's", "param_save", face=c.face["id"], cid=t["id"], clear="1") if own else ""
     to_face = _btn("Make these the face's", "param_save", face=c.face["id"], cid=t["id"], to_face="1", include="#cv-param-f", confirm="Use these values for every conversation of this face that sets none of its own?") if _admin(c.request) else ""
     values = {k: own.get(k, _base(conv, t).get(k, v.get("default"))) for k, v in params.items()}
-    return f"""{pick}<form id="cv-param-f" onsubmit="return false" hx-trigger="change" {_act("param_save", face=c.face["id"], cid=t["id"], auto="1")}>{_exposed(_param_fields({"params": params}, assets), levels, _spread(values, params), "p_", "cv-param-f")}</form><div id="cv-param-said">{_dim(_esc(_set_here(own, params)))}</div><div class="row">{back}{to_face}</div>"""
+    return f"""{pick}<form id="cv-param-f" onsubmit="return false" hx-trigger="change" {_act("param_save", face=c.face["id"], cid=t["id"], auto="1")}>{_exposed(_param_fields({"params": params}, assets), levels, _spread(values, params), "p_", "cv-param-f")}</form><div class="row">{BESIDE["sent_view"].link(t["id"])}</div><div id="cv-sent"></div><div id="cv-param-said">{_dim(_esc(_set_here(own, params)))}</div><div class="row">{back}{to_face}</div>"""
 
 def _set_here(own: dict, params: dict) -> str: return "Set in this conversation (kept as soon as a value changes): " + ", ".join(f"""{params[k].get("label") or k} = {_shown(v)}""" for k, v in own.items() if k in params) if own else "Nothing is set in this conversation: these are the face's values. A value changed here is kept for this conversation at once."
 
@@ -657,8 +659,9 @@ async def _h_talk_pipe(request, payload, imr):
 
 async def _h_pin(request, payload, imr):
     t = _talk(_user(request), payload["cid"])
-    pl = AV.lib.get("pipeline", payload["pipeline"])
-    t["pins"] = _picked(payload, pl.get("roles") or {}, "r_")
+    pls = [AV.lib.get("pipeline", i) for i in payload["pipeline"].split(",") if AV.lib.has("pipeline", i)]
+    pl = pls[0]
+    t["pins"] = _picked(payload, {r: need for p in pls for r, need in (p.get("roles") or {}).items()}, "r_")   # every role shown (the conversation's and its voice pipelines'), one pin each
     _talk_save(_user(request), t)
     return imr.oob(await _region(request, _tabs(await TM._load(request)), "right"), "cv-right") if any(p.get("type") == "options" for p in (pl.get("params") or {}).values()) else imr   # the inputs shown follow who fills the role, where a pipeline takes an asset's own options
 
@@ -688,7 +691,7 @@ async def _h_say(request, payload, imr):
     imr.oob("", f"cm-att-{cid}")   # the picked files went with the message
     cm = _cm(t["face"])
     imr.raw(f"""<textarea id="cm-in-{cid}" name="content" class="cm-input" placeholder="{_esc(cm.placeholder)}" hx-swap-oob="outerHTML"></textarea>""")
-    asyncio.create_task(_turn(user, t, payload.get("think") in ("1", "true", True), _may(request)))
+    asyncio.create_task(_turn(user, t, _think_sent(payload.get("think")), _may(request)))
     return imr
 
 def _take(user: str, t: dict, mine: dict) -> str:
@@ -717,7 +720,7 @@ async def _again(request, imr, t: dict, i: int):
     await _shown_everywhere(t, user)
     imr.oob(_msgs_html(t, user), "cm-msgs-" + cid)
     imr.raw(_cm(t["face"]).working_html(cid, _stop_vals(cid)))
-    asyncio.create_task(_turn(user, t, False, _may(request)))
+    asyncio.create_task(_turn(user, t, None, _may(request)))
     return imr
 
 async def _h_msg_retry(request, payload, imr):
@@ -741,14 +744,24 @@ async def _h_msg_edit_save(request, payload, imr):
         await _shown_everywhere(t, user)
     return imr.oob(_msgs_html(t, user), "cm-msgs-" + t["id"])
 
-def _turn_inputs(spec: dict, t: dict, user: str, think: bool = False) -> dict:
+def _think_sent(v):
+    """The chat's Think box as sent: True ticked, False shown and not ticked (its hidden "0" alone), None when the box was not there (the conversation's own value holds)."""
+    vals = v if isinstance(v, list) else [v] if v not in (None, "") else []
+    return True if "1" in vals or True in vals or "true" in vals else False if vals else None
+
+def _think_now(spec: dict, t: dict):
+    """Whether the conversation's pipeline thinks now (its value here, else the face's, else the pipeline's default); None when its pipeline has no Thinking."""
+    params = AV.lib.get("pipeline", _pipe(spec, t)).get("params") or {} if AV.lib.has("pipeline", _pipe(spec, t)) else {}
+    return bool(t.get("inputs", {}).get("think", _base(spec, t).get("think", params["think"].get("default")))) if "think" in params else None
+
+def _turn_inputs(spec: dict, t: dict, user: str, think: bool = None) -> dict:
     """A turn's inputs: the face's and the conversation's values, the talk so far, and its session - a machine that keeps a model's state per piece of work keeps this conversation's apart from the others."""
     params, last = AV.lib.get("pipeline", _pipe(spec, t)).get("params") or {}, t["messages"][-1] if t["messages"] else {}
     unread = [f for f in last.get("files") or [] if f.get("image")] if not last.get("seen") else []   # pictures of the message being answered that nothing has read yet (once read, what was read is kept with the message)
     msgs = [{"role": m["role"], "content": MEDIA.for_model(user, t["id"], m) + ("\n\n[Pictures are attached, but this conversation's pipeline cannot read pictures: choose one that can, such as Chat turn.]" if m is last and unread and "pictures" not in params else "")} for m in COLLAB.recalled(t, user) if m["role"] in ("user", "assistant")]
-    return COLLAB.with_project(t, user, params, {**{k: v for k, v in {**_base(spec, t), **t.get("inputs", {})}.items() if not (v == "" and k in params and "default" not in params[k])}, "messages": msgs, **({"pictures": MEDIA.pictures(user, t["id"], last)} if unread and "pictures" in params else {}), **({"think": True} if think else {}), **({"session": f"""{user}-{t["id"]}"""} if "session" in params else {})})   # a stream's turn also carries the project loaded where it was asked
+    return COLLAB.with_project(t, user, params, {**{k: v for k, v in {**_base(spec, t), **t.get("inputs", {})}.items() if not (v == "" and k in params and "default" not in params[k])}, "messages": msgs, **({"pictures": MEDIA.pictures(user, t["id"], last)} if unread and "pictures" in params else {}), **({"think": think} if think is not None else {}), **({"session": f"""{user}-{t["id"]}"""} if "session" in params else {})})   # a stream's turn also carries the project loaded where it was asked
 
-async def _turn(user: str, t: dict, think: bool, may: list, spoken: bool = False):
+async def _turn(user: str, t: dict, think, may: list, spoken: bool = False):
     """One turn, for a talk whose last message is the person's: the face's pipeline runs with the talk so far and the inputs that hold for it (the face's, then the conversation's own), what its steps report is shown as it comes, and its answer (or why there is none) joins the talk with ways to open the run and to have it answered again."""
     face, cid, seen = AV.lib.get("face", t["face"]), t["id"], {"text": "", "thinking": "", "sent": 0.0}
     spec, cm = _conv_spec(face), _cm(t["face"])
@@ -769,7 +782,7 @@ async def _turn(user: str, t: dict, think: bool, may: list, spoken: bool = False
     _talk_save(user, {**t, "pending": rid, "changed": time.time()})
     state, r, mid = await AV.director.wait(rid), AV.director.runs[rid], uuid.uuid4().hex[:8]
     acts = [{"icon": "&#x2699;", "title": "The run behind this", "vals": {"type": "corvid_run_view", "id": rid, "lvl": 1, "branch": IM.branch_id}}, {"icon": "&#x21BA;", "title": "Answer again", "vals": {"type": "corvid_msg_retry", "id": mid, "lvl": 1, "branch": IM.branch_id}}, *([{"icon": "&#x1F4C4;", "title": "Save as a Word file", "vals": {"type": "corvid_msg_docx", "id": mid, "lvl": 1, "branch": IM.branch_id}}] if _office() else [])]
-    out = _msg("assistant", MEDIA.plain(_shown(r.data.get(spec.get("answer", "text")))), persona_name=face.get("name") or face["id"], thinking=_shown(r.data.get(spec.get("thinking", ""))), model=(next(iter((r.meta.get("bound") or {}).values()), {}) or {}).get("asset", ""), actions=acts) if state == "done" else _msg("system", f"""No answer: the run is {state}. {r.meta.get("error", "")}""", actions=acts[:1])
+    out = _msg("assistant", MEDIA.plain(_shown(r.data.get(spec.get("answer", "text")))), persona_name=face.get("name") or face["id"], thinking=_shown(r.data.get(spec.get("thinking", ""))), model=(next(iter((r.meta.get("bound") or {}).values()), {}) or {}).get("asset", ""), actions=acts) if state == "done" else _msg("system", f"""No answer: the run is {state}. {r.meta.get("error", "")}""", actions=acts[:1] + _short_of_memory(r, cid))
     t = _talk(user, cid)
     if state == "done" and r.data.get("seen_text") and (asked := next((m for m in reversed(t["messages"]) if m["role"] == "user"), None)):
         asked["seen"] = r.data["seen_text"]   # what the eyes role read stays with the message: later turns and answers again read it, not the pictures
@@ -779,6 +792,12 @@ async def _turn(user: str, t: dict, think: bool, may: list, spoken: bool = False
     await push(cm.append_message_html(cid, t["messages"][-1], viewer_name=user) + cm.stream_clear_html(cid) + cm.working_hide_html(cid) + (f"""<div id="cv-run-view" hx-swap-oob="innerHTML">{_run_view(r)}</div>""" if state != "done" else ""))
     if sp and state == "done": asyncio.create_task(MEDIA.spoken(user, t, mid, sp, _shown(r.data.get(spec.get("answer", "text")))))   # the answer as written, its language tags still in: they choose the voices   # what is left is said; the joined recording stays on the answer, for its player
     elif sp: sp.cancel()
+
+def _short_of_memory(r, cid: str) -> list:
+    """For a run that failed because a machine would not start a model for lack of memory: an action showing that machine's memory (what holds it, a Stop for each program, how far over a load may go) in the conversation."""
+    err, bound = str(r.meta.get("error", "")), [b for b in (r.meta.get("bound") or {}).values() if isinstance(b, dict) and b.get("provider") and AV.lib.has("provider", b["provider"])]
+    p = next((b["provider"] for b in bound if (AV.lib.get("provider", b["provider"]).get("name") or b["provider"]) in err), bound[0]["provider"] if bound else "")
+    return [{"icon": "&#x1F9F9;", "title": "What holds that machine's memory, and what to do about it", "vals": {"type": "corvid_free_memory", "pid": p, "cid": cid, "lvl": 1, "branch": IM.branch_id}}] if p and ("not started" in err or "memory" in err.lower()) else []
 
 def _office(): return ENV["tools"].get("office_files") if hasattr(ENV["tools"].get("office_files"), "md_to_docx") else None   # the portal's Office Files tool, when it is installed and writes Word files
 
@@ -809,7 +828,7 @@ async def _h_msg_delete(request, payload, imr):
             await _shown_everywhere(t, user)
     return imr.oob("", f"""cm-msg-{payload["id"]}""", swap="delete")
 
-PANELS = {"needs": BESIDE["needs_view"].p_needs, "status": BESIDE["status_view"].p_status, "loading": BESIDE["loading_view"].p_loading, "prompts": BESIDE["prompts_view"].p_prompts, "prompt": BESIDE["prompts_view"].p_prompt, "make": BESIDE["prompts_view"].p_make, "latest": BESIDE["prompts_view"].p_latest, "progress": BESIDE["prompts_view"].p_progress, "providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "speech": MEDIA.p_speech, "models": BESIDE["resources_view"].p_models, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources, "flow": BESIDE["flow_view"].p_flow, "report": BESIDE["report_view"].p_report, "watch": BESIDE["watch_view"].p_watch, "member": BESIDE["members_view"].p_member, "trace": BESIDE["trace_view"].p_trace, "catalog": BESIDE["catalog_view"].p_catalog, "spread": BESIDE["spread_view"].p_spread, "scopes": BESIDE["scopes_view"].p_scopes, "stream": COLLAB.p_stream, "projects": COLLAB.p_projects, "workspace": COLLAB.p_workspace}
+PANELS = {"voice_lab": BESIDE["voice_lab"].p_lab, "needs": BESIDE["needs_view"].p_needs, "status": BESIDE["status_view"].p_status, "loading": BESIDE["loading_view"].p_loading, "prompts": BESIDE["prompts_view"].p_prompts, "prompt": BESIDE["prompts_view"].p_prompt, "make": BESIDE["prompts_view"].p_make, "latest": BESIDE["prompts_view"].p_latest, "progress": BESIDE["prompts_view"].p_progress, "providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "speech": MEDIA.p_speech, "models": BESIDE["resources_view"].p_models, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources, "flow": BESIDE["flow_view"].p_flow, "report": BESIDE["report_view"].p_report, "watch": BESIDE["watch_view"].p_watch, "member": BESIDE["members_view"].p_member, "trace": BESIDE["trace_view"].p_trace, "catalog": BESIDE["catalog_view"].p_catalog, "spread": BESIDE["spread_view"].p_spread, "scopes": BESIDE["scopes_view"].p_scopes, "stream": COLLAB.p_stream, "projects": COLLAB.p_projects, "workspace": COLLAB.p_workspace}
 
 # --- The face shell: faces are tabs; the active one's panels fill the workspace and the two side toolbars ---
 
@@ -1016,14 +1035,21 @@ if (!window.cvKeepOpen) {   /* each <details id=...> stays opened or closed as t
 window.cvChanged = window.cvChanged || function (tags) {
     document.querySelectorAll('[data-tags]').forEach(function (el) {
         var mine = el.dataset.tags.split(' ');
-        if (tags.indexOf('*') >= 0 || mine.some(function (t) { return tags.indexOf(t) >= 0 || tags.indexOf(t.split(':')[0]) >= 0; })) htmx.trigger(el, 'cv-refresh');
+        if (!(tags.indexOf('*') >= 0 || mine.some(function (t) { return tags.indexOf(t) >= 0 || tags.indexOf(t.split(':')[0]) >= 0; }))) return;
+        if (el.querySelector('.cv-form')) { el.classList.add('cv-stale'); el.title = 'Changed since it was drawn: it is drawn again once the form open in it is closed (or saved)'; return; }   // a form being filled in is never wiped by a redraw
+        htmx.trigger(el, 'cv-refresh');
     });
 };
+if (!window.cvChangedHeard) {
+    window.cvChangedHeard = 1;
+    document.addEventListener('cv-changed', function (e) { cvChanged((e.detail || {}).tags || []); });
+    document.body.addEventListener('htmx:afterSettle', function () { document.querySelectorAll('.cv-stale').forEach(function (el) { if (el.querySelector('.cv-form')) return; el.classList.remove('cv-stale'); htmx.trigger(el, 'cv-refresh'); }); });   /* a part held back for an open form is drawn again once the form is gone */
+}   /* said by the server to every open page when a machine's kept answer changed (machines.seen_said) */
 """
 
 CSS = """
 .cv{font-size:.8rem;padding:.3rem .5rem}.cv-sec{border:var(--border-thick) solid var(--border);border-radius:var(--radius);padding:.4rem .55rem;margin:.4rem 0;background:var(--surface)}
-.cv-dim{font-size:.72rem;color:var(--text_muted)}.cv-key{min-width:7rem}.cv-on{border-color:var(--accent);background:var(--accent_dim)}.cv-small{font-size:.65rem}.cv-link{cursor:pointer}
+.cv-dim{font-size:.72rem;color:var(--text_muted)}.cv-stale{outline:.1em dashed var(--accent)}.cv-key{min-width:7rem}.cv-on{border-color:var(--accent);background:var(--accent_dim)}.cv-small{font-size:.65rem}.cv-link{cursor:pointer}
 .cv-ok{color:#00ffa2}.cv-mid{color:#ffcc00}.cv-bad{color:#ff6b6b}.cv-danger{color:#ff6b6b}#cv-workspace{height:100%;min-height:0;display:flex;flex-direction:column}#cv-workspace>.cv{flex:1;min-height:0;overflow-y:auto}.cv-chat{flex:1;min-height:0;height:100%}#cv-workspace>.tabs-container{flex:none}.cv-role{margin:.35rem 0;padding:.25rem 0;border-top:var(--border-thick) solid var(--border)}.cv-edit{width:100%}.cv-machine{border:var(--border-thick) solid var(--border);border-radius:var(--radius);padding:.3rem .5rem;margin:.35rem 0}.cv-machine>summary{cursor:pointer}.cv-gallery{height:72vh}.cv-graph{height:68vh;min-height:20rem;border:var(--border-thick) solid var(--border);border-radius:var(--radius)}
 .cv-form{border-left:3px solid var(--accent);padding:.3rem .5rem;margin:.3rem 0}.cv-log{max-height:14rem;font-size:.7rem}.cv-json{width:100%;min-height:18rem;font-size:.72rem}.cv-doc{max-height:60vh;overflow:auto;font-size:.75rem}.cv-lib-form textarea[name="o_text"]{min-height:20rem}
 .cv-note{border-left:3px solid var(--accent);padding:.3rem .5rem;margin:.3rem 0}.cv-err{border-left:.2em solid #ff6b6b;padding:.3rem .5rem;margin:.3rem 0}

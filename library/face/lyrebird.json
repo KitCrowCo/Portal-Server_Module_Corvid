@@ -2,7 +2,7 @@
  "name": "Lyrebird",
  "icon": "&#x1F426;",
  "order": 37,
- "about": "Talk and listen: type, hold the microphone to talk, or the phone for a hands-free call - listening to everything, or only after a wake word. It can tell voices apart, answers in the language it is spoken to, and speaks each language with its own voice. Answers are spoken sentence by sentence while they are written; saying stop (or Stop, or the speaker button) halts them, and talking over an answer interrupts it. How it speaks and listens is set on the right.",
+ "about": "Talk and listen: type, hold the microphone to talk, or the phone for a hands-free call. Several people may talk: a quick decision model tells what is meant for the assistant, waits when someone pauses mid-thought, and lets talk between people go by (kept as context). It can tell voices apart, answers in the language it is spoken to, and speaks each language with its own voice, sentence by sentence while the answer is written; saying stop (or Stop, or the speaker button) halts it. Hear and say is the lab: try voices, recognizers and voice making.",
  "profiles": [
   "default"
  ],
@@ -32,7 +32,8 @@
       "think": "advanced"
      },
      "inputs": {
-      "system": "You are speaking aloud with the people in the room. Answer in short spoken sentences: no lists, tables or code unless asked. A spoken message may begin with who said it, like (Name): or (Name?): when that is only likely, or (another voice): - answer that person, and never write such a prefix yourself. Answer in the language you were spoken to in. When you say something in another language than the rest of your answer, wrap it in a language tag with its code, exactly like this: <lang code=\"zh\">你好</lang>. Tags are the one exception to the spoken style: write them exactly as shown; they are not read aloud."
+      "system": "You are speaking aloud with the people in the room. Answer in short spoken sentences: no lists, tables or code unless asked. A spoken message may begin with who said it, like (Name): or (Name?): when that is only likely, or (another voice): - answer that person, and never write such a prefix yourself. Answer in the language you were spoken to in. When you say something in another language than the rest of your answer, wrap it in a language tag with its code, exactly like this: <lang code=\"zh\">你好</lang>. Tags are the one exception to the spoken style: write them exactly as shown; they are not read aloud.",
+      "think": false
      },
      "speak_typed": true,
      "speech": {
@@ -42,7 +43,7 @@
        "es": "kokoro:ef_dora",
        "fr": "kokoro:ff_siwis"
       },
-      "listen": "",
+      "listen": "aware",
       "identify": true
      }
     }
@@ -73,8 +74,14 @@
    "name": "Hear and say",
    "main": [
     {
+     "panel": "voice_lab",
+     "title": "Hear and say: try voices, recognizers and voice making"
+    }
+   ],
+   "right": [
+    {
      "panel": "runs",
-     "title": "Try listening and speaking",
+     "title": "The voice pipelines (files from a space)",
      "groups": [
       "voice"
      ]

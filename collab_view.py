@@ -76,7 +76,7 @@ async def p_stream(c) -> str:
     ok, how = may_use(user, t["ai"])
     if not ok: return C._note(f"""You may not talk with {t["title"]} here ({how}). Talking with it is the grant use on ai:{t["ai"]}, given in Settings > Users and scopes.""", True)
     head = f"""<b>{C._esc(t["title"])}</b> {C.BESIDE["status_view"].prepare(c.face["id"], t["id"])}<div class="cv-dim" id="cv-stream-on-{c.face["id"]}">{_on(_proj(user, c.tab.get("project", "")))}</div>"""
-    return f"""<div class="cv-chat" style="height:80vh">{C._cm(c.face["id"]).shell(t["id"], C._acted({**t, "messages": shown(t, user)}), user=c.request.state.user, header_html=head, is_working=C._working(t), stop_intent=C._stop_vals(t["id"]), extra_footer=C.MEDIA.attach_html(t["id"]))}</div>"""
+    return f"""<div class="cv-chat" style="height:80vh">{C._cm(c.face["id"]).shell(t["id"], C._acted({**t, "messages": shown(t, user)}), user=c.request.state.user, header_html=head, is_working=C._working(t), stop_intent=C._stop_vals(t["id"]), think=C._think_now(C._conv_spec(C.AV.lib.get("face", t["face"])), t) if C.AV.lib.has("face", t.get("face", "")) else None, extra_footer=C.MEDIA.attach_html(t["id"]))}</div>"""
 
 def _on(p: dict) -> str: return f"""working on: {C._esc(p.get("title") or p["id"])}""" if p else "no project loaded: nothing in particular is set before it"   # the line under the stream's name
 
@@ -172,7 +172,7 @@ async def _content(c, user: str, p: dict, node: dict, here: str) -> str:
         if not (C._talk_dir(user) / f"{cid}.json").exists(): return C._note("The chat this tab pointed to is no longer there.", True) + out
         t = C._talk(user, cid)
         head = f"""<b id="cv-talk-title-{t["id"]}">{C._esc(t["title"])}</b> {C._btn("Its settings", "open_tab", "ui-btn cv-small", title="Open it in its own face, with what answers there and its values", id=t["face"], **{C._cid_key(t["face"]): t["id"]})} {out}"""
-        return f"""<div class="cv-chat" style="height:70vh">{C._cm(t["face"]).shell(t["id"], C._acted(t), user=c.request.state.user, header_html=head, is_working=C._working(t), stop_intent=C._stop_vals(t["id"]), extra_footer=C.MEDIA.attach_html(t["id"]))}</div>"""
+        return f"""<div class="cv-chat" style="height:70vh">{C._cm(t["face"]).shell(t["id"], C._acted(t), user=c.request.state.user, header_html=head, is_working=C._working(t), stop_intent=C._stop_vals(t["id"]), think=C._think_now(C._conv_spec(C.AV.lib.get("face", t["face"])), t) if C.AV.lib.has("face", t.get("face", "")) else None, extra_footer=C.MEDIA.attach_html(t["id"]))}</div>"""
     if rid := sh.get("run"): return (C._run_view(C._run(c.request, rid), c.request) if rid in C.AV.director.runs else C._note("The run this tab pointed to is no longer kept.", True)) + out
     if not C.AV.lib.has("face", sh.get("face", "")): return C._note(f"""The face "{sh.get("face", "")}" this tab pointed to is no longer there.""", True) + out
     f = C.AV.lib.get("face", sh["face"])

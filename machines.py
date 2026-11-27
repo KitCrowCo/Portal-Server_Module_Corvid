@@ -522,7 +522,7 @@ async def _h_machine_form(request, payload, imr):
     pick = C.BI.SettingField("driver", "How", "select", options=[(x["driver"], x["driver"] + (" - blocked here" if x.get("blocks") else "" if x.get("ok") else " - needs system packages")) for x in plan["drivers"]], hx_intent="corvid_machine_form", hx_target="none")
     opts = [C.BI.SettingField("opt_" + k, k, "select" if o.get("choices") else "text", options=[(str(ch), str(ch)) for ch in o.get("choices") or []] or None, hint=o.get("hint", "") + (" (has to be decided)" if k in d.get("decide", []) else "")) for k, o in d.get("options", {}).items()]
     ns = d.get("needs_system")
-    sysnote = C._note(f"""Needs {", ".join(ns["missing"])}: {ns["manager"] or "no package manager"} would install {" ".join(ns["packages"]) or "nothing known"}. """ + ("The machine's owner allows system packages." if ns["allowed"] else "Not allowed on that machine: install them there by hand, or allow system packages in its node.json."), not ns["allowed"]) if ns and ns.get("missing") else ""
+    sysnote = (C._note(f"""Needs {", ".join(ns["missing"])}: {ns["manager"] or "no package manager"} would install {" ".join(ns["packages"]) or "nothing known"}. """ + ("The machine allows system packages always (its node.json)." if ns["allowed"] else "Allow it for this install below, or install them there by hand."), False) + """<div class="row" style="flex-wrap:wrap"><label><input type="checkbox" name="sys_allow" value="1" checked> Let it install these system packages</label><input type="password" name="sys_pw" class="module-input" autocomplete="off" placeholder="administrator (sudo) password, if it asks" title="Given to sudo on that machine for this install only; never kept or logged. It travels to the machine as this request does: use the machine's TLS address (node.json bind tls_cert) on a network you do not trust."></div>""") if ns and ns.get("missing") else ""   # the portal admin manages the machines for their owner: allowed from here, per install
     blocks = C._note("Blocked here: " + "; ".join(b["block"] for b in d["blocks"]), True) if d.get("blocks") else ""
     values = {"driver": d["driver"], **{"opt_" + k: o.get("default", "") for k, o in d.get("options", {}).items()}}
     return imr.oob(f"""<form class="cv-form" id="cv-mf-{C._esc(name)}" onsubmit="return false"><input type="hidden" name="pid" value="{C._esc(p["id"])}"><input type="hidden" name="name" value="{C._esc(name)}">{C._group([pick, *opts]).render(values)}{sysnote}{blocks}<div class="row"><span class="grow"></span>{C._btn("Install", "machine_install", pid=p["id"], name=name, include="#cv-mf-" + name)}{C._btn("Cancel", "machine_form", pid=p["id"], name=name, close="1")}</div></form>""", el)
@@ -538,7 +538,7 @@ async def programs_update(p: dict) -> list:
     for m in mods:
         if (p["id"], m["name"]) in INSTALLS and not INSTALLS[(p["id"], m["name"])]["done"]: continue   # one already being installed is left to finish
         INSTALLS[(p["id"], m["name"])] = {"lines": [], "done": False, "ok": False}
-        await _install_task(p, m["name"], {"driver": m["installed"].get("driver") or "", "options": m["installed"].get("options") or {}})
+        await _install_task(p, m["name"], {"driver": m["installed"].get("driver") or "", "options": m["installed"].get("options") or {}, "system": {"allow": True}})   # asked by a portal admin: system packages a rebuild newly needs may be added (a machine whose sudo asks for a password says so; Install again on its row takes one)
         if UPDATES.get("running"): UPDATES["notes"].append(f"""{p.get("name") or p["id"]}: {m.get("label") or m["name"]} {"built again from " + ", ".join(m["installed"]["sources"]) if INSTALLS[(p["id"], m["name"])]["ok"] else "could not be built again - its row on the machine's page has the lines"}""")
     return [m["name"] for m in mods]
 
@@ -578,7 +578,7 @@ async def _h_machine_install(request, payload, imr):
     p, name = C.AV.lib.get("provider", payload["pid"]), payload["name"]
     if not ((p["id"], name) in INSTALLS and not INSTALLS[(p["id"], name)]["done"]):
         INSTALLS[(p["id"], name)] = {"lines": [], "done": False, "ok": False}
-        asyncio.create_task(_install_task(p, name, {"driver": payload.get("driver", ""), "options": {k[4:]: v for k, v in payload.items() if k.startswith("opt_") and v != ""}}))
+        asyncio.create_task(_install_task(p, name, {"driver": payload.get("driver", ""), "options": {k[4:]: v for k, v in payload.items() if k.startswith("opt_") and v != ""}, **({"system": {"allow": True, "password": payload.get("sys_pw", "")}} if payload.get("sys_allow") else {})}))
     return imr.oob(install_view(p["id"], name), f"cv-mod-{p['id']}-{name}")
 
 async def _h_machine_act(request, payload, imr):
