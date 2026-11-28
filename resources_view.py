@@ -11,7 +11,7 @@ TESTS = {}   # provider id -> {"running": bool, "notes": [...], "result": {...}}
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({"corvid_res_sync": [_h_sync], "corvid_res_test": [_h_test], "corvid_res_test_all": [_h_test_all], "corvid_res_copy": [_h_copy], "corvid_res_bring": [_h_bring], "corvid_res_info": [_h_info], "corvid_res_rename": [_h_rename], "corvid_res_label": [_h_label], "corvid_res_remove": [_h_remove], "corvid_res_pull": [_h_pull], "corvid_res_dl": [_h_dl], "corvid_res_dl_rm": [_h_dl_rm], "corvid_res_naming": [_h_naming], "corvid_res_forget": [_h_forget], "corvid_res_unstore": [_h_unstore]})
+    C.IM.scripts.update({"corvid_res_sync": [_h_sync], "corvid_res_test": [_h_test], "corvid_res_test_all": [_h_test_all], "corvid_res_copy": [_h_copy], "corvid_res_bring": [_h_bring], "corvid_res_info": [_h_info], "corvid_res_caps": [_h_caps], "corvid_res_projfind": [_h_projfind], "corvid_res_projget": [_h_projget], "corvid_res_rename": [_h_rename], "corvid_res_label": [_h_label], "corvid_res_remove": [_h_remove], "corvid_res_pull": [_h_pull], "corvid_res_dl": [_h_dl], "corvid_res_dl_rm": [_h_dl_rm], "corvid_res_naming": [_h_naming], "corvid_res_forget": [_h_forget], "corvid_res_unstore": [_h_unstore]})
 
 # --- Figures as text ---
 
@@ -263,6 +263,10 @@ async def _h_bring(request, payload, imr):
     form = f"""<form id="{fid}" class="cv-form" onsubmit="return false"><label class="row"><span class="cv-dim">from</span><select name="src" class="module-select grow">{opts}</select></label><div class="row"><span class="grow"></span>{C._btn("Copy here", "res_copy", face=payload["face"], mid=payload["mid"], dst=dst, include="#" + fid, title="Sent straight from that machine; checked by size and header once there")}{C._btn("Move here", "res_copy", face=payload["face"], mid=payload["mid"], dst=dst, move="1", include="#" + fid, confirm="It is removed from where it was once the copy is checked.")}</div></form>"""
     return imr.oob(C.UI.modal("cv-bring", f"""{C._esc(next((x["name"] for x in srcs), payload["mid"]))} to {C._esc(names.get(dst, dst))}""", form, width="95%", max_width="36rem"), "cv-modal")
 
+async def _assets_of(p: dict) -> list:
+    try: return await C.PROV.assets(p, timeout=20.0)
+    except C.PROV.ProviderError: return []
+
 async def _h_info(request, payload, imr):
     """One model's window: each copy (machine, name there, where its files are), what the first readable header says, and renaming - one copy, or every copy to one name (names standardized across machines)."""
     R, names = C.AV.resources, {g["id"]: g for g in C.AV.resources.groups()}
@@ -273,9 +277,10 @@ async def _h_info(request, payload, imr):
         try: got = await R.info(C.AV.lib.get("provider", g["provider"]), cp["name"])
         except C.PROV.ProviderError as e: got = {"error": str(e)}
         facts = facts or got.get("facts") or {}
-        files = "<br>".join(f"""{C._esc(f["location"])}/{C._esc(f["path"])} ({f["size"] / 1e9:.2f} GB)""" for f in (got.get("where") or {}).get("files", [])) or C._esc(got.get("error") or got.get("facts_error") or "kept by its server")
+        files = "<br>".join(f"""{C._esc(f["location"])}/{C._esc(f["path"])} ({f["size"] / 1e9:.2f} GB)""" for f in (got.get("where") or {}).get("files", [])) or C._esc(got.get("error") or (None if C.AV.lib.get("provider", g["provider"]).get("speaks") else got.get("facts_error")) or "kept by its server")
         out = C._btn("Leave the Ollama store", "res_unstore", "ui-btn cv-small", face=payload["face"], mid=payload["mid"], grp=cp["grp"], name=cp["name"], confirm=f"""Make {cp["name"]} plain files on {g.get("name") or cp["grp"]} (gguf_local)? Its store entry is removed; Ollama is not needed for it afterwards. What Ollama kept beside the weights (its template, its settings) is left behind.""", title="Moves its file out of the Ollama store to gguf_local, where llama reads it directly (a vision projector beside it); a file another stored model shares is copied instead") if (got.get("where") or {}).get("unstore") and C._admin(request) else ""
-        rows.append(f"""<tr><td>{C._esc(g.get("name") or cp["grp"])}</td><td class="mono">{C._esc(cp["name"])}{out}</td><td class="mono cv-dim" style="overflow-wrap:anywhere">{files}</td></tr>""")
+        if C.AV.lib.get("provider", g["provider"]).get("speaks"): got["asset"] = next((x for x in await _assets_of(C.AV.lib.get("provider", g["provider"])) if x["name"] == cp["name"]), {})
+        rows.append(f"""<tr><td>{C._esc(g.get("name") or cp["grp"])}</td><td class="mono">{C._esc(cp["name"])}{out}</td><td class="mono cv-dim" style="overflow-wrap:anywhere">{files}</td></tr><tr><td class="cv-dim">can do</td><td colspan="2">{_sees(g, cp, got, len(rows), payload["face"], payload["mid"], C._admin(request))}</td></tr>""")
     head = "".join(f"""<tr><td>{C._esc(k)}</td><td class="mono">{C._esc(v)}</td></tr>""" for k, v in facts.items() if k not in ("name", "size", "source", "files") and isinstance(v, (str, int, float)) and v not in ("", None)) or """<tr><td class="cv-dim">no header read (not a GGUF, or no machine answered)</td></tr>"""
     opts = "".join(C._option(cp["grp"] + "|" + cp["name"], f"""{names.get(cp["grp"], {}).get("name") or cp["grp"]}: {cp["name"]}""", "") for cp in copies)
     form = f"""<form id="cv-ren-f" class="cv-form" onsubmit="return false"><div class="row"><select name="which" class="module-select grow"><option value="*">every copy</option>{opts}</select><input name="to" class="module-select grow" placeholder="new name" value="{C._esc(copies[0]["name"] if copies else "")}" title="Letters, digits, . _ + - (and one : for an Ollama tag). The file (or Ollama tag) is renamed on that machine; programs then list it under the new name"></div><div class="row"><span class="grow"></span>{C._btn("Rename", "res_rename", face=payload["face"], mid=payload["mid"], include="#cv-ren-f", confirm="Rename it? Pipelines, pools or groups that name the old name must be pointed at the new one.")}</div></form>"""
@@ -283,6 +288,71 @@ async def _h_info(request, payload, imr):
     label = f"""<form id="cv-lab-f" class="cv-form" onsubmit="return false"><div class="row"><input name="base" class="module-select grow" placeholder="what it is called here, e.g. qwen3.8-9b" value="{C._esc(lab.get("base", ""))}" title="The name it is shown and chosen by in the portal (Models, every choice of a model). The files keep their own names, so where it came from stays traceable."><input name="variant" class="module-select" style="width:8em" placeholder="variant, e.g. Q6_K" value="{C._esc(lab.get("variant", ""))}"></div><div class="row"><span class="cv-dim grow">Every copy's name ({C._esc(", ".join(sorted({cp["name"] for cp in copies})))}) gets this label; empty both to take it off.</span>{C._btn("Label it", "res_label", face=payload["face"], mid=payload["mid"], include="#cv-lab-f")}</div></form>""" if C._admin(request) else ""
     body = f"""<div id="cv-ren-msg"></div><table class="cv-tbl"><tr><th>machine</th><th>name there</th><th>its files</th></tr>{"".join(rows)}</table><b>Header</b><table class="cv-tbl">{head}</table><b>Label (the files keep their names)</b>{label}<b>Rename the files</b>{form}{C._dim("Facts that do not belong in a name (quantization, who made it) are read from the header and the naming rules (Advanced, below the table), so a short name loses nothing.")}"""
     return imr.oob(C.UI.modal("cv-res-info", "Model", body, width="95%", max_width="48rem"), "cv-modal")
+
+# --- What a copy can be asked to do (sees pictures or not), and a manager's override ---
+
+CAN = ("chat", "generate", "decide", "vision", "embed")
+
+def _can_form(fid: str, can: list, has: list, set_: bool, extra: str, **kw) -> str:
+    """The override form of one copy: as found, or only the ticked capabilities; extra: fields before it (a projector choice)."""
+    ticks = "".join(f"""<label><input type="checkbox" name="caps" value="{c}"{" checked" if c in has else ""} onchange="this.form.capmode.value='set'"> {c}</label>""" for c in can)
+    mode = f"""<select name="capmode" class="module-select" title="As found: what the model's header (and a projector, for pictures) or its server says. Only what is ticked: that list, whatever is found"><option value="auto"{"" if set_ else " selected"}>as found</option><option value="set"{" selected" if set_ else ""}>only what is ticked</option></select>"""
+    return f"""<form id="{fid}" class="cv-form" onsubmit="return false">{extra}<div class="row"><span class="cv-dim">can be asked to</span>{mode}{ticks}<span class="grow"></span>{C._btn("Save", "res_caps", include="#" + fid, **kw)}</div></form>"""
+
+def _sees(g: dict, cp: dict, got: dict, i: int, face: str, mid: str, admin: bool) -> str:
+    """One copy: what it can be asked to do, whether it sees pictures and why (its projector and how it was found, or why none was), and for a manager the override and, with no projector, a look for one."""
+    f, kw = got.get("facts") or {}, {"face": face, "mid": mid, "grp": cp["grp"], "name": cp["name"], "slot": f"cv-pf-{i}"}
+    if "asset" in got:   # a server that does not speak the node contract (an Ollama): its capabilities, the server's word or its name's
+        a, held = got["asset"], (C.AV.lib.get("provider", g["provider"]).get("capabilities") or {}).get(cp["name"])
+        said = f"""{C._esc(", ".join(a.get("capabilities") or []) or "nothing listed")} <span class="cv-dim">(from {C._esc(a.get("capabilities_from") or "its name")})</span>"""
+        return f"""<div>{said}</div>{_can_form(f"cv-can-{i}", [c for c in CAN if c != "decide"], a.get("capabilities") or [], bool(held), "", **kw) if admin else ""}"""
+    v = f.get("vision")
+    if not v: return f"""<div>{C._esc(", ".join(f.get("capabilities") or [])) or "-"}</div>{C._dim("Whether it sees pictures is not said by this machine (an older node, or not a llama model).")}"""
+    seen = f"""sees pictures, with {C._esc(v["file"])} <span class="cv-dim">({C._esc(v["how"])}{", also sound" if v.get("audio") else ""})</span>""" if v.get("file") else f"""does not see pictures <span class="cv-dim">({C._esc(v["how"])})</span>"""
+    here = v.get("projectors_here") or []
+    count = f"""It takes width {v.get("width") or "(not said)"}. Projectors on this machine: {len(here)}, {sum(1 for x in here if x.get("fits"))} of them fit (a projector fits when its width is the model's: the check llama-server makes; file names only order those that fit).""" if here else "No projector files on this machine (gguf_local)."
+    pick = "".join(C._option(x["file"], f"""{"fits" if x.get("fits") else "may fit" if x.get("fits") is None else "does not fit"} - {x["file"]} - {x["who"] or "its header names no model"}, width {x.get("width") or "not said"}{" (sound only)" if x.get("audio") and not x.get("vision") else ""}""", v["set"].get("mmproj", "")) for x in sorted(here, key=lambda x: (x.get("fits") is not True, x.get("fits") is False, x["file"])))
+    proj = f"""<div class="row"><span class="cv-dim">projector</span><select name="mmproj" class="module-select grow" title="The vision projector llama-server is started with for this model. Found by itself: a projector whose width fits the model, the closest of them (its own folder, the same model in both headers, the same file name, its type)"><option value="">found by itself</option><option value="none"{" selected" if v["set"].get("mmproj") == "none" else ""}>none (never sees pictures)</option>{pick}</select></div>"""
+    look = f"""<div class="row">{C._btn("Look for its projector", "res_projfind", "ui-btn cv-small", title="Asks huggingface.co (only now, when pressed): the repository this file was downloaded from, then GGUF repositories found by its header and its name. Their projector files are read by their headers (a few MB each) and checked against this model; nothing is fetched until you press Fetch.", **kw)}<span class="cv-dim grow">asks huggingface.co</span></div><div id="cv-pf-{i}"></div>""" if admin and not v.get("file") else ""
+    return f"""<div>{C._esc(", ".join(f.get("capabilities") or []))} - {seen}</div>{C._dim(C._esc(v.get("hint") or ""))}{C._dim(count)}{look}{_can_form(f"cv-can-{i}", v.get("can") or CAN, f.get("capabilities") or [], bool(v["set"].get("capabilities")), proj, at=v["settings_at"], **kw) if admin else ""}"""
+
+async def _h_projfind(request, payload, imr):
+    """The projectors that would fit a copy with none, as its machine found them on huggingface.co (llama /api/model/projector_search): each with its repository, size and width, and Fetch for those that fit."""
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin fetches files onto machines.", True), payload["slot"])
+    g = next((x for x in C.AV.resources.groups() if x["id"] == payload["grp"]), {})
+    try: got = await C.PROV.machine(C.AV.lib.get("provider", g["provider"]), "GET", f"""/api/model/projector_search?model={C.quote(payload["name"])}""", timeout=120.0)
+    except C.PROV.ProviderError as e: return imr.oob(C._note(f"Not looked: {e}", True), payload["slot"])
+    def row(x):
+        state = "fits" if x["fits"] else "may fit (a width is not said)" if x["fits"] is None else "does not fit: " + x["why"]
+        to = x["save_as"]
+        act = C._dim("here already") if to["here"] else C._btn("Fetch", "res_projget", "ui-btn cv-small", title=f"""Saved as {to["folder"]}/{to["name"]} in {to["location"]}, beside the model""", grp=payload["grp"], slot=payload["slot"], url=x["url"], location=to["location"], folder=to["folder"], dl=to["name"]) if x["fits"] is not False else ""
+        return f"""<tr><td class="mono">{C._esc(x["repo"])}<br>{C._esc(x["file"])}</td><td>{x["size"] / 1e9:.2f} GB</td><td>{(x.get("facts") or {}).get("width") or "-"}</td><td>{C._esc(state)}</td><td>{act}</td></tr>"""
+    rows = "".join(row(x) for x in got["candidates"]) or """<tr><td class="cv-dim" colspan="5">No projector files in the repositories looked at.</td></tr>"""
+    said = f"""Looked for width {got["width"]} in {len(got["repos"])} repositories (searched: {", ".join(got["searched"])})."""
+    errs = "".join(C._note(e, True) for e in got["errors"])
+    return imr.oob(f"""{C._dim(C._esc(said))}{errs}<table class="cv-tbl"><tr><th>repository / file</th><th>size</th><th>width</th><th>fits</th><th></th></tr>{rows}</table>""", payload["slot"])
+
+async def _h_projget(request, payload, imr):
+    """One projector fetched beside its model, as a download on that machine (Settings > Machines > Downloads shows it); the model sees pictures once it is whole."""
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin fetches files onto machines.", True), payload["slot"])
+    g = next((x for x in C.AV.resources.groups() if x["id"] == payload["grp"]), {})
+    try: await C.PROV.manage(C.AV.lib.get("provider", g["provider"]), "PUT", "download", payload["dl"], {k: payload[k] for k in ("url", "location", "folder")})
+    except C.PROV.ProviderError as e: return imr.oob(C._note(f"""{payload["dl"]}: not started - {e}""", True), payload["slot"])
+    return imr.oob(C._note(f"""Fetching {payload["dl"]} into {payload["folder"]}. Its progress is under Downloads; once it is whole, the model sees pictures (Read the machines again to see it here)."""), payload["slot"])
+
+async def _h_caps(request, payload, imr):
+    """A copy's override saved: on its machine (llama.models.[<model>].mmproj and .capabilities, PATCH /settings), or for a server that does not speak the contract, in its provider record ("capabilities": {model: [...]}); the model's window is shown again."""
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin sets what a model can do.", True), "cv-ren-msg")
+    g = next((x for x in C.AV.resources.groups() if x["id"] == payload["grp"]), {})
+    p, name, caps = C.AV.lib.get("provider", g["provider"]), payload["name"], payload.get("caps") or []
+    want = ([caps] if isinstance(caps, str) else list(caps)) if payload.get("capmode") == "set" else None
+    if want == []: return imr.oob(C._note("Tick at least one thing it can be asked to do, or choose as found.", True), "cv-ren-msg")
+    if p.get("speaks"): C.AV.lib.save("provider", {**{k: v for k, v in p.items() if k not in ("modified", "by")}, "capabilities": {**{k: v for k, v in (p.get("capabilities") or {}).items() if k != name}, **({name: want} if want else {})}}, by=C._user(request))
+    else:
+        try:
+            for key, v in ((payload["at"] + ".mmproj", payload.get("mmproj") or None), (payload["at"] + ".capabilities", want)): await C.PROV.machine(p, "PATCH", "/settings", {"path": key, "value": v, "source": f"{C._user(request)} from the portal"}, timeout=30.0)
+        except C.PROV.ProviderError as e: return imr.oob(C._note(f"{name}: not saved - {e}", True), "cv-ren-msg")
+    return await _h_info(request, payload, imr)
 
 async def _h_label(request, payload, imr):
     """A model's label: the naming rules' exact entry ("names") for every name its copies have - what Settings, Models and every choice of a model show; the files are not touched. Both fields empty: the entries go."""

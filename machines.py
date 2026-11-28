@@ -55,6 +55,11 @@ def _as_of(r: dict) -> str:
     state, words = C.SEEN.health(r)
     return C._esc(words) + (f""" ({C._esc(r["error"])})""" if state in ("missed", "never") else "")
 
+def _watts(m: dict) -> str:
+    """What a machine draws: at the wall when it has an outlet meter, and what its chip's own sensors say, in watts; "-" when it reports neither (or is an older Magpie)."""
+    wall, chip = m.get("outlet_w"), sum((m.get("power_w") or {}).values())
+    return " / ".join(x for x in (f"{wall:.0f} W wall" if wall is not None else "", f"{chip:.0f} W chip" if chip else "") if x) or "-"
+
 def _grid(looks: list, src: dict) -> str:
     """Every machine on one line, then every program by machine: the state of each where it is known."""
     def code(node):
@@ -69,13 +74,13 @@ def _grid(looks: list, src: dict) -> str:
         state, words = C.SEEN.health(mods[2])
         reach = f"""<span class="chip {HEALTH[state][0]}" title="{C._esc(mods[1])}">{HEALTH[state][1]}</span> <span class="cv-dim">{C._esc(words)}</span>"""
         old = f""" style="font-style:italic;opacity:.6" title="As it was {C._esc(C.SEEN.age(mods[2]))}: this machine missed its last check, so this may no longer hold" """ if state == "missed" else ""   # what a machine said before it stopped answering stays shown, marked as possibly out of date
-        return f"""<tr><td><b>{C._esc(p.get("name") or p["id"])}</b></td><td>{reach}</td><td{old}>{C._esc(code(node[0]))}</td><td{old}>{f'{m.get("ram_avail_gb")} / {m.get("ram_total_gb")} GB' if m else "-"}</td><td{old}>{busy} running, {len((st[0] or {}).get("queued") or [])} waiting</td><td class="cv-dim"{old}>{C._esc(up)}</td></tr>"""
+        return f"""<tr><td><b>{C._esc(p.get("name") or p["id"])}</b></td><td>{reach}</td><td{old}>{C._esc(code(node[0]))}</td><td{old}>{f'{m.get("ram_avail_gb")} / {m.get("ram_total_gb")} GB' if m else "-"}</td><td{old} title="At the wall (its outlet meter, Fleet collector of kind power) / the chip's own sensors">{_watts(m)}</td><td{old}>{busy} running, {len((st[0] or {}).get("queued") or [])} waiting</td><td class="cv-dim"{old}>{C._esc(up)}</td></tr>"""
     heads = "".join(f"""<th>{C._esc(p.get("name") or p["id"])}</th>""" for p, *_ in looks)
     states = {(p["id"], m["name"]): m["state"] for p, mods, *_ in looks for m in (mods[0] or {}).get("modules", [])}
     names = sorted({n for _, n in states}, key=lambda n: (-sum(states.get((p["id"], n)) == "active" for p, *_ in looks), n))
     chip = lambda st: f"""<span class="chip {"cv-ok" if st == "active" else "cv-mid" if st == "installed" else ""}">{C._esc(st)}</span>""" if st in ("active", "installed") else f"""<span class="cv-dim">{C._esc(st or "?")}</span>"""
     progs = "".join(f"""<tr><td>{C._esc(n)}</td>{"".join(f"<td>{chip(states.get((p['id'], n), ''))}</td>" for p, *_ in looks)}</tr>""" for n in names)
-    return f"""<table class="cv-tbl"><tr><th>machine</th><th>reached</th><th>Magpie</th><th>memory free</th><th>work</th><th>programs up</th></tr>{"".join(line(*x) for x in looks)}</table><details><summary class="cv-dim">Programs by machine</summary><div class="scroll-pane"><table class="cv-tbl"><tr><th>program</th>{heads}</tr>{progs}</table></div></details>"""
+    return f"""<table class="cv-tbl"><tr><th>machine</th><th>reached</th><th>Magpie</th><th>memory free</th><th>power</th><th>work</th><th>programs up</th></tr>{"".join(line(*x) for x in looks)}</table><details><summary class="cv-dim">Programs by machine</summary><div class="scroll-pane"><table class="cv-tbl"><tr><th>program</th>{heads}</tr>{progs}</table></div></details>"""
 
 async def p_machines(c) -> str:
     src, shown, admin = _source(), OPEN.get(C._user(c.request), ""), C._admin(c.request)
@@ -113,7 +118,7 @@ async def section(face_id: str, admin: bool, look: tuple, src: dict, opened: boo
     rows += f"""<div class="row"><span class="grow"></span>{C._btn("Update its programs", "programs_update", face=face_id, pid=p["id"], title="Each program it built from source (" + ", ".join(m.get("label") or m["name"] for m in src_mods) + ") brought to the newest and built again, one after another, with the driver and options it has. Running programs keep their build until they next start.", confirm="Build these programs again from their newest source? It takes a while and uses the machine's memory while it builds.")}</div>""" if admin and (src_mods := _from_source(d["modules"])) else ""
     on = sum(m["state"] == "active" for m in d["modules"])
     again = C._tags("machine:" + p["id"], get=f"""{C._P}/machine_section?face={C.quote(face_id)}&amp;pid={C.quote(p["id"])}""")   # asks for itself again when the machine changes (corvid _changed)
-    return f"""<details class="cv-machine" id="{C._elid("cv-mach-" + p["id"])}" {again}{" open" if opened else ""}><summary><b>{C._esc(pname)}</b> <span class="cv-dim">{C._esc(p["url"])} | {on} active, {sum(m["state"] == "installed" for m in d["modules"])} installed, {len(d["modules"])} known | </span>{age_chip(face_id, p["id"], mods[2])}</summary>{said}{await _code(face_id, p, src, admin)}{rows}{await _services(face_id, p)}{await _locations(face_id, p)}<div class="cv-role"><div class="row"><b class="grow">Its settings</b>{C._btn("Show", "knobs_form", face=face_id, pid=p["id"], title="Every value this machine lets a manager set, by program")}</div><div id="cv-knobs-{C._esc(p["id"])}"></div></div></details>"""
+    return f"""<details class="cv-machine" id="{C._elid("cv-mach-" + p["id"])}" {again}{" open" if opened else ""}><summary><b>{C._esc(pname)}</b> <span class="cv-dim">{C._esc(p["url"])} | {on} active, {sum(m["state"] == "installed" for m in d["modules"])} installed, {len(d["modules"])} known | </span>{age_chip(face_id, p["id"], mods[2])}</summary>{said}{await _code(face_id, p, src, admin)}{rows}{await _services(face_id, p)}{await _locations(face_id, p)}<div class="cv-role"><div class="row"><b class="grow">Its settings</b>{C._btn("Show", "knobs_form", face=face_id, pid=p["id"], title="Every value this machine lets a manager set, by program")}</div><div id="cv-knobs-{C._esc(p["id"])}"></div></div><div class="cv-role"><div class="row"><b class="grow">Links between machines</b>{C._btn("Look", "lane", pid=p["id"], title="This machine's network interfaces as lanes to other machines; a direct cable between two machines (USB4 / Thunderbolt, or a second Ethernet port) needs an address on each end before work can use it")}</div><div id="cv-lane-{C._esc(p["id"])}"></div></div><div class="cv-role"><div class="row"><b class="grow">Clean up the machine</b>{C._btn("Look", "tidy", pid=p["id"], title="What the machine has piled up that it could let go of (package caches, old kernels, the system journal, unused container images, caches, program trees kept after a failed update), measured. Nothing changes until you press a step")}</div><div id="cv-tidy-{C._esc(p["id"])}"></div></div></details>"""
 
 def age_chip(face_id: str, pid: str, drawn: dict) -> str:
     """How old the drawn answer is. While the machine is asked again it asks for itself (GET /machine_age); when a newer answer is in, it offers to show it."""
@@ -149,6 +154,64 @@ async def _h_knobs_form(request, payload, imr):
     groups = "".join(f"""<details class="sec" {"open" if payload.get("only") else ""}><summary><b>{C._esc(m)}</b> <span class="cv-dim">{len(ks)} settings{", " + str(sum(1 for k in ks if k["value"] is not None)) + " set" if any(k["value"] is not None for k in ks) else ""}</span></summary>{C._group([_knob_field(k) for k in ks]).render({k["key"]: shown(k) for k in ks if k["value"] is not None}, name_prefix="k_")}</details>""" for m, ks in {m: [k for k in knobs if k["module"] == m] for m in dict.fromkeys(k["module"] for k in knobs)}.items())
     fid = f"""cv-knobs-f-{payload["pid"]}"""
     return imr.oob(f"""<form class="cv-form" id="{fid}" onsubmit="return false">{C._dim("A value left empty is the machine's own. Only what you change is sent; the machine keeps the version before each change.")}{groups}<div class="row"><span class="grow"></span>{C._btn("Save what changed", "knobs_save", face=payload.get("face", ""), pid=p["id"], into=el, only=payload.get("only", ""), include="#" + fid)}{C._btn("Close", "knobs_form", pid=p["id"], into=el, close="1")}</div></form>""", el)
+
+# --- Links between machines: a direct cable given an address on each end (Magpie POST /node/lane) ---
+
+def _lanes_html(p: dict, net: list, said: str = "", bad: bool = False) -> str:
+    """Each interface with what the machine says of it; a direct link (USB4 / Thunderbolt, USB, Ethernet not carrying the default route) can be given an address or relieved of the one this portal gave it. The password field is sent with that one step only."""
+    pid, fid = p["id"], f"""cv-lane-f-{C._elid(p["id"])}"""
+    def row(i: int, l: dict) -> str:
+        direct = l["kind"] in ("thunderbolt", "usb", "ethernet") and not l.get("default_route")
+        hint = f"10.40.{i + 1}.1/30 here and 10.40.{i + 1}.2/30 on the machine at the other end" if l["kind"] == "thunderbolt" and not l.get("addrs") else "an address and prefix (10.40.1.1/30)"
+        ctl = f"""<input name="addr_{C._esc(l["name"])}" class="module-select" placeholder="{C._esc(hint)}" style="width:12em">{C._btn("Give", "lane", "ui-btn cv-small", pid=pid, iface=l["name"], include="#" + fid)}{C._btn("Remove", "lane", "ui-btn cv-small", pid=pid, iface=l["name"], remove="1", include="#" + fid, confirm=f"Take away the address this portal gave {l['name']} on {p.get('name') or pid}? Work sent over this link stops reaching the other machine.")}""" if direct else C._dim("carries the way to everything else" if l.get("default_route") else "")
+        return f"""<tr><td class="mono">{C._esc(l["name"])}</td><td>{C._esc(l["kind"])}</td><td>{f'{l["speed_mbit"]} Mbit/s' if l.get("speed_mbit") else "-"} {C._esc(l.get("state") or "")}</td><td class="mono">{C._esc(", ".join(l.get("addrs") or []) or "no address")}</td><td>{ctl}</td></tr>"""
+    return f"""<form id="{fid}" class="cv-form" onsubmit="return false">{C._note(said, bad) if said else ""}{C._dim("A direct cable has no router, so no address of its own: give each end one on the same small network (the two addresses of a /30). With NetworkManager it is kept across restarts as the connection magpie-&lt;interface&gt;; Remove takes it away again. Then a link test (Asio > Resources) measures it, and work between the two machines can name the address.")}<div class="row"><span class="cv-dim">Administrator (sudo) password - used for that step only, never kept</span><input type="password" name="password" class="module-select" autocomplete="off"></div>
+               <table class="cv-tbl"><tr><th>interface</th><th>kind</th><th>link</th><th>addresses</th><th></th></tr>{"".join(row(i, l) for i, l in enumerate(net))}</table><div class="row"><span class="grow"></span>{C._btn("Look again", "lane", pid=pid)}{C._btn("Close", "lane", pid=pid, close="1")}</div></form>"""
+
+async def _h_lane(request, payload, imr):
+    """The machine's lanes (iface: give or remove that interface's address first, then show them again)."""
+    el, p = f"""cv-lane-{payload["pid"]}""", C.AV.lib.get("provider", payload["pid"])
+    if payload.get("close"): return imr.oob("", el)
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin changes a machine's links.", True), el)
+    try:
+        if payload.get("iface"):
+            try: done = await C.PROV.machine(p, "POST", "/node/lane", {"iface": payload["iface"], "address": payload.get(f"""addr_{payload["iface"]}""", ""), "remove": bool(payload.get("remove")), "password": payload.get("password", "")}, timeout=120.0)
+            except C.PROV.ProviderError as e: return imr.oob(_lanes_html(p, (await C.PROV.machine(p, "GET", "/node", timeout=15.0)).get("net") or [], C.older(e, "give a link an address"), True), el)
+            C._recheck(p["id"])
+            return imr.oob(_lanes_html(p, done["net"], done["said"]), el)
+        return imr.oob(_lanes_html(p, (await C.PROV.machine(p, "GET", "/node", timeout=15.0)).get("net") or []), el)
+    except C.PROV.ProviderError as e: return imr.oob(C._note(C.older(e, "list its links"), True), el)
+
+# --- Clean up a machine: what it has piled up, measured by the machine (GET /node/tidy), and one step at a time on a person's press (POST /node/tidy/<item>) ---
+
+def _tidy_html(p: dict, sv: dict, said: str = "", bad: bool = False) -> str:
+    """The survey as rows: what it is, how much, what the step does and what undoing it takes; a step needing the machine's administrator password takes it from the field above the rows (sent with that step only, never kept)."""
+    pid, fid = p["id"], f"""cv-tidy-f-{C._elid(p["id"])}"""
+    def row(t: dict) -> str:
+        size = f"""{t["gb"]} GB""" if t.get("gb") is not None else f"""{t.get("count") or 0} to remove"""
+        empty = (t.get("gb") is not None and t["gb"] < 0.01) or (t.get("gb") is None and not t.get("count"))
+        warn = f"""Undoing it: {t["undo"]}.""" if t.get("undo") else "A cache: its program makes it again when needed."
+        step = "" if t.get("report_only") or empty else C._btn("Do it" + (" (needs the password)" if t.get("sudo") else ""), "tidy", "ui-btn cv-small", pid=pid, item=t["id"], include="#" + fid, confirm=f"""{t["label"]} on {p.get("name") or pid}: {t.get("step") or ""}. {warn} Go ahead?""")
+        return f"""<tr><td><b>{C._esc(t["label"])}</b><div class="cv-dim">{C._esc(t["about"])}</div><div class="cv-dim mono">{C._esc(t["what"])}</div></td><td>{C._esc(size)}</td><td class="cv-dim">{"shown only" if t.get("report_only") else "nothing to free" if empty else C._esc(warn)}</td><td>{step}</td></tr>"""
+    head = C._dim("This node runs inside a container: the machine's own clean-up (packages, journal) is outside it, on the machine that runs the container.") if sv.get("container") else ""
+    return f"""<form id="{fid}" class="cv-form" onsubmit="return false">{head}{C._note(said, bad) if said else ""}<div class="row"><span class="cv-dim">Administrator (sudo) password, for the steps that need it - used for that step only, never kept</span><input type="password" name="password" class="module-select" autocomplete="off"><span class="cv-dim">Journal: keep (MB)</span><input type="number" name="keep_mb" class="module-select" value="200" min="0" style="width:5em"></div>
+               <table class="cv-tbl"><tr><th>what</th><th>size</th><th>if done</th><th></th></tr>{"".join(row(t) for t in sv.get("items", []))}</table><div class="row"><span class="grow"></span>{C._btn("Measure again", "tidy", pid=pid)}{C._btn("Close", "tidy", pid=pid, close="1")}</div></form>"""
+
+async def _h_tidy(request, payload, imr):
+    """The clean-up survey of one machine (item: do that one step first, then measure again)."""
+    el, p = f"""cv-tidy-{payload["pid"]}""", C.AV.lib.get("provider", payload["pid"])
+    if payload.get("close"): return imr.oob("", el)
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin cleans up a machine.", True), el)
+    try:
+        if payload.get("item"):
+            done = await C.PROV.machine(p, "POST", f"""/node/tidy/{payload["item"]}""", {"password": payload.get("password", ""), "keep_mb": payload.get("keep_mb") or 200}, timeout=900.0)
+            return imr.oob(_tidy_html(p, done["survey"], done["said"]), el)
+        return imr.oob(_tidy_html(p, await C.PROV.machine(p, "GET", "/node/tidy", timeout=600.0)), el)
+    except C.PROV.ProviderError as e:
+        if payload.get("item"):
+            try: return imr.oob(_tidy_html(p, await C.PROV.machine(p, "GET", "/node/tidy", timeout=600.0), str(e), True), el)
+            except C.PROV.ProviderError: pass
+        return imr.oob(C._note(C.older(e, "survey what it could clean up"), True), el)
 
 async def _h_knobs_save(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin changes a machine's settings.", True), "cv-msg")
@@ -408,7 +471,7 @@ async def _free_html(p: dict, cid: str) -> str:
     """What holds a machine's memory now and what can be done about it, as shown inside a conversation: its memory (total, available, kept for the system, free to promise), each running program with what it holds and a Stop, memory reserved by programs being started, and the two settings that decide how far over a load may go (resources.reserve_gb, llama.overcommit_gb)."""
     el, b, sv = f"""cv-free-{C._elid(p["id"])}""", await C.PROV.machine(p, "GET", "/budget", timeout=10.0), (await C.PROV.machine(p, "GET", "/services", timeout=10.0))["services"]
     up = [x for x in sv if x["status"] not in ("stopped",) and not x["status"].startswith("exited")]
-    rows = "".join(f"""<div class="row"><span class="mono grow">{C._esc(x["name"])} <span class="cv-dim">{C._esc(x.get("model") or "")} {(b["leases"].get(x["name"]) or {}).get("ram_gb", x.get("rss_gb") or 0):.1f} GB{", working" if x.get("active") else ""}</span></span>{C._btn("Stop", "free_memory", pid=p["id"], cid=cid, svc=x["name"], title="Finishes what it is doing, then stops and gives its memory back")}</div>""" for x in up)
+    rows = "".join(f"""<div class="row"><span class="mono grow">{C._esc(x["name"])} <span class="cv-dim">{C._esc(x.get("model") or "")} {(b["leases"].get(x["name"]) or {}).get("ram_gb", x.get("rss_gb") or 0):.1f} GB{", working" if x.get("active") else ""}{f", stays loaded ({(b['leases'].get(x['name']) or {}).get('stay')})" if (b["leases"].get(x["name"]) or {}).get("stay") else ""}</span></span>{C._btn("Stop", "free_memory", pid=p["id"], cid=cid, svc=x["name"], title="Finishes what it is doing, then stops and gives its memory back")}</div>""" for x in up)
     coming = "".join(f"""<div class="cv-dim">{C._esc(n)}: {l["ram_gb"]:.1f} GB reserved while it starts</div>""" for n, l in b["leases"].items() if not l.get("measured") and n not in {x["name"] for x in up})
     knobs = f"""cv-knobs-free-{C._elid(p["id"])}"""
     return f"""<div id='{el}' class="cv-sec"><div class="row"><b class="grow">Memory on {C._esc(p.get("name") or p["id"])}</b>{C._btn("Ask again", "free_memory", pid=p["id"], cid=cid, again="1")}{C._btn("Close", "free_memory", pid=p["id"], cid=cid, close="1")}</div><div class="cv-dim">{b["ram_total_gb"]} GB in all, {b["ram_avail_gb"]} GB available now, {b["reserve_gb"]} GB kept for the system, {b["free_to_promise_gb"]} GB free to promise to a program.</div>{rows or C._dim("No program of this node is running.")}{coming}<div class="row">{C._btn("How far over a load may go", "knobs_form", pid=p["id"], into=knobs, only="llama.overcommit_gb,resources.reserve_gb", title="llama.overcommit_gb: how many GB an estimate may be over the system-RAM budget before a start is refused (default 1). resources.reserve_gb: memory kept for the system (default 2.5).")}<span class="cv-dim grow">Then send your message again (its edit button, then Save and send again).</span></div><div id="{knobs}"></div></div>"""
@@ -593,4 +656,4 @@ def init(c):
     global C
     C = c
     C.AV.seen.listeners.append(seen_said)
-    C.IM.scripts.update({f"corvid_{k}": [_opens(fn)] for k, fn in {"machine_seen": _h_machine_seen, "machine_form": _h_machine_form, "machine_install": _h_machine_install, "machine_act": _h_machine_act, "svc_log": _h_svc_log, "learned": _h_learned, "loc_form": _h_loc_form, "loc_save": _h_loc_save, "loc_copy_form": _h_loc_copy_form, "loc_copy": _h_loc_copy, "code_source": _h_code_source, "code_update_all": _h_code_update_all, "code_update_stop": _h_code_update_stop, "code_pull": _h_code_pull, "code_form": _h_code_form, "code_update": _h_code_update, "code_rollback": _h_code_rollback, "programs_update": _h_programs_update, "knobs_form": _h_knobs_form, "knobs_save": _h_knobs_save, "free_memory": _h_free_memory}.items()})   # corvid.py routes /install (an install's progress, polled) to install_view above
+    C.IM.scripts.update({f"corvid_{k}": [_opens(fn)] for k, fn in {"machine_seen": _h_machine_seen, "machine_form": _h_machine_form, "machine_install": _h_machine_install, "machine_act": _h_machine_act, "svc_log": _h_svc_log, "learned": _h_learned, "loc_form": _h_loc_form, "loc_save": _h_loc_save, "loc_copy_form": _h_loc_copy_form, "loc_copy": _h_loc_copy, "code_source": _h_code_source, "code_update_all": _h_code_update_all, "code_update_stop": _h_code_update_stop, "code_pull": _h_code_pull, "code_form": _h_code_form, "code_update": _h_code_update, "code_rollback": _h_code_rollback, "programs_update": _h_programs_update, "knobs_form": _h_knobs_form, "knobs_save": _h_knobs_save, "free_memory": _h_free_memory, "tidy": _h_tidy, "lane": _h_lane}.items()})   # corvid.py routes /install (an install's progress, polled) to install_view above
