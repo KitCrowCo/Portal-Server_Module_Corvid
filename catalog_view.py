@@ -32,7 +32,7 @@ async def _reader():
 
 async def _read(p: dict, url: str) -> str:
     d = (await C.PROV.run(p, "web_fetch", {"model": "web", "url": url}))["result"] or {}
-    if d.get("status") != 200: raise C.PROV.ProviderError(f"""{url} answered {d.get("status")}: {(d.get("text") or d.get("note") or "")[:300]}""")
+    if d.get("status") != 200: raise C.PROV.ProviderError(f"""{url} answered {d.get("status")}: {d.get("text") or d.get("note") or ""}""")
     return d["text"]
 
 def _need_reader(p):

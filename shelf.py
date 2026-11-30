@@ -40,7 +40,7 @@ async def _h_provider_check(request, payload, imr):
     try: d, assets = await C.PROV.ask(p, "describe", timeout=6.0), await C.PROV.assets(p, timeout=6.0)
     except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), f"""cv-prov-{payload["id"]}""")
     rows = "".join(f"""<div class="row cv-dim"><span class="cv-key">{C._esc(cap)}</span><span class="mono">{C._esc(", ".join(a["name"] for a in assets if cap in a.get("capabilities", [])))}</span></div>""" for cap in sorted({x for a in assets for x in a.get("capabilities", [])}))
-    said = " | ".join(k + ": " + C._shown(v)[:60] for k, v in d.items() if isinstance(v, (str, int, float)))
+    said = " | ".join(k + ": " + C._shown(v) for k, v in d.items() if isinstance(v, (str, int, float)))
     waiting = ""
     if not p.get("speaks"):   # what its active programs can do but have nothing to do it with yet: a capability shows above only once something serves it
         try: mods, kinds = (await C.PROV.machine(p, "GET", "/modules", timeout=6.0))["modules"], (await C.PROV.manage(p, "GET"))["kinds"]
@@ -98,13 +98,16 @@ def _cand_row(role: str, i: int, cand: dict, choices: list, facts: dict) -> str:
     written = f"""<input name="w_{nm}" class="module-select mono grow" value="{C._esc(cand.get("when", "") if parts is None else "")}" placeholder="or a condition written out (optional)" title="Any condition over the facts, as a Python expression, e.g. chars > 20000 and not images. When filled it is used instead of the choice before it.">"""
     return f"""<div class="row" style="flex-wrap:wrap"><span class="cv-dim">{i + 1}.</span><select name="r_{nm}" class="module-select mono">{opts}</select>{chooser}{written}<input name="n_{nm}" class="module-select" value="{C._esc(cand.get("note", ""))}" placeholder="note"></div>"""
 
+def role_form(r: str, need: dict, offers: list, profile: str) -> str:
+    """One role's default lines (profile's bindings), in order of preference, with an empty line to add one. Used by the whole-profile form and by one need's Change in Settings > Operations."""
+    choices, cands = C._choices(offers, need, "(none)"), C._cands(r, [profile])
+    facts = ", ".join(f"""{k} ({_fact(x)["label"]})""" if _fact(x)["label"] else k for k, x in (need.get("facts") or {}).items()) or "none"
+    return f"""<div class="cv-role"><b>{C._esc(r)}</b> <span class="cv-dim">{C._esc(need.get("about", ""))} | needs: {C._esc(", ".join(need.get("needs") or []))} | facts for its cases: {C._esc(facts)}</span>{"".join(_cand_row(r, i, cand, choices, need.get("facts") or {}) for i, cand in enumerate([*cands, {}]))}</div>"""
+
 async def p_bindings(c) -> str:
     roles, offers = C._all_roles(), await C._offers()
     if not roles: return C._no_pipelines()
-    def one(r, need):
-        choices, cands = C._choices(offers, need, "(none)"), C._cands(r, [c.spec["profile"]])
-        facts = ", ".join(f"""{k} ({_fact(x)["label"]})""" if _fact(x)["label"] else k for k, x in (need.get("facts") or {}).items()) or "none"
-        return f"""<div class="cv-role"><b>{C._esc(r)}</b> <span class="cv-dim">{C._esc(need.get("about", ""))} | needs: {C._esc(", ".join(need.get("needs") or []))} | facts for its cases: {C._esc(facts)}</span>{"".join(_cand_row(r, i, cand, choices, need.get("facts") or {}) for i, cand in enumerate([*cands, {}]))}</div>"""
+    one = lambda r, need: role_form(r, need, offers, c.spec["profile"])
     about = C._dim(f"""Nothing has to be set here. A role is only the name a pipeline gives one of its needs ("main" is whoever answers in a conversation). A role with no lines is placed when work starts, over everything that can do it: what fits as things stand, one already running first, then the faster as measured. Lines here (profile {C._esc(c.spec["profile"])}) are optional defaults that narrow that choice, in order of preference: the first whose case holds and which fits is used. "Used" says in which case a line applies: always, or when one of the role's facts (listed beside the role) compares with a value.""")
     none = "" if any(o["assets"] for o in offers) else C._note("No connection answers yet, so there is nothing to choose from. Add one under Machines, or see why it does not answer.", True)
     return f"""{about}{C._unreached(offers)}{none}<form id="cv-bind-f" onsubmit="return false">{"".join(one(r, need) for r, need in roles.items())}<div class="row"><span class="grow"></span>{C._btn("Save", "bindings_save", face=c.face["id"], profile=c.spec["profile"], include="#cv-bind-f")}</div></form>"""
@@ -113,12 +116,14 @@ async def _h_bindings_save(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin changes this profile.", True), "cv-msg")
     old, new = C._profile(payload["profile"]), {}
     for r in C._all_roles():
+        if f"r_{r}_0" not in payload: new[r] = C._cands(r, [payload["profile"]]); continue   # a role not on the form sent (one need's Change) keeps its lines
         before, i, new[r] = {x.get("asset") or x.get("pool"): x for x in C._cands(r, [payload["profile"]])}, 0, []
         while f"r_{r}_{i}" in payload:
             prov, _, asset = payload[f"r_{r}_{i}"].partition("|")
             if asset: new[r].append({**{k: v for k, v in before.get(asset, {}).items() if k not in ("provider", "asset", "pool", "when", "note")}, **({"pool": asset} if prov == C._POOL else {**({"provider": prov} if prov else {}), "asset": asset}), **({"when": w} if (w := payload.get(f"w_{r}_{i}", "").strip() or _case_made(payload.get(f"cf_{r}_{i}", ""), payload.get(f"co_{r}_{i}", ""), payload.get(f"cv_{r}_{i}", ""))) else {}), **({"note": payload[f"n_{r}_{i}"].strip()} if payload.get(f"n_{r}_{i}", "").strip() else {})})   # what the line does not show (request defaults, streams) stays with its asset
             i += 1
     C.AV.lib.save("bindings", {**{k: v for k, v in old.items() if k not in ("modified", "by")}, "roles": {r: cs for r, cs in new.items() if cs}}, by=C._user(request))
+    C._recheck()   # every need placed again with the new defaults
     return await C._refresh(request, imr, payload["face"], C._note("Saved. Work started from now on uses it; the version before is kept."))
 
 _WHO = [("nobody", "nobody"), ("admins", "portal admins only"), ("everyone", "everyone who can open Corvid")]

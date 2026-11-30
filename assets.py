@@ -132,13 +132,14 @@ def _program_btns(c, p: dict, name: str) -> str:
 async def _h_program(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin steers a provider's programs.", True), "cv-msg")
     p = C.AV.lib.get("provider", payload["pid"])
-    try: await (C.PROV.machine(p, "POST", "/node/restart", {}, timeout=20.0) if payload.get("node") else C.PROV.machine(p, "POST", f"""/services/{quote(payload["svc"])}/{payload["verb"]}""", {}, timeout=300.0) if payload.get("svc") else C.PROV.run(p, payload["cap"], {"model": payload["asset"]}))
+    try: got = await (C.PROV.machine(p, "POST", "/node/restart", {}, timeout=20.0) if payload.get("node") else C.PROV.machine(p, "POST", f"""/services/{quote(payload["svc"])}/{payload["verb"]}""", {}, timeout=300.0) if payload.get("svc") else C.PROV.run(p, payload["cap"], {"model": payload["asset"]}))
     except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
     C._recheck(payload["pid"])
-    return await C._refresh(request, imr, payload["face"], C._note(f"""{payload["asset"]}: {payload.get("verb") or "asked"} - done."""))
+    said = got.get("result", got) if isinstance(got, dict) else got   # what the program itself answered (e.g. "reprocessing_started", or that its pipeline is busy), shown whole: "asked" is not "done"
+    return await C._refresh(request, imr, payload["face"], C._note(f"""{payload["asset"]}: {payload.get("verb") or "asked"}. It answered: {C._shown(said) or "(nothing)"}"""))
 
 async def p_records(c) -> str:
-    """What an asset holds. The panel's own data says how to ask: {"list": capability, "in": the list's field in its answer, "status": capability, "remove": capability, "open": capability answering one record whole ({"text"}), "id": a record's id field, "columns": {heading: field}}, and how to steer its program (see _program_btns). Which asset: chosen at the top, among all that offer the list capability."""
+    """What an asset holds. The panel's own data says how to ask: {"list": capability, "in": the list's field in its answer, "status": capability, "remove": capability, "open": capability answering one record whole ({"text"}), "id": a record's id field, "columns": {heading: field}, "why": the field holding a record's failure reason (shown in full under it)}, and how to steer its program (see _program_btns). Which asset: chosen at the top, among all that offer the list capability."""
     p, name, chips = await _asset_pick(c, c.spec["list"])
     if not p: return chips
     try: status, found = (await C.PROV.run(p, c.spec["status"], {"model": name}))["result"] if c.spec.get("status") else {}, (await C.PROV.run(p, c.spec["list"], {"model": name, "page_size": 200}))["result"]
@@ -146,24 +147,38 @@ async def p_records(c) -> str:
     cols, recs = c.spec["columns"], found.get(c.spec.get("in", "documents"), [])
     waiting = status.get("queued") or []
     going = {str(i) for q in waiting if q.get("capability") == c.spec.get("remove") for i in (q.get("body") or {}).get("ids") or []}   # records whose removal is kept until the program is free
+    def why(d) -> str:
+        """A record's failure reason in full, on a row of its own under it ("why": the field that holds it); nothing when it has none."""
+        w = C._shown(d.get(c.spec["why"])) if c.spec.get("why") else ""
+        return f"""<tr><td colspan="{len(cols) + 1}"><div class="cv-err pre-wrap">{C._esc(w)}</div></td></tr>""" if w.strip() else ""
     def row(d):
-        cells = "".join(f"""<td>{C._esc(C._shown(d.get(f))[:160])}</td>""" for f in cols.values())
+        cells = "".join(f"""<td>{C._long(d.get(f))}</td>""" for f in cols.values())
         rid = str(d.get(c.spec.get("id", "id")))
         if rid in going: return f"""<tr class="cv-dim"><td colspan="{len(cols)}" style="text-decoration:line-through">{C._esc(C._shown(d.get(next(iter(cols.values()))))[:160])}</td><td><span class="chip cv-mid" title="Asked to be removed; the program is busy adding, so the removal is kept and done as soon as it is free">removal waiting</span></td></tr>"""
         see = C._btn("Open", "record_open", "ui-btn cv-small", pid=p["id"], asset=name, cap=c.spec["open"], rid=rid, shown=C._shown(d.get(next(iter(cols.values()))))[:120]) if c.spec.get("open") else ""
-        return f"""<tr>{cells}<td>{see}{C._btn("&#x2715;", "record_del", "ui-btn cv-small", face=c.face["id"], pid=p["id"], asset=name, cap=c.spec["remove"], rid=rid, confirm="Remove this from what it holds?", title="Remove from the group (while it is busy adding, the removal is kept and done when it is free)") if c.spec.get("remove") else ""}</td></tr>"""
-    counts = ("stopped - it starts with the next real work; what it was working on is taken up then | " if status.get("status") == "stopped" else "") + " | ".join(f"{k}: {v}" for k, v in (status.get("counts") or {}).items()) + (" | working on what was added" + (f""": {C._shown(status["doing"])}""" if status.get("doing") else "") if status.get("busy") else "") + (f""" | {len(status["queued"])} waiting until it is free: """ + ", ".join(C._esc(str(q["capability"]).replace("knowledge_", "")) for q in status["queued"][:6]) if status.get("queued") else "")
+        return f"""<tr>{cells}<td>{see}{C._btn("&#x2715;", "record_del", "ui-btn cv-small", face=c.face["id"], pid=p["id"], asset=name, cap=c.spec["remove"], rid=rid, confirm="Remove this from what it holds?", title="Remove from the group (while it is busy adding, the removal is kept and done when it is free)") if c.spec.get("remove") else ""}</td></tr>{why(d)}"""
+    counts = ("stopped - it starts with the next real work; what it was working on is taken up then | " if status.get("status") == "stopped" else "") + " | ".join(f"{k}: {v}" for k, v in (status.get("counts") or {}).items()) + (" | working on what was added" + (f""": {C._shown(status["doing"])}""" if status.get("doing") else "") + (f" | {_still(status)}" if _still(status) else "") if status.get("busy") else "") + (f""" | {len(status["queued"])} waiting until it is free: """ + ", ".join(C._esc(str(q["capability"]).replace("knowledge_", "")) for q in status["queued"][:6]) if status.get("queued") else "")
     heads = "".join(f"""<th>{C._esc(h)}</th>""" for h in cols)
     held = C._note(f"""{len(waiting)} request(s) wait until the program is free, in this order: """ + "; ".join(f"""{str(q.get("capability", "")).replace("knowledge_", "")}{" of " + str(len(q["body"]["ids"])) + " record(s)" if (q.get("body") or {}).get("ids") else ""}""" for q in waiting) + ". Nothing is lost: each is sent as soon as the program takes it.") if waiting else ""
     return f"""{chips}{held}<div class="row">{C._dim(C._esc(counts))}<span class="grow"></span>{_program_btns(c, p, name)}</div>{_progress(status)}<table class="cv-tbl"><tr>{heads}<th></th></tr>{"".join(row(d) for d in recs)}</table>{"" if recs else C._dim("it holds nothing yet")}<div id="cv-record-view"></div>"""
 
+STALLED_S = 900   # busy with nothing new for this long: shown as stalled (the program's own messages and batch have not moved)
+
+def _still(status: dict) -> str:
+    """How long a busy program's progress has stood still, from the node's unchanged_since: "" while it moves, a warning once STALLED_S has passed."""
+    t, now = status.get("unchanged_since"), status.get("now")
+    if not (status.get("busy") and t and now) or now - t < STALLED_S: return f"""nothing new for {int((now - t) // 60)} min""" if status.get("busy") and t and now and now - t >= 60 else ""
+    return f"""stalled since {C._when(t)}: nothing new for {int((now - t) // 60)} min - if Take up failed again answers that it is busy, Restart it"""
+
 def _progress(status: dict) -> str:
-    """While the program works: its job, the batch it is on, and its own recent messages in full (they name the file and the chunk: "Chunk 3 of 12 extracted ..."). Nothing when it is idle or says none of this."""
+    """While the program works: its job, the batch it is on, how long it has stood still, and its own messages in full (they name the file and the chunk: "Chunk 3 of 12 extracted ..."), the latest open and the earlier ones folded. Nothing when it is idle or says none of this."""
     g = status.get("progress") or {}
     if not status.get("busy") or not g: return ""
-    head = " | ".join(x for x in (str(g.get("job_name") or ""), f"""batch {g["cur_batch"]} of {g["batchs"]}""" if g.get("batchs") else "", f"""{g["docs"]} document(s) in this job""" if g.get("docs") else "", f"""since {str(g["job_start"])[:19].replace("T", " ")}""" if g.get("job_start") else "") if x)
-    said = [str(m) for m in (g.get("history_messages") or [])][-12:]
-    return f"""<details class="sec" open><summary>{C._esc(head or "working")}</summary><div class="pre-wrap mono cv-dim">{C._esc(chr(10).join(said))}</div></details>""" if said or head else ""
+    still = _still(status)
+    head = " | ".join(x for x in (str(g.get("job_name") or ""), f"""batch {g["cur_batch"]} of {g["batchs"]}""" if g.get("batchs") else "", f"""{g["docs"]} document(s) in this job""" if g.get("docs") else "", f"""running since {str(g["job_start"])[:19].replace("T", " ")}""" if g.get("job_start") else "", still) if x)
+    said = [str(m) for m in (g.get("history_messages") or [])]
+    earlier = f"""<details><summary class="cv-dim">{len(said) - 12} earlier message(s)</summary><div class="pre-wrap mono cv-dim">{C._esc(chr(10).join(said[:-12]))}</div></details>""" if len(said) > 12 else ""
+    return f"""<details class="sec" open><summary{' class="cv-bad"' if still.startswith("stalled") else ""}>{C._esc(head or "working")}</summary>{earlier}<div class="pre-wrap mono cv-dim">{C._esc(chr(10).join(said[-12:]))}</div></details>""" if said or head else ""
 
 def _dig(d, path: str):
     for k in path.split("."): d = d.get(k) if isinstance(d, dict) else None
@@ -203,7 +218,7 @@ async def _h_record_del(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin removes what an asset holds, for now.", True), "cv-msg")
     try: got = (await C.PROV.run(C.AV.lib.get("provider", payload["pid"]), payload["cap"], {"model": payload["asset"], "ids": [payload["rid"]]})).get("result") or {}
     except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-msg")
-    return await C._refresh(request, imr, payload["face"], C._note("It is busy adding: the removal is kept and done as soon as it is free (it shows under the list until then)." if got.get("status") == "queued" else "Removed." if got.get("status") in ("deletion_started", "success", None) else f"""It answered: {C._esc(str(got.get("status")))} {C._esc(str(got.get("message", ""))[:200])}"""))
+    return await C._refresh(request, imr, payload["face"], C._note("It is busy adding: the removal is kept and done as soon as it is free (it shows under the list until then)." if got.get("status") == "queued" else "Removed." if got.get("status") in ("deletion_started", "success", None) else f"""It answered: {got.get("status")} {got.get("message", "")}"""))   # _note escapes
 
 def init(c):
     global C

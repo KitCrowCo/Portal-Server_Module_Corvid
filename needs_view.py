@@ -8,7 +8,7 @@ NOW_S = 15.0     # a need's placement, for showing, is placed again in the backg
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({"corvid_needs_again": [_h_again]})
+    C.IM.scripts.update({"corvid_needs_again": [_h_again], "corvid_need_edit": [_h_edit]})
 
 # --- Placement asked, as it would be for a run started now ---
 
@@ -44,7 +44,8 @@ async def p_needs(c) -> str:
     got = [await now(pl["id"], r, need, owner, profiles) for pl, r, need in rows]
     def row(pl, r, need, g, first):
         name = f"""<td rowspan="{len(pl["roles"])}"><b>{C._esc(pl.get("name") or pl["id"])}</b><br><span class="cv-dim mono">{C._esc(pl["id"])}</span></td>""" if first else ""
-        return f"""<tr>{name}<td><b>{C._esc(r)}</b><br><span class="cv-dim">{C._esc(need.get("about", ""))}</span></td><td class="mono">{C._esc(", ".join(need.get("needs") or []) or "-")}</td><td>{line(g)}</td><td class="cv-dim">{C._esc(default_text(g))}</td></tr>"""
+        change = C._btn("Change", "need_edit", "ui-btn cv-small", face=c.face["id"], role=r, profile=profiles[0], title="Set or clear what this need uses first (a model, a pool, or nothing: placed). The default belongs to the need's name, so every pipeline naming it uses it.") if C._admin(c.request) else ""
+        return f"""<tr>{name}<td><b>{C._esc(r)}</b><br><span class="cv-dim">{C._esc(need.get("about", ""))}</span></td><td class="mono">{C._esc(", ".join(need.get("needs") or []) or "-")}</td><td>{line(g)}</td><td><span class="cv-dim">{C._esc(default_text(g))}</span> {change}</td></tr>"""
     seen, body, group = set(), "", None
     for (pl, r, need), g in zip(rows, got):
         if pl.get("group", "") != group:
@@ -52,10 +53,18 @@ async def p_needs(c) -> str:
             body += f"""<tr><th colspan="5">{C._esc(group or "other")}</th></tr>"""
         body += row(pl, r, need, g, pl["id"] not in seen)
         seen.add(pl["id"])
-    head = """<tr><th>pipeline</th><th>need (its name there)</th><th>capabilities</th><th>would use now, and why</th><th title="optional: set under To be deleted">default or limit</th></tr>"""
-    top = f"""<div class="row">{C._btn("Ask again", "needs_again", face=c.face["id"], title="Placement is asked again for every need (otherwise at most every 15 s)")}{C._btn("Defaults and limits", "open_tab", id=c.face["id"], view="tbd", title="Optional: narrow what a need may use (a default model, a pool, a case)")}<span class="grow"></span></div>"""
+    head = """<tr><th>pipeline</th><th>need (its name there)</th><th>capabilities</th><th>would use now, and why</th><th title="optional: Change sets what the need uses first">default (optional)</th></tr>"""
+    top = f"""<div class="row">{C._btn("Ask again", "needs_again", face=c.face["id"], title="Placement is asked again for every need (otherwise at most every 15 s)")}<span class="grow"></span></div><div id="cv-need-edit"></div>"""
     again = C.BESIDE["status_view"]._again(c, 2) if any(g.get("asking") or g.get("pending") for g in got) else ""   # while any is being placed, the panel draws itself again
     return f"""<div {again}>{top}{C._dim("Nothing here has to be set. When work starts, each need is placed over everything that can do it, as things stand then: what fits, one already running first, then the faster as measured. A default or limit only narrows that. This is what placement would answer now, for you.")}{C._unreached(await C._offers())}<div class="scroll-pane"><table class="cv-tbl">{head}{body}</table></div></div>"""
+
+async def _h_edit(request, payload, imr):
+    """One need's defaults as a form above the table, saved with the profile's other needs left as they are (shelf.py bindings_save)."""
+    if payload.get("close"): return imr.oob("", "cv-need-edit")
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin sets defaults.", True), "cv-need-edit")
+    r, need = payload["role"], C._all_roles()[payload["role"]]
+    form = C.SHELF.role_form(r, need, await C._offers(), payload["profile"])
+    return imr.oob(f"""<form id="cv-need-f" class="cv-form" onsubmit="return false">{C._dim("Lines in order of preference: the first whose case holds and which fits is used. No line: placed over everything that can do it. Choose (none) on a line to remove it.")}{form}<div class="row"><span class="grow"></span>{C._btn("Cancel", "need_edit", close="1")}{C._btn("Save", "bindings_save", face=payload["face"], profile=payload["profile"], include="#cv-need-f")}</div></form>""", "cv-need-edit")
 
 async def _h_again(request, payload, imr):
     C.PROV.forget()

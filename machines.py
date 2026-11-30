@@ -17,7 +17,8 @@ def install_view(pid: str, name: str) -> str:
     poll = "" if rec["done"] else f"""hx-get="{C._P}/install?pid={C._esc(pid)}&amp;name={C._esc(name)}" hx-trigger="every 2s" hx-swap="outerHTML" """
     head = C._note("Installed." if rec["ok"] else "Did not finish; the last lines say why.", not rec["ok"]) if rec["done"] else C._dim("Installing - this goes on at the node if this page is closed.")
     hide = f"""<div class="row"><span class="grow"></span>{C._btn("Hide", "machine_seen", "ui-btn cv-small", pid=pid, name=name)}</div>""" if rec["done"] else ""
-    return f"""<div {poll}>{head}<details{"" if rec["done"] and rec["ok"] else " open"}><summary class="cv-dim">its last lines</summary><div class="quote-block mono cv-log">{C._esc(chr(10).join(rec["lines"][-14:]))}</div></details>{hide}</div>"""
+    earlier = f"""<details><summary class="cv-dim">{len(rec["lines"]) - 14} earlier line(s)</summary><div class="quote-block mono cv-log">{C._esc(chr(10).join(rec["lines"][:-14]))}</div></details>""" if len(rec["lines"]) > 14 else ""   # every line kept: the last ones open, the rest folded above them
+    return f"""<div {poll}>{head}<details{"" if rec["done"] and rec["ok"] else " open"}><summary class="cv-dim">its last lines</summary>{earlier}<div class="quote-block mono cv-log">{C._esc(chr(10).join(rec["lines"][-14:]))}</div></details>{hide}</div>"""
 
 LOOK_S = 20.0   # what a machine said of itself is asked again in the background once this old; nothing here waits for it
 
@@ -283,7 +284,7 @@ async def _h_code_source(request, payload, imr):
 async def _h_code_pull(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin pulls Magpie's source.", True), "cv-msg")
     ok, out = await asyncio.to_thread(_library()["pull"], _source()["tool"])
-    return await C._refresh(request, imr, payload["face"], C._note(("Pulled: " if ok else "Not pulled: ") + out[-500:], not ok))
+    return await C._refresh(request, imr, payload["face"], C._note(("Pulled: " if ok else "Not pulled: ") + out, not ok))
 
 async def _h_code_form(request, payload, imr):
     """What an update of this machine would do, before it is done: the files, and the files only the machine has (removed only when ticked; each is kept on the machine to come back)."""
