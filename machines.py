@@ -29,7 +29,8 @@ async def _heard(p: dict, what: str, path: str) -> dict:
 
 # --- Telling open pages what changed: every answer a machine gives is kept centrally (Aviary seen); when one changes what a page would show, every part tagged with that machine asks for itself again ---
 
-_GIST = {"code": lambda v: v.get("fingerprint"), "modules": lambda v: sorted((m.get("name"), m.get("state")) for m in v.get("modules") or []), "services": lambda v: sorted((x.get("name"), x.get("status"), x.get("model")) for x in v.get("services") or []), "assets": lambda v: sorted(str(a.get("name")) for a in v.get("models") or v.get("assets") or [] if isinstance(a, dict))}   # what of an answer a page shows that matters for redrawing it (figures that move with every ask, like uptime or idle time, do not)
+def _items(v, *keys) -> list: return v if isinstance(v, list) else next((v[k] for k in keys if isinstance(v, dict) and v.get(k)), [])   # an answer's list, whether the machine gave the list itself (assets: PROV.assets answers the models list) or a dict holding it
+_GIST = {"code": lambda v: v.get("fingerprint") if isinstance(v, dict) else None, "modules": lambda v: sorted((m.get("name"), m.get("state")) for m in _items(v, "modules") if isinstance(m, dict)), "services": lambda v: sorted((x.get("name"), x.get("status"), x.get("model")) for x in _items(v, "services") if isinstance(x, dict)), "assets": lambda v: sorted(str(a.get("name")) for a in _items(v, "models", "assets") if isinstance(a, dict))}   # what of an answer a page shows that matters for redrawing it (figures that move with every ask, like uptime or idle time, do not)
 _TELL: dict = {"tags": set(), "later": None}
 
 def seen_said(key: str, before: dict, after: dict):

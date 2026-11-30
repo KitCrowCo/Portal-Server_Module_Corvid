@@ -1,5 +1,6 @@
 {
  "name": "Tessa",
+ "named_by": "tessa",
  "icon": "&#x1F4AC;",
  "order": 10,
  "about": "Tessa, the portal's AI as one entity with one stream that is never switched or emptied. Collab: the projects on the left are what is set before it (pointers to chats, runs and views, in the middle); the stream on the right is Tessa itself. Tessa: who it is and how it answers. Lab: how Tessa works with the pipelines and tools made in Designer. Agents: the members it can hand work to.",

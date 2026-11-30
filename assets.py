@@ -147,6 +147,7 @@ async def p_records(c) -> str:
     state = c.tab.get("state", "")   # the records shown: one state only, picked from the counts
     try: status, found = (await C.PROV.run(p, c.spec["status"], {"model": name}))["result"] if c.spec.get("status") else {}, (await C.PROV.run(p, c.spec["list"], {"model": name, "page_size": 200, **({"status": state} if state else {})}))["result"]
     except C.PROV.ProviderError as e: return f"""{chips}{C._note(str(e), True)}"""
+    idle = C._note("It says it is busy, but no machine has model work running now (Asio > Now shows the same), and its progress has not moved for a minute or more: it is likely waiting on nothing. Stop its work, then Go on with unfinished; if Stop does not take, Restart it.", True) if status.get("busy") and status.get("unchanged_since") and status.get("now") and status["now"] - status["unchanged_since"] >= 60 and not await _model_work() else ""
     cols, recs = c.spec["columns"], found.get(c.spec.get("in", "documents"), [])
     waiting = status.get("queued") or []
     going = {str(i) for q in waiting if q.get("capability") == c.spec.get("remove") for i in (q.get("body") or {}).get("ids") or []}   # records whose removal is kept until the program is free
@@ -166,7 +167,12 @@ async def p_records(c) -> str:
     fence = status.get("fence") or {}
     locked = C._note(f"""{name} has locked itself ({fence.get("recovery_kind") or "recovery required"}) and refuses every change until the lock is cleared: {fence.get("recovery_message") or "it gives no reason"}""", True) if fence.get("recovery_required") else ""
     pick = C._tab_row("cv-state-tabs", c.host, [("all", not state, {"state": ""}), *((f"{k}: {v}", state == k, {"state": k}) for k, v in (status.get("counts") or {}).items() if k != "all" and v)]) if status.get("counts") else ""   # each state with documents in it, as a filter of the list below
-    return f"""{chips}{held}{locked}<div class="row">{C._dim(C._esc(counts))}<span class="grow"></span>{_program_btns(c, p, name, status)}</div>{pick}{_progress(status)}<table class="cv-tbl"><tr>{heads}<th></th></tr>{"".join(row(d) for d in recs)}</table>{"" if recs else C._dim("it holds nothing yet")}<div id="cv-record-view"></div>"""
+    return f"""{chips}{idle}{held}{locked}<div class="row">{C._dim(C._esc(counts))}<span class="grow"></span>{_program_btns(c, p, name, status)}</div>{pick}{_progress(status)}<table class="cv-tbl"><tr>{heads}<th></th></tr>{"".join(row(d) for d in recs)}</table>{"" if recs else C._dim("it holds nothing yet")}<div id="cv-record-view"></div>"""
+
+async def _model_work() -> int:
+    """Model requests working on all the portal's machines now, from each one's kept status answer (Aviary seen: never waits on a machine): warm-ups and requests still waiting left out. A program that says it is busy while this is 0 is waiting on nothing."""
+    looks = [(await C.MACHINES._heard(p, "status", "/control/status"))["value"] or {} for p in C.AV.lib.list("provider") if not p.get("speaks")]
+    return sum(1 for st in looks for j in st.get("requests") or [] if j.get("capability") != "warm" and j.get("phase") != "queued")
 
 STALLED_S = 900   # busy with nothing new for this long: shown as stalled (the program's own messages and batch have not moved)
 

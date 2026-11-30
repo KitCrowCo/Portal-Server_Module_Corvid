@@ -1,7 +1,7 @@
 """voice_lab.py - Lyrebird's lab: say a text with any voice of any machine and hear the takes side by side; hear a recording (the microphone or a file) with any recognizer and see what it made of it; make a voice from a recording. Every take and hearing is kept with the settings that made it, so the same text can be said again with one setting changed.
 Each machine is asked directly (its text_to_speech, speech_to_text, voice_clone_add), with what it lists of itself (GET /info/voice_list) for the choices. Kept per login: Corvid data voice_lab/<login>.json, the sound files beside the conversations' (media._audio_dir, names lab-...).
 Part of Corvid, loaded beside corvid.py (_beside); C is the live view of corvid's globals."""
-import json, time, base64, secrets
+import json, time, base64, asyncio, secrets
 from pathlib import Path
 
 C = None
@@ -10,12 +10,12 @@ KEEP = 60   # takes and hearings shown (older ones stay in the file until delete
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({f"corvid_lab_{k}": [f] for k, f in {"say": _h_say, "hear": _h_hear, "clone": _h_clone, "form": _h_form, "drop": _h_drop, "start": _h_start}.items()})
+    C.IM.scripts.update({f"corvid_lab_{k}": [f] for k, f in {"say": _h_say, "hear": _h_hear, "clone": _h_clone, "form": _h_form, "drop": _h_drop, "start": _h_start, "wake": _h_wake, "wake_state": _h_wake_state, "wake_stop": _h_wake_stop}.items()})
 
 # --- Kept per login ---
 
 def _file(user: str) -> Path: return C.DATA / "voice_lab" / f"""{Path(user).name}.json"""
-def _load(user: str) -> dict: return {"takes": [], "hears": [], "say": {}, "hear": {}, "clone": {}, **(json.loads(f.read_text()) if (f := _file(user)).exists() else {})}
+def _load(user: str) -> dict: return {"takes": [], "hears": [], "say": {}, "hear": {}, "clone": {}, "wake": {}, **(json.loads(f.read_text()) if (f := _file(user)).exists() else {})}
 def _save(user: str, d: dict):
     _file(user).parent.mkdir(parents=True, exist_ok=True)
     _file(user).with_suffix(".tmp").write_text(json.dumps(d))
@@ -41,7 +41,7 @@ def _num(name: str, v, step: str, title: str) -> str: return f"""<input type="nu
 async def p_lab(c) -> str:
     user = C._user(c.request)
     d = _load(user)
-    return f"""<div class="cv-sec"><b>Say</b><div id="cv-lab-say">{_say_form(c.request, d["say"])}</div><div id="cv-lab-takes">{_takes(d)}</div></div><div class="cv-sec"><b>Hear</b><div id="cv-lab-hear">{_hear_form(c.request, d["hear"])}</div><div id="cv-lab-hears">{_hears(d)}</div></div><div class="cv-sec"><b>Make a voice from a recording</b><div id="cv-lab-clone">{_clone_form(c.request, d)}</div></div>{LAB_JS}"""
+    return f"""<div class="cv-sec"><b>Say</b><div id="cv-lab-say">{_say_form(c.request, d["say"])}</div><div id="cv-lab-takes">{_takes(d)}</div></div><div class="cv-sec"><b>Hear</b><div id="cv-lab-hear">{_hear_form(c.request, d["hear"])}</div><div id="cv-lab-hears">{_hears(d)}</div></div><div class="cv-sec"><b>Make a voice from a recording</b><div id="cv-lab-clone">{_clone_form(c.request, d)}</div></div><div class="cv-sec"><b>Train a wake word</b><div id="cv-lab-wake">{await _wake_part(c.request, d["wake"])}</div></div>{LAB_JS}"""
 
 def _say_form(request, f: dict) -> str:
     ms = _machines(request, "text_to_speech")
@@ -86,6 +86,64 @@ def _clone_form(request, d: dict) -> str:
     last, f = _source(d), d["clone"]
     said = (f"""From the take "{C._esc(last["text"][:60])}" ({last.get("secs", "?")} s): its words are known exactly. """ + C._btn("Use the last recording instead", "lab_form", part="clone", take="-") if last.get("take") else f"""From the last recording above ({last.get("duration_s", "?")} s): 3 to 15 s of one clear voice works best; its words are what was heard, corrected by you.""") if last else "Record (or pick a file) under Hear first, or press Voice from this on a take: that sound is what the voice is made from."
     return f"""<form id="cv-lab-clone-f" class="cv-form" onsubmit="return false">{C._dim(said)}<textarea name="text" class="module-input" rows="2" style="width:100%" placeholder="the exact words of the recording">{C._esc(f.get("text") or (last or {}).get("text", ""))}</textarea><div class="row" style="flex-wrap:wrap"><input name="name" class="module-input" placeholder="voice name (letters, digits, - and _)" value=""><label>machine {_sel("pid", [(q["id"], q.get("name") or q["id"]) for q, _ in ms], f.get("pid"))}</label><span class="grow"></span>{C._btn("Make the voice", "lab_clone", include="#cv-lab-clone-f") if last else ""}</div></form>"""
+
+# --- Train a wake word (a machine's wake_train program: openWakeWord from synthetic speech, hours of work there) ---
+
+WAKE_FIELDS = (("n_samples", "spoken examples", "How many times synthetic voices say the phrase (and as many near-misses). More: fewer misses, longer clip making."), ("steps", "training steps", "How long the network trains. More: steadier, longer."), ("layer_size", "network width", "32 is quick to run on any CPU; 64 or 128 tell words apart better and cost more each listen."))
+
+async def _wake_status(p: dict) -> dict:
+    """What the machine's trainer says of its latest run (its own record, kept while the program is stopped)."""
+    try: return await C.PROV.machine(p, "GET", "/info/wake_train_status", timeout=8.0)
+    except C.PROV.ProviderError as e: return {"status": "unknown", "error": C.older(e, "say how its wake word training goes")}
+
+async def _wake_part(request, f: dict) -> str:
+    ms = _machines(request, "wake_train")
+    if not ms: return C._dim("No machine trains wake words yet: install the wake_train program on one with 12 GB or more of memory (Settings > Machines > What each machine runs). It fetches about 15 GB of training data on its first run and takes hours on a CPU.")
+    p = next((q for q, _ in ms if q["id"] == f.get("pid")), ms[0][0])
+    st = await _wake_status(p)
+    dflt, ident = st.get("defaults") or {}, next(iter(C.AV.lib.list("identity")), {})
+    nums = "".join(f"""<label title="{C._esc(hint)}">{C._esc(label)} {_num(k, f.get(k) or dflt.get(k), "1", hint)}</label>""" for k, label, hint in WAKE_FIELDS)
+    form = f"""<form id="cv-lab-wake-f" class="cv-form" onsubmit="return false"><div class="row" style="flex-wrap:wrap"><input name="phrase" class="module-input grow" value="{C._esc(f.get("phrase") or ("hey " + ident.get("name", "").lower()).strip())}" placeholder="the words to wake on, e.g. hey tessa" title="What is said to wake the assistant: two or three syllables or more wake more reliably than one short word"><label>machine {_sel("pid", [(q["id"], q.get("name") or q["id"]) for q, _ in ms], p["id"])}</label></div>
+        <div class="row" style="flex-wrap:wrap"><input name="also" class="module-input grow" value="{C._esc(f.get("also", ""))}" placeholder="other ways to say it, separated by commas (optional)" title="More phrasings that should wake it too"><input name="negatives" class="module-input grow" value="{C._esc(f.get("negatives", ""))}" placeholder="near-misses that must not wake it, separated by commas (optional)" title="Words that sound close (for hey tessa: hey tess, tessa alone, hey vanessa). The trainer also makes its own from the phrase's sounds."></div>
+        <div class="row" style="flex-wrap:wrap">{nums}<label title="Remove what was made for this name before (its clips and model) and make it all again; the shared downloads stay"><input type="checkbox" name="fresh" value="1"> start over</label><span class="grow"></span>{C._btn("Train", "lab_wake", include="#cv-lab-wake-f", title="Starts on that machine and goes on there if this page is closed")}</div></form>"""
+    return f"""{form}<div id="cv-lab-wake-state">{_wake_state_html(p, st)}</div>"""
+
+def _wake_state_html(p: dict, st: dict) -> str:
+    """The latest run on a machine: its step, its last lines (all kept lines, the latest open), where the model was put, and Stop while it runs; asks again every 10 s while it runs."""
+    if st.get("status") in (None, "idle", "stopped") and not st.get("name"): return C._dim(st.get("note") or "Nothing trained on this machine yet.")
+    run, lines = (st.get("running") or st.get("status") == "running") and not st.get("stale"), st.get("lines") or []   # a record kept while the program is stopped (stale) is not a run going on, whatever it last said
+    step = f""" - step {st["step_n"]} of {st["steps_total"]}, {C._esc(st["step"])}""" if st.get("step") else ""
+    took = (st.get("ended") or time.time()) - st["started"] if st.get("started") else 0
+    head = f"""<b>{C._esc(st.get("name", ""))}</b> ({C._esc(st.get("phrase") or "")}) on {C._esc(p.get("name") or p["id"])}: {C._esc(st.get("status", "") + (" (as it last said: its program is not running)" if st.get("stale") else ""))}{step}{f" - {took / 3600:.1f} h" if took > 3600 else f" - {took / 60:.0f} min" if took else ""}"""
+    placed = C._note(f"""Ready on {p.get("name") or p["id"]}: {", ".join(st["placed"])}. Lyrebird can use it there now (Listen to: only after a wake word, then pick it as the Wake word model). For another speech machine: Settings > Models, the wake word, copy it there.""") if st.get("placed") and not run else ""
+    earlier = f"""<details><summary class="cv-dim">{len(lines) - 12} earlier line(s) (the whole log: {C._esc(st.get("log") or "")})</summary><div class="quote-block mono cv-log pre-wrap">{C._esc(chr(10).join(lines[:-12]))}</div></details>""" if len(lines) > 12 else ""
+    out = f"""<div class="row"><span class="grow">{head}</span>{C._btn("Stop", "lab_wake_stop", "ui-btn cv-danger cv-small", pid=p["id"], confirm="Stop the training? What is made so far is kept: Train again carries on from there.") if run else ""}</div>{C._note(st["error"], True) if st.get("error") else ""}{placed}{earlier}<div class="quote-block mono cv-log pre-wrap">{C._esc(chr(10).join(lines[-12:]))}</div>"""
+    return f"""<div {C._act("lab_wake_state", pid=p["id"])} hx-trigger="every 10s">{out}</div>""" if run else out
+
+async def _h_wake(request, payload, imr):
+    """A training started on the chosen machine as background work there: it goes on without this page, and its progress is the machine's own record."""
+    user = C._user(request)
+    d = _load(user)
+    d["wake"] = {k: payload.get(k, "") for k in ("phrase", "also", "negatives", "pid", *(k for k, _, _ in WAKE_FIELDS))}
+    _save(user, d)
+    f, p = d["wake"], C.AV.lib.get("provider", payload["pid"])
+    if not f["phrase"].strip(): return imr.oob(C._note("Write the words to wake on first.", True), "cv-lab-wake-state")
+    split = lambda s: [x.strip() for x in str(s or "").split(",") if x.strip()]
+    body = {"phrase": f["phrase"], "also": split(f["also"]), "negatives": split(f["negatives"]), "fresh": bool(payload.get("fresh")), **{k: int(f[k]) for k, _, _ in WAKE_FIELDS if str(f.get(k) or "").strip()}}
+    try: await C.PROV.machine(p, "POST", "/run/wake_train?background=1", body, timeout=30.0)
+    except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-lab-wake-state")
+    await asyncio.sleep(2.0)   # the program starts and writes its first record
+    return imr.oob(_wake_state_html(p, await _wake_status(p)), "cv-lab-wake-state")
+
+async def _h_wake_state(request, payload, imr):
+    p = C.AV.lib.get("provider", payload["pid"])
+    return imr.oob(_wake_state_html(p, await _wake_status(p)), "cv-lab-wake-state")
+
+async def _h_wake_stop(request, payload, imr):
+    p = C.AV.lib.get("provider", payload["pid"])
+    try: await C.PROV.machine(p, "POST", "/act/wake_train_stop", {}, timeout=60.0)
+    except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), "cv-lab-wake-state")
+    return imr.oob(_wake_state_html(p, await _wake_status(p)), "cv-lab-wake-state")
 
 # --- Intents ---
 

@@ -58,7 +58,11 @@ def _faces() -> list:
     """The faces, in their order. A project whose host face is gone is shown under the face that took over that host's projects ("hosts": [the old host ids])."""
     fs = AV.lib.list("face")
     have, to = {f["id"] for f in fs}, {h: f["id"] for f in fs for h in f.get("hosts", [])}
-    return sorted(({**f, "under": to.get(f["under"], f["under"])} if f.get("under") and f["under"] not in have else f for f in fs), key=lambda f: f.get("order", 50))
+    return sorted((_named({**f, "under": to.get(f["under"], f["under"])} if f.get("under") and f["under"] not in have else f) for f in fs), key=lambda f: f.get("order", 50))
+def _named(f: dict) -> dict:
+    """A face named by an identity ("named_by": the identity's id) shows that identity's name wherever the face's own name stands (its tab, view names, titles, about): an install names its AI once, in the identity, and every word about it follows."""
+    if not (iid := f.get("named_by")) or not AV.lib.has("identity", iid) or not (n := str(AV.lib.get("identity", iid).get("name") or "").strip()) or n == f.get("name"): return f
+    return json.loads(json.dumps(f).replace(json.dumps(f["name"])[1:-1], json.dumps(n)[1:-1]))
 def _host(face_id: str) -> str: return next((f.get("under") for f in _faces() if f["id"] == face_id), None) or face_id   # the face whose tab shows this one: its host for a project, else itself
 DESIGN = {"id": "design", "name": "Design", "left": [{"panel": "flow", "part": "list", "title": "Pipelines"}], "main": [{"panel": "flow", "part": "picture"}], "right": [{"panel": "flow", "part": "step", "title": "Step"}]}   # the view every project has: tools left, the picture as the workspace, the picked step right
 
