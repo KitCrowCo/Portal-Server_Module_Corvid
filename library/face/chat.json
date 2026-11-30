@@ -44,6 +44,10 @@
      "title": "This conversation"
     },
     {
+     "panel": "blocks",
+     "title": "Context blocks (by level, in order)"
+    },
+    {
      "panel": "roles",
      "title": "Who answers here"
     }

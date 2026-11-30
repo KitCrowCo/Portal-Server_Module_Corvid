@@ -24,7 +24,7 @@ async def now(pl_id: str, role: str, need: dict, owner: str, profiles: list) -> 
 def line(got: dict) -> str:
     """One placement in words: what, where, and why that one."""
     if got.get("pending"): return """<span class="chip">being placed ...</span>"""
-    if got.get("error"): return f"""<span class="cv-bad" title="{C._esc(got["error"])}">nothing can do it now (hover: why)</span> <span class="cv-dim">{C._esc(got.get("age", ""))}</span>"""
+    if got.get("error"): return f"""<span class="cv-bad">nothing can do it now</span> <span class="cv-dim">{C._esc(got.get("age", ""))}</span>{C._long(got["error"], label="why")}"""   # why, in full, folded under it
     p = C.AV.lib.get("provider", got["provider"]) if C.AV.lib.has("provider", got["provider"]) else {"name": got["provider"]}
     why = ", ".join(x for x in ("already running" if got.get("running") else "", f"""{got["speed"]:.1f} t/s measured or estimated""" if got.get("speed") else "", f"""{got["fit_count"]} fit, of {len(got.get("chosen_from") or [])} able""" if got.get("chosen_from") else "", "set as the default" if got.get("default") else "placed: no default") if x)
     return f"""<b class="mono">{C._esc(got["asset"])}</b> on {C._esc(p.get("name") or got["provider"])} <span class="cv-dim">({C._esc(why)})</span>{f'<div class="cv-dim">{C._esc(got["will"])}</div>' if got.get("will") else ""}{f'<div class="cv-dim">placed {C._esc(got["age"])}</div>' if got.get("age") not in (None, "now") else ""}"""   # will: what the machine says it would do for it now (load it, make way, wait), from its own plan
@@ -32,6 +32,19 @@ def line(got: dict) -> str:
 def default_text(got: dict) -> str:
     d = got.get("default") or []
     return "; ".join((x.get("asset") or ("any of " + ("everything" if x.get("pool") == "*" else "the pool " + x.get("pool", "?")))) + (" when " + x["when"] if x.get("when") else "") for x in d) if d else "-"
+
+def default_state(got: dict) -> tuple:
+    """(chip class, word, why) for a need's default: red - none set; yellow - set, but not ready now (not offered, its machine not reached, it would have to load or wait, or a later line was used); green - set, and what placement takes now is it, ready."""
+    if not got.get("default"): return "cv-bad", "no default", "Nothing is set: each run places it over everything that can do it."
+    if got.get("pending"): return "", "being checked", ""
+    if got.get("error"): return "cv-mid", "set, not ready", got["error"]
+    if got.get("passed"): return "cv-mid", "set, not ready", "; ".join(f"""{x["asset"] or "a line"}: {x["why"]}""" for x in got["passed"])
+    if got.get("fits") == "yes" or got.get("running"): return "cv-ok", "ready", got.get("will") or "it fits as things stand"
+    return "cv-mid", "set, not ready", got.get("will") or str(got.get("fits", ""))
+
+def default_chip(got: dict) -> str:
+    k, w, why = default_state(got)
+    return f"""<span class="chip {k}" title="{C._esc(why)}">{w}</span>{C._long(why, label="why") if k == "cv-mid" else ""}"""   # not ready: why, in full, folded under the chip
 
 # --- Panel ---
 
@@ -45,7 +58,7 @@ async def p_needs(c) -> str:
     def row(pl, r, need, g, first):
         name = f"""<td rowspan="{len(pl["roles"])}"><b>{C._esc(pl.get("name") or pl["id"])}</b><br><span class="cv-dim mono">{C._esc(pl["id"])}</span></td>""" if first else ""
         change = C._btn("Change", "need_edit", "ui-btn cv-small", face=c.face["id"], role=r, profile=profiles[0], title="Set or clear what this need uses first (a model, a pool, or nothing: placed). The default belongs to the need's name, so every pipeline naming it uses it.") if C._admin(c.request) else ""
-        return f"""<tr>{name}<td><b>{C._esc(r)}</b><br><span class="cv-dim">{C._esc(need.get("about", ""))}</span></td><td class="mono">{C._esc(", ".join(need.get("needs") or []) or "-")}</td><td>{line(g)}</td><td><span class="cv-dim">{C._esc(default_text(g))}</span> {change}</td></tr>"""
+        return f"""<tr>{name}<td><b>{C._esc(r)}</b><br><span class="cv-dim">{C._esc(need.get("about", ""))}</span></td><td class="mono">{C._esc(", ".join(need.get("needs") or []) or "-")}</td><td>{line(g)}</td><td>{default_chip(g)} <span class="cv-dim">{C._esc(default_text(g))}</span> {change}</td></tr>"""
     seen, body, group = set(), "", None
     for (pl, r, need), g in zip(rows, got):
         if pl.get("group", "") != group:

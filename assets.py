@@ -118,13 +118,15 @@ async def _asset_pick(c, cap: str):
     p, name = next((p, n) for p, n in have if p["id"] + "|" + n == cur)
     return p, name, C._tab_row("cv-asset-tabs", c.host, [(n, p2["id"] + "|" + n == cur, {"asset": p2["id"] + "|" + n}) for p2, n in have])
 
-def _program_btns(c, p: dict, name: str) -> str:
+def _program_btns(c, p: dict, name: str, status: dict = None) -> str:
     """The panel's ways to steer the program behind an asset, from its data: "cancel" and "retry" (capabilities: stop its work on what was added, take up what failed again), "clear" (a capability: empty it and keep it) and "service" (the name of the program on its machine, {asset} filled: stopped at once, or started again, from here)."""
     sp, kw = c.spec, {"face": c.face["id"], "pid": p["id"], "asset": name}
     svc = sp.get("service", "").replace("{asset}", name)
     return "".join(x for x in (
         C._btn("Stop its work", "program", cap=sp["cancel"], title="Asks the program to stop working on what was added; what is half done is marked failed", **kw) if sp.get("cancel") else "",
         C._btn("Take up failed again", "program", cap=sp["retry"], **kw) if sp.get("retry") else "",
+        C._btn("Go on with unfinished", "program", cap=sp["resume"], title="Starts the program's own pass over what it holds: work an earlier run left half done (parsing, analyzing, processing with nothing running) is taken up again, and files waiting are added", **kw) if sp.get("resume") else "",
+        C._btn("Clear its recovery lock", "program", "ui-btn cv-danger", cap=sp["unfence"], confirm=f"{name} locked itself because work died half way (see the red note). Clearing the lock opens it again as it is, possibly half changed. Clear it?", title="Only shown while the program has locked itself: it then refuses every change until this is done", **kw) if sp.get("unfence") and (_dig(status or {}, "fence.recovery_required")) else "",
         C._btn("Empty it", "program", "ui-btn cv-danger", cap=sp["clear"], confirm=f"Remove everything {name} holds, and everything worked out from it? {name} itself stays, with its settings. This cannot be undone.", title="Removes everything it holds and keeps the asset itself", **kw) if sp.get("clear") else "",
         C._btn("Hard stop", "program", "ui-btn cv-danger", svc=svc, verb="kill", confirm="Kill its program at once? Work under way is lost and has to be taken up again.", title="Kills the program on its machine; it starts again with the next work", **kw) if svc else "",
         C._btn("Restart it", "program", svc=svc, verb="restart", **kw) if svc else ""))
@@ -142,7 +144,8 @@ async def p_records(c) -> str:
     """What an asset holds. The panel's own data says how to ask: {"list": capability, "in": the list's field in its answer, "status": capability, "remove": capability, "open": capability answering one record whole ({"text"}), "id": a record's id field, "columns": {heading: field}, "why": the field holding a record's failure reason (shown in full under it)}, and how to steer its program (see _program_btns). Which asset: chosen at the top, among all that offer the list capability."""
     p, name, chips = await _asset_pick(c, c.spec["list"])
     if not p: return chips
-    try: status, found = (await C.PROV.run(p, c.spec["status"], {"model": name}))["result"] if c.spec.get("status") else {}, (await C.PROV.run(p, c.spec["list"], {"model": name, "page_size": 200}))["result"]
+    state = c.tab.get("state", "")   # the records shown: one state only, picked from the counts
+    try: status, found = (await C.PROV.run(p, c.spec["status"], {"model": name}))["result"] if c.spec.get("status") else {}, (await C.PROV.run(p, c.spec["list"], {"model": name, "page_size": 200, **({"status": state} if state else {})}))["result"]
     except C.PROV.ProviderError as e: return f"""{chips}{C._note(str(e), True)}"""
     cols, recs = c.spec["columns"], found.get(c.spec.get("in", "documents"), [])
     waiting = status.get("queued") or []
@@ -160,7 +163,10 @@ async def p_records(c) -> str:
     counts = ("stopped - it starts with the next real work; what it was working on is taken up then | " if status.get("status") == "stopped" else "") + " | ".join(f"{k}: {v}" for k, v in (status.get("counts") or {}).items()) + (" | working on what was added" + (f""": {C._shown(status["doing"])}""" if status.get("doing") else "") + (f" | {_still(status)}" if _still(status) else "") if status.get("busy") else "") + (f""" | {len(status["queued"])} waiting until it is free: """ + ", ".join(C._esc(str(q["capability"]).replace("knowledge_", "")) for q in status["queued"][:6]) if status.get("queued") else "")
     heads = "".join(f"""<th>{C._esc(h)}</th>""" for h in cols)
     held = C._note(f"""{len(waiting)} request(s) wait until the program is free, in this order: """ + "; ".join(f"""{str(q.get("capability", "")).replace("knowledge_", "")}{" of " + str(len(q["body"]["ids"])) + " record(s)" if (q.get("body") or {}).get("ids") else ""}""" for q in waiting) + ". Nothing is lost: each is sent as soon as the program takes it.") if waiting else ""
-    return f"""{chips}{held}<div class="row">{C._dim(C._esc(counts))}<span class="grow"></span>{_program_btns(c, p, name)}</div>{_progress(status)}<table class="cv-tbl"><tr>{heads}<th></th></tr>{"".join(row(d) for d in recs)}</table>{"" if recs else C._dim("it holds nothing yet")}<div id="cv-record-view"></div>"""
+    fence = status.get("fence") or {}
+    locked = C._note(f"""{name} has locked itself ({fence.get("recovery_kind") or "recovery required"}) and refuses every change until the lock is cleared: {fence.get("recovery_message") or "it gives no reason"}""", True) if fence.get("recovery_required") else ""
+    pick = C._tab_row("cv-state-tabs", c.host, [("all", not state, {"state": ""}), *((f"{k}: {v}", state == k, {"state": k}) for k, v in (status.get("counts") or {}).items() if k != "all" and v)]) if status.get("counts") else ""   # each state with documents in it, as a filter of the list below
+    return f"""{chips}{held}{locked}<div class="row">{C._dim(C._esc(counts))}<span class="grow"></span>{_program_btns(c, p, name, status)}</div>{pick}{_progress(status)}<table class="cv-tbl"><tr>{heads}<th></th></tr>{"".join(row(d) for d in recs)}</table>{"" if recs else C._dim("it holds nothing yet")}<div id="cv-record-view"></div>"""
 
 STALLED_S = 900   # busy with nothing new for this long: shown as stalled (the program's own messages and batch have not moved)
 

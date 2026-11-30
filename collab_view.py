@@ -58,7 +58,8 @@ def answer_tags(t: dict) -> dict: return {k: v for k, v in next((m for m in reve
 def cut_refused(t: dict, i: int, user: str) -> str: return "Someone else has spoken in this stream since then: say it again as a new message instead." if is_stream(t["id"]) and any(m.get("with", user) != user for m in t["messages"][i + 1:]) else ""
 
 def with_project(t: dict, user: str, params: dict, inputs: dict) -> dict:
-    """A stream turn's inputs with the project it is about added to its standing instructions ("system"): the project's title, what Tessa is told about it, and the latest messages of the chats Tessa may see there. Other turns, and pipelines without standing instructions, are left as they are."""
+    """A stream turn's inputs with its AI account's reach (pipelines that take one: Chat turn) and the project it is about added to its standing instructions ("system"): the project's title, what Tessa is told about it, and the latest messages of the chats Tessa may see there. Other turns, and pipelines without standing instructions, are left as they are."""
+    if is_stream(t["id"]) and "reach" in params and not inputs.get("reach"): inputs = {**inputs, "reach": t["ai"]}   # a stream answers with its AI account's reach (tools, files) unless the face or conversation names another account, or "none"
     if not (is_stream(t["id"]) and "system" in params and (p := _proj(user, answer_tags(t).get("project", "")))): return inputs
     seen = "".join(_seen_chat(user, t["ai"], p, cid) for cid in chats_of(p))
     return {**inputs, "system": f"""{inputs.get("system", "")}\n\nWhat we are working on now: {p.get("title", "")}\n{p.get("context", "")}{seen}""".strip()}

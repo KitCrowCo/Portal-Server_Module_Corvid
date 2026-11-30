@@ -73,7 +73,10 @@
      "retry": "knowledge_retry",
      "service": "knowledge:{asset}",
      "open": "knowledge_document",
-     "clear": "knowledge_clear"
+     "clear": "knowledge_clear",
+     "why": "error_msg",
+     "resume": "knowledge_resume",
+     "unfence": "knowledge_unfence"
     }
    ]
   },

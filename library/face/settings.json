@@ -20,7 +20,7 @@
     },
     {
      "panel": "needs",
-     "title": "What each pipeline needs, and what would do it now",
+     "title": "What each pipeline needs, what would do it now, and its default (Change)",
      "profile": "default"
     },
     {
@@ -58,8 +58,16 @@
    "name": "Users and scopes",
    "main": [
     {
+     "panel": "reach",
+     "title": "What AI may reach (by account): files, tools, its own space, projects, sub-agents"
+    },
+    {
      "panel": "scopes",
      "title": "Who may do what - people and AI alike"
+    },
+    {
+     "panel": "limits",
+     "title": "What runs may do beyond the default (the owner's limits)"
     }
    ]
   },
@@ -112,33 +120,6 @@
     {
      "panel": "fits",
      "title": "What fits where (asked per machine)"
-    }
-   ]
-  },
-  {
-   "id": "tbd",
-   "name": "To be deleted",
-   "main": [
-    {
-     "panel": "assets",
-     "title": "Routes a machine uses to pass work on (made by the portal when work is placed elsewhere; nothing to set up)",
-     "kind": "source"
-    },
-    {
-     "panel": "bindings",
-     "title": "Defaults (optional): what a need should use first",
-     "profile": "default"
-    },
-    {
-     "panel": "limits",
-     "title": "Limits"
-    }
-   ],
-   "right": [
-    {
-     "panel": "guide",
-     "title": "Getting it to work",
-     "profile": "default"
     }
    ]
   }

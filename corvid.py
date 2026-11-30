@@ -26,7 +26,7 @@ def _beside(name: str):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
-BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf", "resources_view", "needs_view", "prompts_view", "loading_view", "status_view", "flow_view", "report_view", "watch_view", "members_view", "trace_view", "catalog_view", "spread_view", "scopes_view", "collab_view", "sent_view", "voice_lab")}   # media: gallery and voice; assets: what providers hold (assets, records, graph); machines: each provider's programs, services, locations and own code; figures: what runs measured (chart, usage); shelf: providers, bindings, guide, limits and the library; watch_view: dashboards of views tied to a run's keys; collab_view: an AI account's one stream and the collab projects set before it; sent_view: what the model was sent with the latest answer; voice_lab: Lyrebird's lab (say, hear, make a voice)
+BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf", "resources_view", "needs_view", "prompts_view", "loading_view", "status_view", "flow_view", "report_view", "watch_view", "members_view", "trace_view", "catalog_view", "spread_view", "scopes_view", "reach_view", "blocks_view", "collab_view", "sent_view", "voice_lab")}   # media: gallery and voice; assets: what providers hold (assets, records, graph); machines: each provider's programs, services, locations and own code; figures: what runs measured (chart, usage); shelf: providers, bindings, guide, limits and the library; watch_view: dashboards of views tied to a run's keys; collab_view: an AI account's one stream and the collab projects set before it; sent_view: what the model was sent with the latest answer; voice_lab: Lyrebird's lab (say, hear, make a voice)
 MEDIA, ASSETS, MACHINES, FIGURES, SHELF, COLLAB = BESIDE["media"], BESIDE["assets"], BESIDE["machines"], BESIDE["figures"], BESIDE["shelf"], BESIDE["collab_view"]
 
 # --- Parts ---
@@ -43,7 +43,7 @@ def _changed(imr, *tags):
 def _note_oob(text: str, bad: bool = True) -> str: return f"""<div id="cv-msg" hx-swap-oob="innerHTML">{_note(text, bad)}</div>"""   # a note pushed to the page while nothing asked for it
 def _note(text: str, bad: bool = False) -> str: return f"""<div class="{"cv-err" if bad else "cv-note"}">{_esc(text)}</div>"""
 def _shown(v) -> str: return "" if v is None else v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
-def _long(v, n: int = 160) -> str: return _esc(t) if len(t := _shown(v)) <= n else f"""<details class="cv-long"><summary>{_esc(t[:n])} ...</summary><div class="pre-wrap">{_esc(t)}</div></details>"""   # escaped text shown whole: past n characters its start, with the whole of it folded under (nothing shown to a person is cut away)
+def _long(v, n: int = 160, label: str = "") -> str: return _esc(t) if len(t := _shown(v)) <= n and not label else f"""<details class="cv-long"><summary>{_esc(label) if label else _esc(t[:n]) + " ..."}</summary><div class="pre-wrap">{_esc(t)}</div></details>"""   # escaped text shown whole: past n characters its start (or a label), with the whole of it folded under (nothing shown to a person is cut away)
 def _elid(s: str) -> str: return re.sub(r"[^\w-]", "_", s)   # a name made fit for an element id
 def _slug(s: str, case: bool = False) -> str: return re.sub(r"[^\w.-]", "", re.sub(r"[\s-]+", "-", s.strip() if case else s.strip().lower()))   # case: capitals kept (a kind that says "keep_case")
 def _when(t) -> str: return time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else ""
@@ -269,7 +269,9 @@ def _run_list(request, face: dict, key: str) -> str:
 
 async def p_runs(c) -> str:
     plans = "".join(f"""<div class="list-row"><div class="row"><b class="grow">{_esc(pl.get("name") or pl["id"])}</b>{_btn("Set up", "run_form", face=c.face["id"], id=pl["id"], key=c.key)}</div><div class="cv-dim">{_esc(pl.get("objective", ""))[:170]}</div></div>""" for pl in AV.lib.list("pipeline") if (not c.spec.get("groups") or pl.get("group") in c.spec["groups"]) and (not c.spec.get("pipelines") or pl["id"] in c.spec["pipelines"]))   # a runs panel offers the pipelines of its groups, or those it names
-    return f"""{_dim("A pipeline says what is to be done; Aviary decides how, with what is free. A run goes on when this page is closed.")}{plans or _no_pipelines()}<div id="cv-run-form"></div>{_run_list(c.request, c.face, c.key)}"""
+    part = c.spec.get("part", "")   # "setup": the pipelines and the form that starts one; "list": the runs; none: both
+    setup = f"""{_dim("A pipeline says what is to be done; Aviary decides how, with what is free. A run goes on when this page is closed.")}{plans or _no_pipelines()}<div id="cv-run-form"></div>""" if part != "list" else ""
+    return setup + (_run_list(c.request, c.face, c.key) if part != "setup" else "")
 
 def _run_spec(payload: dict) -> dict: return _spec(AV.lib.get("face", payload["face"]), payload["key"]) if payload.get("key") else {}
 
@@ -623,7 +625,7 @@ async def _h_param_save(request, payload, imr):
         conv["inputs"] = {**conv.get("inputs", {}), **vals}   # conv is the panel's own entry inside face, so the face now carries the values
         AV.lib.save("face", {k: v for k, v in face.items() if k not in ("modified", "by")}, by=user)
     kept = {} if payload.get("clear") or payload.get("to_face") else {k: v for k, v in vals.items() if v != _base(conv, t).get(k, params[k].get("default"))}
-    _talk_save(user, {**t, "inputs": kept})
+    _talk_save(user, {**t, "inputs": {**{k: v for k, v in t.get("inputs", {}).items() if k not in params}, **kept}})   # values this form does not show (context blocks, set in their own panel) are kept
     if payload.get("auto"): return imr.oob(_dim(_esc(_set_here(kept, params))), "cv-param-said")   # a changed field: kept at once, the form left as it is (focus and what is open stay)
     state = _tabs(await TM._load(request))
     return imr.oob(await _region(request, state, "right"), "cv-right")
@@ -830,7 +832,7 @@ async def _h_msg_delete(request, payload, imr):
             await _shown_everywhere(t, user)
     return imr.oob("", f"""cm-msg-{payload["id"]}""", swap="delete")
 
-PANELS = {"voice_lab": BESIDE["voice_lab"].p_lab, "needs": BESIDE["needs_view"].p_needs, "status": BESIDE["status_view"].p_status, "loading": BESIDE["loading_view"].p_loading, "prompts": BESIDE["prompts_view"].p_prompts, "prompt": BESIDE["prompts_view"].p_prompt, "make": BESIDE["prompts_view"].p_make, "latest": BESIDE["prompts_view"].p_latest, "progress": BESIDE["prompts_view"].p_progress, "providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "speech": MEDIA.p_speech, "models": BESIDE["resources_view"].p_models, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources, "flow": BESIDE["flow_view"].p_flow, "report": BESIDE["report_view"].p_report, "watch": BESIDE["watch_view"].p_watch, "member": BESIDE["members_view"].p_member, "trace": BESIDE["trace_view"].p_trace, "catalog": BESIDE["catalog_view"].p_catalog, "spread": BESIDE["spread_view"].p_spread, "scopes": BESIDE["scopes_view"].p_scopes, "stream": COLLAB.p_stream, "projects": COLLAB.p_projects, "workspace": COLLAB.p_workspace}
+PANELS = {"voice_lab": BESIDE["voice_lab"].p_lab, "needs": BESIDE["needs_view"].p_needs, "status": BESIDE["status_view"].p_status, "loading": BESIDE["loading_view"].p_loading, "prompts": BESIDE["prompts_view"].p_prompts, "prompt": BESIDE["prompts_view"].p_prompt, "make": BESIDE["prompts_view"].p_make, "latest": BESIDE["prompts_view"].p_latest, "progress": BESIDE["prompts_view"].p_progress, "providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "speech": MEDIA.p_speech, "models": BESIDE["resources_view"].p_models, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources, "flow": BESIDE["flow_view"].p_flow, "report": BESIDE["report_view"].p_report, "watch": BESIDE["watch_view"].p_watch, "member": BESIDE["members_view"].p_member, "trace": BESIDE["trace_view"].p_trace, "catalog": BESIDE["catalog_view"].p_catalog, "spread": BESIDE["spread_view"].p_spread, "scopes": BESIDE["scopes_view"].p_scopes, "reach": BESIDE["reach_view"].p_reach, "blocks": BESIDE["blocks_view"].p_blocks, "stream": COLLAB.p_stream, "projects": COLLAB.p_projects, "workspace": COLLAB.p_workspace}
 
 # --- The face shell: faces are tabs; the active one's panels fill the workspace and the two side toolbars ---
 
@@ -881,7 +883,8 @@ async def _region(request, state: dict, region: str, msg: str = "") -> str:
     if region == "main" and len(parts) == 1 and parts[0][0]["panel"] == "conversation": return f"""<div class="row"><div class="grow">{bar}</div>{help_}</div>{parts[0][1]}"""   # a conversation alone fills the workspace
     body = "".join(_sec(spec.get("title", ""), html_) for spec, html_ in parts)
     top = f"""<div class="row">{_dim(_esc(face.get("about", "")))}<span class="grow"></span>{help_}<button type="button" class="ui-btn cv-small" title="Ask again for every part of this page that shows changing things (machines, pools, runs), without redrawing the rest" onpointerdown="cvChanged(['*'])">&#x21BB;</button></div><div id="cv-msg">{msg}</div><div id="cv-modal"></div><div id="cv-sig" style="display:none"></div>""" if region == "main" else ""   # cv-modal: a window opened over the workspace (UI.modal); redrawing the workspace closes it
-    return f"""{bar}<div class="scroll-pane cv">{top}{body}{"<div id='cv-run-view'></div>" if region == "right" else ""}</div>"""
+    view_here = region == lay.get("run_view", "right")   # where an opened run is shown: the right toolbar, or the workspace for a view that says "run_view": "main" (the run is the work there)
+    return f"""{bar}<div class="scroll-pane cv">{top}{"<div id='cv-run-view'></div>" if view_here and region == "main" else ""}{body}{"<div id='cv-run-view'></div>" if view_here and region != "main" else ""}</div>"""
 
 async def _tab_content(request, state: dict):
     state = _tabs(state)

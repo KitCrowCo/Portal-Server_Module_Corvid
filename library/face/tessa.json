@@ -34,6 +34,10 @@
      }
     },
     {
+     "panel": "blocks",
+     "title": "Context blocks for Tessa's stream (by level, in order)"
+    },
+    {
      "panel": "trace",
      "title": "Its work now: steps, tasks handed on, rounds"
     }
@@ -50,6 +54,10 @@
       "identity",
       "mode"
      ]
+    },
+    {
+     "panel": "reach",
+     "title": "What Tessa may reach (its account; Settings > Users and scopes holds the same)"
     },
     {
      "panel": "params",
@@ -101,16 +109,33 @@
    "main": [
     {
      "panel": "runs",
-     "title": "Agents: tasks worked with tools until finished; what they propose waits for review",
+     "title": "Agents: runs now and before - open one to follow it here",
      "pipelines": [
       "agent_task",
       "agent_turn",
       "web_research"
      ],
-     "show": {}
+     "show": {},
+     "part": "list"
     }
    ],
    "right": [
+    {
+     "panel": "runs",
+     "pipelines": [
+      "agent_task",
+      "agent_turn",
+      "web_research"
+     ],
+     "show": {},
+     "part": "setup",
+     "title": "Set up an agent run"
+    },
+    {
+     "panel": "reach",
+     "of": "agents",
+     "title": "AI members: who each is, and what it may reach of its account's"
+    },
     {
      "panel": "review",
      "title": "Proposed changes to review"
@@ -123,7 +148,8 @@
       "mode"
      ]
     }
-   ]
+   ],
+   "run_view": "main"
   }
  ]
 }
