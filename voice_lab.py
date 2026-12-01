@@ -6,11 +6,13 @@ from pathlib import Path
 
 C = None
 KEEP = 60   # takes and hearings shown (older ones stay in the file until deleted)
+F5_KEYS = ("f5_nfe_step", "f5_cfg_strength", "f5_speed", "f5_piece", "f5_seed")   # Lab > Say fields sent as the request's "clone" settings (F5-TTS voices)
+SAYING: dict = {}   # take id -> the task saying it now (kept here so it is not collected); a take left "pending" outside it was cut off by a restart
 
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({f"corvid_lab_{k}": [f] for k, f in {"say": _h_say, "hear": _h_hear, "clone": _h_clone, "form": _h_form, "drop": _h_drop, "start": _h_start, "wake": _h_wake, "wake_state": _h_wake_state, "wake_stop": _h_wake_stop}.items()})
+    C.IM.scripts.update({f"corvid_lab_{k}": [f] for k, f in {"say": _h_say, "hear": _h_hear, "clone": _h_clone, "form": _h_form, "drop": _h_drop, "start": _h_start, "wake": _h_wake, "wake_state": _h_wake_state, "wake_stop": _h_wake_stop, "takes": _h_takes}.items()})
 
 # --- Kept per login ---
 
@@ -49,17 +51,23 @@ def _say_form(request, f: dict) -> str:
     p, assets = next(((p, a) for p, a in ms if p["id"] == f.get("pid")), ms[0])
     v = _voices(p)
     note = f"""<div class="row cv-dim"><span class="grow">{C._esc(v.get("note") or "This machine has not listed its voices yet.")}</span>{C._btn("Start its speech program", "lab_start", pid=p["id"])}</div>""" if not v.get("installed") else ""
-    voices = [("", f"""(its default{": " + v["default"] if v.get("default") else ""})"""), *((x, x) for x in v.get("installed", []))]
+    voices = [("", f"""(its default{": " + v["default"] if v.get("default") else ""})"""), *((x, x) for x in v.get("installed", [])), *((a["name"], f"""{a["name"]} (voice program)""") for a in assets if ":" in a["name"] and a["name"] not in v.get("installed", []))]   # a voice offered as its own asset (qwen3:<clone>) is listed even when the machine's voice list comes from another speech program
     change = C._act("lab_form", part="say", include="#cv-lab-say-f") + ' hx-trigger="change"'
+    f5 = f"""<div class="row" style="flex-wrap:wrap"><span class="cv-dim">F5 voice (empty: the voice's own settings.json, else the default):</span><label>steps {_num("f5_nfe_step", f.get("f5_nfe_step"), "1", "nfe_step: 32 by default; 16 about twice as fast, slightly rougher")}</label><label>follow the sample {_num("f5_cfg_strength", f.get("f5_cfg_strength"), "0.1", "cfg_strength: 2 by default; higher keeps closer to the sample's voice, too high sounds strained")}</label><label>pace {_num("f5_speed", f.get("f5_speed"), "0.05", "speed: 1 as the sample; above 1 quicker")}</label><label>reference piece {_num("f5_piece", f.get("f5_piece"), "1", "A reference over 12 s is cut once into pieces of at most 12 s (in the voice's f5 folder; each piece's words can be corrected there by hand). Empty: the longest piece. Each take says which piece and words it used.")}</label><label>seed {_num("f5_seed", f.get("f5_seed"), "1", "The same seed with the same settings says it the same way again; empty: a new way each time")}</label></div>""" if ((f.get("voice_id") or "").strip() or f.get("voice") or "").startswith("clone:") else ""   # F5-TTS levers, shown for its voices
     return f"""<form id="cv-lab-say-f" class="cv-form" onsubmit="return false"><textarea name="text" class="module-input" rows="3" style="width:100%" placeholder="what to say">{C._esc(f.get("text", ""))}</textarea>
-        <div class="row" style="flex-wrap:wrap"><label>machine {_sel("pid", [(q["id"], q.get("name") or q["id"]) for q, _ in ms], p["id"], change)}</label><label>model {_sel("model", [(a["name"], a["name"]) for a in assets], f.get("model"))}</label><label>voice {_sel("voice", voices, f.get("voice"))}</label><input name="voice_id" class="module-input" value="{C._esc(f.get("voice_id", ""))}" placeholder="or a voice id" title="Any voice the machine has, typed (engine:name, e.g. kokoro:zf_xiaoxiao, qwen3:sky); used instead of the choice"></div>
-        <div class="row" style="flex-wrap:wrap"><label>language {_sel("language", _langs(), f.get("language", ""))}</label><label>slower (1 = as made) {_num("length_scale", f.get("length_scale"), "0.05", "Above 1 slower, below 1 quicker; empty: the voice's own pace. Some voices refuse it (they say so).")}</label><span class="grow"></span>{C._btn("Say", "lab_say", include="#cv-lab-say-f")}</div>{note}</form>"""
+        <div class="row" style="flex-wrap:wrap"><label>machine {_sel("pid", [(q["id"], q.get("name") or q["id"]) for q, _ in ms], p["id"], change)}</label><label>model {_sel("model", [(a["name"], a["name"]) for a in assets], f.get("model"))}</label><label>voice {_sel("voice", voices, f.get("voice"), change)}</label><input name="voice_id" class="module-input" value="{C._esc(f.get("voice_id", ""))}" placeholder="or a voice id" title="Any voice the machine has, typed (engine:name, e.g. kokoro:zf_xiaoxiao, qwen3:sky); used instead of the choice"></div>
+        <div class="row" style="flex-wrap:wrap"><label>language {_sel("language", _langs(), f.get("language", ""))}</label><label>slower (1 = as made) {_num("length_scale", f.get("length_scale"), "0.05", "Above 1 slower, below 1 quicker; empty: the voice's own pace. Some voices refuse it (they say so).")}</label><span class="grow"></span>{C._btn("Say", "lab_say", include="#cv-lab-say-f")}</div>{f5}{note}</form>"""
 
 def _player(name: str) -> str: return f"""<audio controls preload="none" src="{C._P}/audio/{C._esc(name)}"></audio>"""
 
+def _took(k: dict) -> str:
+    if not k.get("pending"): return f"""{k.get("secs", "?")} s of sound in {k.get("took", "?")} s"""
+    return f"""saying for {round(time.time() - k.get("started", time.time()))} s""" if k["id"] in SAYING else "stopped: the portal restarted while it was being said"
+
 def _takes(d: dict) -> str:
-    rows = "".join(f"""<div class="list-row"><div class="row" style="flex-wrap:wrap">{_player(k["file"]) if k.get("file") else ""}<span class="grow cv-dim">{C._esc(k.get("voice") or "its default")} {C._esc(k.get("language") or "")} {"slower " + C._esc(str(k["length_scale"])) if k.get("length_scale") not in (None, "") else ""} on {C._esc(k.get("machine", ""))} - {k.get("secs", "?")} s of sound in {k.get("took", "?")} s</span>{C._btn("Again", "lab_say", again=k["id"], title="Say it again with exactly these settings")}{C._btn("Into the form", "lab_form", part="say", take=k["id"], title="Put this take's text and settings in the form, to change one thing")}{C._btn("Voice from this", "lab_form", part="clone", take=k["id"], title="Make a voice from this take (its words are known exactly): e.g. an English voice's take, made into a clone that then speaks Chinese in the same voice") if k.get("file") else ""}{C._btn("&#x2715;", "lab_drop", "ui-btn cv-small", kind="takes", id=k["id"], title="Delete this take and its sound file")}</div><div class="pre-wrap">{C._esc(k["text"])}</div>{C._note(C._esc(k["error"]), True) if k.get("error") else ""}</div>""" for k in d["takes"][:KEEP])
-    return rows or C._dim("Takes appear here, newest first, each with what made it.")
+    live = any(k.get("pending") and k["id"] in SAYING for k in d["takes"][:KEEP])
+    rows = "".join(f"""<div class="list-row"><div class="row" style="flex-wrap:wrap">{_player(k["file"]) if k.get("file") else ""}<span class="grow cv-dim">{C._esc(k.get("voice") or "its default")} {C._esc(k.get("language") or "")} {"slower " + C._esc(str(k["length_scale"])) if k.get("length_scale") not in (None, "") else ""} on {C._esc(k.get("machine", ""))}{" (" + C._esc(k["device"]) + ")" if k.get("device") else ""} - {_took(k)}</span>{C._btn("Again", "lab_say", again=k["id"], title="Say it again with exactly these settings")}{C._btn("Into the form", "lab_form", part="say", take=k["id"], title="Put this take's text and settings in the form, to change one thing")}{C._btn("Voice from this", "lab_form", part="clone", take=k["id"], title="Make a voice from this take (its words are known exactly): e.g. an English voice's take, made into a clone that then speaks Chinese in the same voice") if k.get("file") else ""}{C._btn("&#x2715;", "lab_drop", "ui-btn cv-small", kind="takes", id=k["id"], title="Delete this take and its sound file")}</div><div class="pre-wrap">{C._esc(k["text"])}</div>{C._dim(C._esc(k["timing"])) if k.get("timing") else ""}{C._note(C._esc(k["error"]), True) if k.get("error") else ""}</div>""" for k in d["takes"][:KEEP])
+    return (f"""<div {C._act("lab_takes")} hx-trigger="every 2s">{rows}</div>""" if live else rows) or C._dim("Takes appear here, newest first, each with what made it.")   # asked again every 2 s while a take is being said
 
 def _hear_form(request, f: dict) -> str:
     ms = _machines(request, "speech_to_text")
@@ -152,7 +160,7 @@ async def _h_form(request, payload, imr):
     user, part = C._user(request), payload["part"]
     d = _load(user)
     if part == "clone": d["clone"] = {**d["clone"], "take": payload.get("take") if payload.get("take") != "-" else "", "text": next((k["text"] for k in d["takes"] if k["id"] == payload.get("take")), "")}
-    elif payload.get("take"): d["say"] = {k: v for k, v in next(k for k in d["takes"] if k["id"] == payload["take"]).items() if k in ("text", "pid", "model", "voice", "voice_id", "language", "length_scale")}
+    elif payload.get("take"): d["say"] = {k: v for k, v in next(k for k in d["takes"] if k["id"] == payload["take"]).items() if k in ("text", "pid", "model", "voice", "voice_id", "language", "length_scale", *F5_KEYS)}
     else: d[part] = {**d[part], **{k: v for k, v in payload.items() if k not in ("type", "branch", "lvl", "part")}}
     _save(user, d)
     return imr.oob(_say_form(request, d["say"]) if part == "say" else _hear_form(request, d["hear"]) if part == "hear" else _clone_form(request, d), f"cv-lab-{part}")
@@ -171,20 +179,32 @@ async def _h_say(request, payload, imr):
     """A take: the text said with the form's settings (or exactly those of take "again"), kept with them."""
     user = C._user(request)
     d = _load(user)
-    f = {k: v for k, v in next(k for k in d["takes"] if k["id"] == payload["again"]).items()} if payload.get("again") else {k: payload.get(k, "") for k in ("text", "pid", "model", "voice", "voice_id", "language", "length_scale")}
+    f = {k: v for k, v in next(k for k in d["takes"] if k["id"] == payload["again"]).items()} if payload.get("again") else {k: payload.get(k, "") for k in ("text", "pid", "model", "voice", "voice_id", "language", "length_scale", *F5_KEYS)}
     if not payload.get("again"): d["say"] = f
     if not str(f.get("text", "")).strip(): return imr.oob(C._note("Write what to say first.", True), "cv-lab-takes")
     p, kid, t0 = C.AV.lib.get("provider", f["pid"]), _id(), time.time()
     voice = (f.get("voice_id") or "").strip() or f.get("voice") or ""
-    body = {k: v for k, v in {"text": f["text"], "model": f.get("model"), "voice": voice, "language": f.get("language"), "length_scale": float(f["length_scale"]) if f.get("length_scale") not in (None, "") else None}.items() if v not in (None, "")}
-    take = {"id": kid, **{k: f.get(k) for k in ("text", "pid", "model", "voice", "voice_id", "language", "length_scale")}, "voice": voice, "machine": p.get("name") or p["id"]}
-    try:
-        r = (await C.PROV.run(p, "text_to_speech", body))["result"] or {}
-        take.update(file=Path(C.MEDIA._keep_audio(user, f"lab-say-{kid}.{r.get('format') or 'wav'}", r["audio_b64"])).name, secs=r.get("duration_s"), took=round(time.time() - t0, 1))
-    except (KeyError, C.PROV.ProviderError) as e: take.update(error=str(e), took=round(time.time() - t0, 1))
+    named = {a["name"] for q, assets in _machines(request, "text_to_speech") if q["id"] == p["id"] for a in assets}
+    body = {k: v for k, v in {"text": f["text"], "model": voice if voice in named else f.get("model"), "voice": voice, "language": f.get("language"), "length_scale": float(f["length_scale"]) if f.get("length_scale") not in (None, "") else None, "clone": {k[3:]: float(f[k]) for k in F5_KEYS if str(f.get(k) or "").strip()} or None}.items() if v not in (None, "")}
+    take = {"id": kid, **{k: f.get(k) for k in ("text", "pid", "model", "voice", "voice_id", "language", "length_scale", *F5_KEYS)}, "voice": voice, "machine": p.get("name") or p["id"], "pending": True, "started": t0}
     d["takes"].insert(0, take)
     _save(user, d)
+    SAYING[kid] = asyncio.create_task(_say(user, p, body, kid, t0))   # shown at once as being said; the row fills when the machine answers
     return imr.oob(_takes(d), "cv-lab-takes")
+
+async def _say(user: str, p: dict, body: dict, kid: str, t0: float):
+    """One take said by the machine, written into the login's takes when it answers (or fails)."""
+    try:
+        r = (await C.PROV.run(p, "text_to_speech", body))["result"] or {}
+        got = {"file": Path(C.MEDIA._keep_audio(user, f"lab-say-{kid}.{r.get('format') or 'wav'}", r["audio_b64"])).name, "secs": r.get("duration_s"), "device": r.get("device") or "", "timing": "; ".join(x for x in (r.get("timing"), r.get("note")) if x)}
+    except Exception as e: got = {"error": f"{type(e).__name__}: {e}"}   # any failure ends the take with its message: a take never stays "being said"
+    d = _load(user)   # read again: other takes may have been added or deleted meanwhile
+    for k in d["takes"]:
+        if k["id"] == kid: k.update(got, took=round(time.time() - t0, 1)); k.pop("pending", None)
+    _save(user, d)
+    SAYING.pop(kid, None)   # after the save, so a poll in between still sees it as being said
+
+async def _h_takes(request, payload, imr): return imr.oob(_takes(_load(C._user(request))), "cv-lab-takes")
 
 async def _h_hear(request, payload, imr):
     """A hearing: a new recording ("audio_b64", WAV from the page), or the last one again ("again"), with the form's settings - by its recognizer, or by every recognizer of that machine ("every")."""

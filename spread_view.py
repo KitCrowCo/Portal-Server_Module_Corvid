@@ -61,7 +61,12 @@ def _state(n: str, v: dict) -> tuple:
     if not pool: return ("made on this machine only, not one of the portal's pools", False)
     return ("current", True) if v.get("portal") == _version(pool) else ("an older copy: Send again", False)
 
-def _member_row(c: dict) -> str: return f"""<div class="row cv-dim"><span class="mono grow">{C._esc(c["model"])}</span><span>{c["here"]} now, takes {c["slots"]}{" (as that machine serves it)" if c.get("auto") else ""}{"" if c["enabled"] else " (off)"}</span></div>"""
+def _member_row(c: dict) -> str:
+    why = f"""<div class="cv-dim">not more at once: {C._esc(c["why"])}</div>""" if c.get("why") and c.get("auto") else ""   # what that machine found when it last worked out how many fit
+    took = f""", {c["took_s"]} s a request lately""" if c.get("took_s") else ", no request finished there yet"
+    r = c.get("running") or {}
+    run = f"""<div class="cv-dim">running now: {r["slots"]} at once, {r["ctx_each"]} tokens each (started for requests asking {r["window"]})</div>""" if r.get("slots") else ""   # what the server up now was started with, which can differ from what fits: it was started for the request that first needed it
+    return f"""<div class="list-row cv-dim"><div class="row"><span class="mono grow">{C._esc(c["model"])}</span><span>{c["here"]} now, takes {c["slots"]}{" (as many as that machine worked out fit)" if c.get("auto") else " (set in this pool)"}{took}{"" if c["enabled"] else " (off)"}</span></div>{run}{why}</div>"""
 
 def _held_row(face_id: str, p: dict, n: str, v: dict) -> str:
     said, ok = _state(n, v)
@@ -91,11 +96,12 @@ def _model_rows(offers: list, pool: dict) -> str:
     members, slots = pool.get("members") or [], pool.get("slots") or {}
     def machine(name, o, a):
         k, listed = f"""{o["p"]["id"]}|{name}""", a.get("slots") or 1
-        return f"""<span class="row chip" style="cursor:default"><label><input type="checkbox" name="m_{_mid(k)}" value="1" {"checked" if k in members else ""}> {C._esc(_who(o["p"]))}</label><input name="s_{_mid(k)}" type="number" min="1" value="{slots.get(k, "")}" placeholder="{listed}" class="module-select" style="width:3.5em" title="Requests it takes at once. Empty: as that machine serves this model now ({listed}); a number here is what its program serves the model with."></span>"""
+        why = f"""<span class="cv-dim">{listed} fit - not more: {C._esc(a["slots_why"])}</span>""" if a.get("slots_why") else ""   # what the machine found when it last worked out how many fit
+        return f"""<span class="row chip" style="cursor:default"><label><input type="checkbox" name="m_{_mid(k)}" value="1" {"checked" if k in members else ""}> {C._esc(_who(o["p"]))}</label><span class="cv-dim">at once</span><input name="s_{_mid(k)}" type="number" min="1" value="{slots.get(k, "")}" placeholder="{listed}" class="module-select" style="width:3.5em" title="Requests it takes at once. Empty: as that machine serves this model now ({listed}); a number here is what its program serves the model with.">{why}</span>"""
     def one(name, rows):
         caps, every = ", ".join(sorted({x for _, a in rows for x in a.get("capabilities", []) if x in ("chat", "embed")})), f"*|{name}" in members
         on = every or any(f"""{o["p"]["id"]}|{name}""" in members for o, _ in rows)
-        return f"""<details class="list-row cv-pool-model" data-name="{C._esc(name.lower())}" data-caps="{caps}" {"open" if on and not every else ""}><summary class="row"><label class="row" title="Every machine holding this model, a machine that gets it later included (once the pool is sent again)"><input type="checkbox" name="a_{_mid(name)}" value="1" {"checked" if every else ""}> all</label><span class="mono grow">{C._esc(name)}</span><span class="cv-dim">{caps} - {len(rows)} machine(s)</span></summary><div class="row">{C._dim("or only:")}{"".join(machine(name, o, a) for o, a in rows)}</div></details>"""
+        return f"""<details class="list-row cv-pool-model" data-name="{C._esc(name.lower())}" data-caps="{caps}" {"open" if on and not every else ""}><summary class="row"><label class="row" title="Every machine holding this model, a machine that gets it later included (once the pool is sent again)"><input type="checkbox" name="a_{_mid(name)}" value="1" {"checked" if every else ""}> all</label><span class="mono grow">{C._esc(name)}</span><span class="cv-dim">{caps} - {len(rows)} machine(s)</span></summary><div class="row" style="flex-wrap:wrap">{C._dim("machines (tick for only these; the number: requests each takes at once - leave empty and each machine works out how many fit (llama.parallel auto); a number here holds it there):")}{"".join(machine(name, o, a) for o, a in rows)}</div></details>"""
     return "".join(one(n, by[n]) for n in sorted(by, key=str.lower))
 
 _FILTER_JS = """<script>window.cvPoolFilter = window.cvPoolFilter || function(f){var t=(f.querySelector('[name=find]').value||'').toLowerCase(), c=f.querySelector('[name=cap]').value, on=f.querySelector('[name=ticked]').checked; f.querySelectorAll('.cv-pool-model').forEach(function(d){var tick=!!d.querySelector('input[type=checkbox]:checked'); d.style.display=(d.dataset.name.indexOf(t)>=0 && (!c || d.dataset.caps.indexOf(c)>=0) && (!on || tick)) ? '' : 'none';});};</script>"""
