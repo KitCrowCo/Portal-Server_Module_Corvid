@@ -67,6 +67,10 @@
     {
      "panel": "roles",
      "title": "Who answers for it"
+    },
+    {
+     "panel": "learning",
+     "title": "What Tessa learns from: examples for her own adapter"
     }
    ],
    "right": [

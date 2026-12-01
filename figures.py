@@ -164,18 +164,19 @@ async def _fits_html(face_id: str, p: dict, assets: list, admin: bool) -> str:
     gate = asyncio.Semaphore(4)
     async def one(a):
         async with gate:
-            try: return a, await C.PROV.machine(p, "POST", "/plan", {"capability": a["capabilities"][0], "model": a["name"]}, timeout=60.0), ""
-            except C.PROV.ProviderError as e: return a, None, C.older(e, "say what a model would take")
+            try: return a, *await asyncio.gather(*(C.PROV.machine(p, "POST", "/plan", {"capability": a["capabilities"][0], "model": a["name"], "want": w}, timeout=60.0) for w in ({}, {"_empty": True}))), ""   # now, and with nothing else running (what the machine can do)
+            except C.PROV.ProviderError as e: return a, None, None, C.older(e, "say what a model would take")
     got = await asyncio.gather(*(one(a) for a in assets if _starts(a)))
     chip = {"yes": ("cv-ok", "fits"), "wait": ("cv-mid", "fits when its work in progress ends"), "yes_if": ("cv-mid", "fits if changed"), "no": ("cv-bad", "does not fit")}
-    def row(a, pl, err):
-        if not pl: return f"""<tr><td class="mono">{C._esc(a["name"])}</td><td colspan="4">{C._note(err, True)}</td></tr>"""
+    def row(a, pl, alone, err):
+        if not pl: return f"""<tr><td class="mono">{C._esc(a["name"])}</td><td colspan="5">{C._note(err, True)}</td></tr>"""
+        can = f"""<span class="chip {chip[alone["fits"]][0]}">{chip[alone["fits"]][1]}</span>{C._dim(C._esc(alone["needs"]["loads_as"])) if alone["needs"].get("loads_as") else ""}""" if alone else ""
         ways = "".join(C._btn(C._esc(w["label"]), "fits_apply", "ui-btn cv-small", face=face_id, pid=p["id"], set=json.dumps(w["set"]), confirm=f"""Change this machine's settings so it fits? {w.get("cost", "")}""") for w in pl.get("ways", []) if admin and w.get("fits") and not w.get("auto") and w.get("set"))
         need = pl["needs"]
-        return f"""<tr><td class="mono">{C._esc(a["name"])}</td><td><span class="chip {chip[pl["fits"]][0]}">{"running" if pl.get("running") else chip[pl["fits"]][1]}</span></td><td title="{C._esc(json.dumps(need.get("parts") or {}))}">{pl.get("need_gb", need.get("ram_gb", 0)):.1f} GB <span class="cv-dim">{C._esc(need.get("source", ""))}</span></td><td class="cv-dim">{C._esc(pl.get("will", ""))}{C._dim(C._esc(need["loads_as"])) if need.get("loads_as") else ""}{_weighed(need)}</td><td>{ways}</td></tr>"""
-    have = next((pl["have"] for _, pl, _ in got if pl), None)
+        return f"""<tr><td class="mono">{C._esc(a["name"])}</td><td><span class="chip {chip[pl["fits"]][0]}">{"running" if pl.get("running") else chip[pl["fits"]][1]}</span></td><td title="{C._esc(json.dumps(need.get("parts") or {}))}">{pl.get("need_gb", need.get("ram_gb", 0)):.1f} GB <span class="cv-dim">{C._esc(need.get("source", ""))}</span></td><td class="cv-dim">{C._esc(pl.get("will", ""))}{C._dim(C._esc(need["loads_as"])) if need.get("loads_as") else ""}{_weighed(need)}</td><td class="cv-dim">{can}</td><td>{ways}</td></tr>"""
+    have = next((pl["have"] for _, pl, _, _ in got if pl), None)
     mem = C._dim(f"""{have["free_gb"]} GB free of {have["ram_total_gb"]} ({have["reserve_gb"]} kept for the system); {have["free_if_idle_stopped_gb"]} if idle programs stop, {have["free_if_alone_gb"]} alone. Holding memory now: {C._esc(", ".join(f"{h['service']} {h['ram_gb']} GB" for h in have["holders"]) or "nothing")}.""") if have else ""
-    return f"""{mem}<table class="cv-tbl"><tr><th>model</th><th>now</th><th>needs</th><th>what the machine would do</th><th>ways</th></tr>{"".join(row(*g) for g in got) or "<tr><td>nothing here needs starting</td></tr>"}</table>"""
+    return f"""{mem}<table class="cv-tbl"><tr><th>model</th><th>now</th><th>needs</th><th>what the machine would do</th><th title="Planned as if nothing else ran on the machine: what it can do, for planning. The column before is what it would do with what is free now.">with nothing else running</th><th>ways</th></tr>{"".join(row(*g) for g in got) or "<tr><td>nothing here needs starting</td></tr>"}</table>"""
 
 async def _h_fits_ask(request, payload, imr):
     p = C.AV.lib.get("provider", payload["pid"])
