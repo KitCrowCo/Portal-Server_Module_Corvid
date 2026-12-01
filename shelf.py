@@ -37,7 +37,7 @@ async def _h_provider_form(request, payload, imr): return imr.oob("" if payload.
 
 async def _h_provider_check(request, payload, imr):
     p = C.AV.lib.get("provider", payload["id"])
-    try: d, assets = await C.PROV.ask(p, "describe", timeout=6.0), await C.PROV.assets(p, timeout=6.0)
+    try: d, assets = await C.PROV.ask(p, "describe", timeout=20.0), await C.PROV.assets(p, timeout=20.0)   # a first listing after a while walks the model folders: seconds on a slow disk
     except C.PROV.ProviderError as e: return imr.oob(C._note(str(e), True), f"""cv-prov-{payload["id"]}""")
     rows = "".join(f"""<div class="row cv-dim"><span class="cv-key">{C._esc(cap)}</span><span class="mono">{C._esc(", ".join(a["name"] for a in assets if cap in a.get("capabilities", [])))}</span></div>""" for cap in sorted({x for a in assets for x in a.get("capabilities", [])}))
     said = " | ".join(k + ": " + C._shown(v) for k, v in d.items() if isinstance(v, (str, int, float)))
@@ -207,7 +207,8 @@ async def _h_lib_open(request, payload, imr):
     obj, k = {k: v for k, v in C.AV.lib.get(kind, oid).items() if k not in ("modified", "by")} if oid else {"id": "", "name": ""}, _kind(kind)
     await C._offers()   # a kind may offer what the providers hold as choices
     as_form = bool(k.get("fields")) and not payload.get("raw")
-    back = C._btn("Back to shipped", "lib_remove", face=payload["face"], kind=kind, id=oid, confirm="Remove your version? It is kept as an earlier version.") if oid and C.AV.lib.origin(kind, oid) == "mine" else ""
+    shipped = bool(oid) and any((r / kind / f"{oid}.json").exists() for r in C.AV.lib.shipped)   # mine in place of a built-in (removing it brings the built-in back), or mine alone (removing it takes it out of the library)
+    back = (C._btn("Back to shipped", "lib_remove", face=payload["face"], kind=kind, id=oid, confirm="Remove your version? It is kept as an earlier version; the shipped one is used again.") if shipped else C._btn("Remove", "lib_remove", "ui-btn cv-danger", face=payload["face"], kind=kind, id=oid, confirm="Remove this from the library? It is kept as an earlier version; what uses it no longer finds it.")) if oid and C.AV.lib.origin(kind, oid) == "mine" else ""
     turn = C._btn("As a form" if payload.get("raw") else "As JSON", "lib_open", face=payload["face"], kind=kind, id=oid, raw="" if payload.get("raw") else "1") if k.get("fields") else ""
     head = f"""<div class="row"><b>{C._esc(k.get("name") or kind)}</b><span class="mono grow">{C._esc(oid or "new")}</span>{C._btn("Save as mine", "lib_save", face=payload["face"], kind=kind, include="#cv-lib-f")}{turn}{back}{C._btn("Close", "lib_open", face=payload["face"], kind=kind, id=oid, close="1")}</div>"""
     if not as_form: return imr.oob(f"""<form class="cv-form" id="cv-lib-f" onsubmit="return false">{head}<textarea name="json" class="module-select mono cv-json" spellcheck="false">{C._esc(json.dumps(obj, indent=1, ensure_ascii=False))}</textarea></form>""", "cv-lib-edit")
@@ -235,7 +236,7 @@ async def _h_lib_save(request, payload, imr):
 async def _h_lib_remove(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin changes the library.", True), "cv-msg")
     C.AV.lib.remove(payload["kind"], payload["id"])
-    return await C._refresh(request, imr, payload["face"], C._note("Removed yours."))
+    return await C._refresh(request, imr, payload["face"], C._note("Removed (kept as an earlier version)."))
 
 def init(c):
     global C
