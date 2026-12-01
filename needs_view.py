@@ -48,20 +48,31 @@ def default_chip(got: dict, key: str = "") -> str:
 
 # --- Panel ---
 
+SECTIONS = ["Yours", "Yours, in place of a built-in", "Built in"]   # the order the table shows them in: what the owner made first
+SECTION_ABOUT = {"Yours": "pipelines made on this portal (your data folder)", "Yours, in place of a built-in": "a copy in your data folder with a built-in's id: it is used instead of the built-in, which may have changed since; Use the built-in brings it back (yours is kept as an earlier version)", "Built in": "shipped with Aviary and the modules"}
+
+def _section(pl: dict) -> str:
+    if C.AV.lib.origin("pipeline", pl["id"]) != "mine": return SECTIONS[2]
+    return SECTIONS[1] if any((root / "pipeline" / f"""{pl["id"]}.json""").exists() for root in C.AV.lib.shipped) else SECTIONS[0]
+
 async def p_needs(c) -> str:
     """Every pipeline's needs and what would do each now, grouped as the library groups pipelines."""
     owner, profiles = C._user(c.request), c.spec.get("profiles") or [c.spec.get("profile", "default")]
-    pls = sorted(C.AV.lib.list("pipeline"), key=lambda p: (p.get("group", ""), p.get("name") or p["id"]))
+    pls = sorted(C.AV.lib.list("pipeline"), key=lambda p: (SECTIONS.index(_section(p)), p.get("group", ""), p.get("name") or p["id"]))
     if not pls: return C._no_pipelines()
     rows = [(pl, r, need) for pl in pls for r, need in (pl.get("roles") or {}).items()]
     got = [await now(pl["id"], r, need, owner, profiles) for pl, r, need in rows]
     def row(pl, r, need, g, first):
-        name = f"""<td rowspan="{len(pl["roles"])}"><b>{C._esc(pl.get("name") or pl["id"])}</b><br><span class="cv-dim mono">{C._esc(pl["id"])}</span></td>""" if first else ""
+        back = C._btn("Use the built-in", "lib_remove", "ui-btn cv-small", face=c.face["id"], kind="pipeline", id=pl["id"], confirm="Use the built-in version again? Yours is kept as an earlier version (Library) and can be brought back.") if first and _section(pl) == SECTIONS[1] and C._admin(c.request) else ""
+        name = f"""<td rowspan="{len(pl["roles"])}"><b>{C._esc(pl.get("name") or pl["id"])}</b><br><span class="cv-dim mono">{C._esc(pl["id"])}</span>{back}</td>""" if first else ""
         key = f"""{pl["id"]}-{r}"""
         change = C._btn("Change", "need_edit", "ui-btn cv-small", face=c.face["id"], role=r, profile=profiles[0], title="Set or clear what this need uses first (a model, a pool, or nothing: placed). The default belongs to the need's name, so every pipeline naming it uses it.") if C._admin(c.request) else ""
         return f"""<tr>{name}<td><b>{C._esc(r)}</b><br><span class="cv-dim">{C._esc(need.get("about", ""))}</span></td><td class="mono">{C._esc(", ".join(need.get("needs") or []) or "-")}</td><td>{line(g, key)}</td><td>{default_chip(g, key)} <span class="cv-dim">{C._esc(default_text(g))}</span> {change}</td></tr>"""
-    seen, body, group = set(), "", None
+    seen, body, group, section = set(), "", None, None
     for (pl, r, need), g in zip(rows, got):
+        if _section(pl) != section:
+            section, group = _section(pl), None
+            body += f"""<tr><td colspan="5" style="padding-top:0.9em;border-bottom:var(--border-thick) solid var(--accent);font-size:1.05em"><b>{C._esc(section)}</b> <span class="cv-dim">{C._esc(SECTION_ABOUT[section])}</span></td></tr>"""
         if pl.get("group", "") != group:
             group = pl.get("group", "")
             body += f"""<tr><th colspan="5">{C._esc(group or "other")}</th></tr>"""
