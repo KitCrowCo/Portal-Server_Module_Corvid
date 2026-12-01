@@ -47,9 +47,13 @@ def recalled(t: dict, user: str) -> list:
     """The messages a turn is given: all of a conversation; of a stream, what the identity's recall says."""
     if not is_stream(t["id"]): return t["messages"]
     i = _ident(t.get("identity", ""))
-    ms, last = t["messages"] if _all(t, user) or not i.get("recall_within_partner", True) else [m for m in t["messages"] if m.get("with") == user], int(i.get("recall_last") or 0)
+    ms, last = today(t) if _all(t, user) or not i.get("recall_within_partner", True) else [m for m in today(t) if m.get("with") == user], int(i.get("recall_last") or 0)
     return ms[-last:] if last else ms
-
+def today(t: dict) -> list:
+    """A stream's messages since its day began (t["day_after"]: the id of the last message before the latest new day; none set: all of them). The earlier ones stay in the stream, shown and kept; a turn is given only today's (night_view). A marker no longer in the stream (cut away with what followed it) leaves nothing before today."""
+    if not t.get("day_after"): return t["messages"]
+    i = next((n for n, m in enumerate(t["messages"]) if m.get("id") == t["day_after"]), None)
+    return t["messages"][i + 1:] if i is not None else []
 async def tags(request, t: dict) -> dict:
     """What a person's message in a stream carries: who said it and the project loaded where it was said."""
     if not is_stream(t["id"]): return {}
