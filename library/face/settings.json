@@ -92,11 +92,6 @@
     {
      "panel": "machines",
      "title": "What each machine runs"
-    },
-    {
-     "panel": "assets",
-     "title": "Download a model file onto a machine (from a web address)",
-     "kind": "download"
     }
    ],
    "right": [
@@ -114,6 +109,11 @@
     {
      "panel": "models",
      "title": "Models, and where each copy is"
+    },
+    {
+     "panel": "assets",
+     "title": "Download a model file onto a machine (from a web address)",
+     "kind": "download"
     }
    ],
    "right": [

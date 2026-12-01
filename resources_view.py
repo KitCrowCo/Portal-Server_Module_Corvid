@@ -333,7 +333,7 @@ async def _h_projfind(request, payload, imr):
     return imr.oob(f"""{C._dim(C._esc(said))}{errs}<table class="cv-tbl"><tr><th>repository / file</th><th>size</th><th>width</th><th>fits</th><th></th></tr>{rows}</table>""", payload["slot"])
 
 async def _h_projget(request, payload, imr):
-    """One projector fetched beside its model, as a download on that machine (Settings > Machines > Downloads shows it); the model sees pictures once it is whole."""
+    """One projector fetched beside its model, as a download on that machine (Settings > Models > Download a model file onto a machine shows it); the model sees pictures once it is whole."""
     if not C._admin(request): return imr.oob(C._note("Only a portal admin fetches files onto machines.", True), payload["slot"])
     g = next((x for x in C.AV.resources.groups() if x["id"] == payload["grp"]), {})
     try: await C.PROV.manage(C.AV.lib.get("provider", g["provider"]), "PUT", "download", payload["dl"], {k: payload[k] for k in ("url", "location", "folder")})
