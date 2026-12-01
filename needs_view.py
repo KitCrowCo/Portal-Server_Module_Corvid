@@ -21,10 +21,10 @@ async def now(pl_id: str, role: str, need: dict, owner: str, profiles: list) -> 
     r = C.AV.seen.get(f"""place:{pl_id}:{role}:{owner}:{",".join(profiles)}""", place, NOW_S)
     return {**(r["value"] or {"pending": True, "default": cands}), "age": C.SEEN.age(r), "asking": r["asking"]}
 
-def line(got: dict) -> str:
+def line(got: dict, key: str = "") -> str:
     """One placement in words: what, where, and why that one."""
     if got.get("pending"): return """<span class="chip">being placed ...</span>"""
-    if got.get("error"): return f"""<span class="cv-bad">nothing can do it now</span> <span class="cv-dim">{C._esc(got.get("age", ""))}</span>{C._long(got["error"], label="why")}"""   # why, in full, folded under it
+    if got.get("error"): return f"""<span class="cv-bad">nothing can do it now</span> <span class="cv-dim">{C._esc(got.get("age", ""))}</span>{C._long(got["error"], label="why", did=f"cv-need-why-{key}" if key else "")}"""   # why, in full, folded under it; with an id, it stays open across redraws
     p = C.AV.lib.get("provider", got["provider"]) if C.AV.lib.has("provider", got["provider"]) else {"name": got["provider"]}
     why = ", ".join(x for x in ("already running" if got.get("running") else "", f"""{got["speed"]:.1f} t/s measured or estimated""" if got.get("speed") else "", f"""{got["fit_count"]} fit, of {len(got.get("chosen_from") or [])} able""" if got.get("chosen_from") else "", "set as the default" if got.get("default") else "placed: no default") if x)
     return f"""<b class="mono">{C._esc(got["asset"])}</b> on {C._esc(p.get("name") or got["provider"])} <span class="cv-dim">({C._esc(why)})</span>{f'<div class="cv-dim">{C._esc(got["will"])}</div>' if got.get("will") else ""}{f'<div class="cv-dim">placed {C._esc(got["age"])}</div>' if got.get("age") not in (None, "now") else ""}"""   # will: what the machine says it would do for it now (load it, make way, wait), from its own plan
@@ -42,9 +42,9 @@ def default_state(got: dict) -> tuple:
     if got.get("fits") == "yes" or got.get("running"): return "cv-ok", "ready", got.get("will") or "it fits as things stand"
     return "cv-mid", "set, not ready", got.get("will") or str(got.get("fits", ""))
 
-def default_chip(got: dict) -> str:
+def default_chip(got: dict, key: str = "") -> str:
     k, w, why = default_state(got)
-    return f"""<span class="chip {k}" title="{C._esc(why)}">{w}</span>{C._long(why, label="why") if k == "cv-mid" else ""}"""   # not ready: why, in full, folded under the chip
+    return f"""<span class="chip {k}" title="{C._esc(why)}">{w}</span>{C._long(why, label="why", did=f"cv-need-dwhy-{key}" if key else "") if k == "cv-mid" else ""}"""   # not ready: why, in full, folded under the chip
 
 # --- Panel ---
 
@@ -57,8 +57,9 @@ async def p_needs(c) -> str:
     got = [await now(pl["id"], r, need, owner, profiles) for pl, r, need in rows]
     def row(pl, r, need, g, first):
         name = f"""<td rowspan="{len(pl["roles"])}"><b>{C._esc(pl.get("name") or pl["id"])}</b><br><span class="cv-dim mono">{C._esc(pl["id"])}</span></td>""" if first else ""
+        key = f"""{pl["id"]}-{r}"""
         change = C._btn("Change", "need_edit", "ui-btn cv-small", face=c.face["id"], role=r, profile=profiles[0], title="Set or clear what this need uses first (a model, a pool, or nothing: placed). The default belongs to the need's name, so every pipeline naming it uses it.") if C._admin(c.request) else ""
-        return f"""<tr>{name}<td><b>{C._esc(r)}</b><br><span class="cv-dim">{C._esc(need.get("about", ""))}</span></td><td class="mono">{C._esc(", ".join(need.get("needs") or []) or "-")}</td><td>{line(g)}</td><td>{default_chip(g)} <span class="cv-dim">{C._esc(default_text(g))}</span> {change}</td></tr>"""
+        return f"""<tr>{name}<td><b>{C._esc(r)}</b><br><span class="cv-dim">{C._esc(need.get("about", ""))}</span></td><td class="mono">{C._esc(", ".join(need.get("needs") or []) or "-")}</td><td>{line(g, key)}</td><td>{default_chip(g, key)} <span class="cv-dim">{C._esc(default_text(g))}</span> {change}</td></tr>"""
     seen, body, group = set(), "", None
     for (pl, r, need), g in zip(rows, got):
         if pl.get("group", "") != group:
@@ -68,7 +69,7 @@ async def p_needs(c) -> str:
         seen.add(pl["id"])
     head = """<tr><th>pipeline</th><th>need (its name there)</th><th>capabilities</th><th>would use now, and why</th><th title="optional: Change sets what the need uses first">default (optional)</th></tr>"""
     top = f"""<div class="row">{C._btn("Ask again", "needs_again", face=c.face["id"], title="Placement is asked again for every need (otherwise at most every 15 s)")}<span class="grow"></span></div><div id="cv-need-edit"></div>"""
-    again = C.BESIDE["status_view"]._again(c, 2) if any(g.get("asking") or g.get("pending") for g in got) else ""   # while any is being placed, the panel draws itself again
+    again = C.BESIDE["status_view"]._again(c, 5) if any(g.get("pending") for g in got) else ""   # only while a need has no answer yet does the panel draw itself again (a need being asked again keeps showing its last answer, so the panel stays still to read); open "why" parts keep their state through it
     return f"""<div {again}>{top}{C._dim("Nothing here has to be set. When work starts, each need is placed over everything that can do it, as things stand then: what fits, one already running first, then the faster as measured. A default or limit only narrows that. This is what placement would answer now, for you.")}{C._unreached(await C._offers())}<div class="scroll-pane"><table class="cv-tbl">{head}{body}</table></div></div>"""
 
 async def _h_edit(request, payload, imr):

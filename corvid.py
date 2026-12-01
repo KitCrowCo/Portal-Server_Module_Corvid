@@ -43,7 +43,10 @@ def _changed(imr, *tags):
 def _note_oob(text: str, bad: bool = True) -> str: return f"""<div id="cv-msg" hx-swap-oob="innerHTML">{_note(text, bad)}</div>"""   # a note pushed to the page while nothing asked for it
 def _note(text: str, bad: bool = False) -> str: return f"""<div class="{"cv-err" if bad else "cv-note"}">{_esc(text)}</div>"""
 def _shown(v) -> str: return "" if v is None else v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
-def _long(v, n: int = 160, label: str = "") -> str: return _esc(t) if len(t := _shown(v)) <= n and not label else f"""<details class="cv-long"><summary>{_esc(label) if label else _esc(t[:n]) + " ..."}</summary><div class="pre-wrap">{_esc(t)}</div></details>"""   # escaped text shown whole: past n characters its start (or a label), with the whole of it folded under (nothing shown to a person is cut away)
+def _long(v, n: int = 160, label: str = "", did: str = "") -> str:
+    if len(t := _shown(v)) <= n and not label: return _esc(t)
+    idattr = f""" id='{_elid(did)}'""" if did else ""
+    return f"""<details class="cv-long"{idattr}><summary>{_esc(label) if label else _esc(t[:n]) + " ..."}</summary><div class="pre-wrap">{_esc(t)}</div></details>"""   # escaped text shown whole: past n (did: an id, so it stays open or closed as the person left it when its panel is drawn again) characters its start (or a label), with the whole of it folded under (nothing shown to a person is cut away)
 def _elid(s: str) -> str: return re.sub(r"[^\w-]", "_", s)   # a name made fit for an element id
 def _slug(s: str, case: bool = False) -> str: return re.sub(r"[^\w.-]", "", re.sub(r"[\s-]+", "-", s.strip() if case else s.strip().lower()))   # case: capitals kept (a kind that says "keep_case")
 def _when(t) -> str: return time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else ""
