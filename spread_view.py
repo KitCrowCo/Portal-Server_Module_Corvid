@@ -65,8 +65,9 @@ def _member_row(c: dict) -> str:
     why = f"""<div class="cv-dim">not more at once: {C._esc(c["why"])}</div>""" if c.get("why") and c.get("auto") else ""   # what that machine found when it last worked out how many fit
     took = f""", {c["took_s"]} s a request lately""" if c.get("took_s") else ", no request finished there yet"
     r = c.get("running") or {}
+    rest = f"""<div class="status-label">sitting out: {C._esc(c["resting"])}</div>""" if c.get("resting") else ""   # a member that only fails is passed over for a while, so its quick failures do not draw the whole queue
     run = f"""<div class="cv-dim">running now: {r["slots"]} at once, {r["ctx_each"]} tokens each (started for requests asking {r["window"]}){" - not more: " + C._esc(r["why"]) if r.get("why") else ""}</div>""" if r.get("slots") else ""   # what the server up now was started with, which can differ from what fits: it was started for the request that first needed it
-    return f"""<div class="list-row cv-dim"><div class="row"><span class="mono grow">{C._esc(c["model"])}</span><span>{c["here"]} now, takes {c["slots"]}{" (as many as that machine worked out fit)" if c.get("auto") else " (set in this pool)"}{took}{"" if c["enabled"] else " (off)"}</span></div>{run}{why}</div>"""
+    return f"""<div class="list-row cv-dim"><div class="row"><span class="mono grow">{C._esc(c["model"])}</span><span>{c["here"]} now, takes {c["slots"]}{" (as many as that machine worked out fit)" if c.get("auto") else " (set in this pool)"}{took}{"" if c["enabled"] else " (off)"}</span></div>{run}{rest}{why}</div>"""
 
 def _held_row(face_id: str, p: dict, n: str, v: dict) -> str:
     said, ok = _state(n, v)
