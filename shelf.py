@@ -180,7 +180,7 @@ def _people() -> list:
 
 def _kind_fields(k: dict, obj: dict = None) -> list:
     """A kind's parts as form fields. "pick_from": [[value, label]] is a fixed choice; "pick": <library kind> a choice among that kind's objects (with "many": a tick list of them); "pick_assets": a tick list of what the providers hold ("<provider>|<asset>"); "pick_users": a tick list of the portal's people ("everyone": true adds "*", everyone); "pick_user": one of them, "empty" naming what none means. A tick list also shows what the object already holds that is not among today's choices (a machine that is off, a pattern), so saving the form does not drop it."""
-    held = lambda n, have: [(v, f"{v}  -  as written") for v in (obj or {}).get(n) or [] if v not in have]
+    held = lambda n, have: [(v, f"{v}  -  as written") for v in (lambda x: [x] if isinstance(x, str) else x)((obj or {}).get(n) or []) if v not in have]   # a single value counts as a list of one
     def assets(n):
         have = [(o["p"]["id"] + "|" + a["name"], a["name"], "", o["p"].get("name") or o["p"]["id"]) for o in C._offers_now() for a in o["assets"]]
         return have + [(v, label, "", "kept") for v, label in held(n, [x[0] for x in have])]
@@ -190,9 +190,18 @@ def _kind_fields(k: dict, obj: dict = None) -> list:
     def folders(sid):   # the folders at the top of a library space, for a field that names one (picked, or a new name typed)
         root = Path(C.AV.lib.get("space", sid)["root"]) if C.AV.lib.has("space", sid) else None
         return [(d.name, d.name) for d in sorted(root.iterdir()) if d.is_dir() and not d.name.startswith((".", "_"))] if root and root.is_dir() else []
-    choice = lambda n, f: [tuple(o) for o in f["pick_from"]] if f.get("pick_from") else (C._kind_options(f["pick"]) if f.get("many") else [("", "(none)")] + [(o["id"], o.get("name") or o["id"]) for o in C.AV.lib.list(f["pick"])]) if f.get("pick") else assets(n) if f.get("pick_assets") else [*([("*", "everyone")] if f.get("everyone") else []), *people(n)] if f.get("pick_users") else [("", f.get("empty") or "(nobody)")] + people(n) if f.get("pick_user") else folders(f["pick_dir"]) if f.get("pick_dir") else None
-    kind = lambda f: "checklist" if f.get("pick") and f.get("many") else "select" if f.get("pick_from") or f.get("pick") or f.get("pick_user") else "checklist" if f.get("pick_assets") or f.get("pick_users") else "combo" if f.get("pick_dir") else C._FIELD.get(f.get("type"), "text")
-    return [C.BI.SettingField(n, f.get("label") or n, kind(f), default=f.get("default"), options=choice(n, f), hint=f.get("hint", ""), step=1 if f.get("type") == "integer" else None, section=f.get("section", ""), advanced=bool(f.get("advanced"))) for n, f in (k.get("fields") or {}).items()]   # "section": fields drawn folded together under that name; "advanced": under Advanced; "pick_user": one of the portal's people; "pick_dir": <space id> - a folder of that space, picked or a new name typed
+    def ais(n):   # the portal's AI accounts (scope kind ai), and what the object names that is not one (still shown, so saving keeps it)
+        have = sorted(a for a, x in C.ENV["services"]["scope"]["accounts"]().items() if x.get("kind") == "ai")
+        return [(a, a) for a in have] + held(n, have)
+    def offered(cap):   # names the machines offer under a capability (knowledge groups, LoRA files), once each
+        return sorted({x["name"] for o in C._offers_now() for x in o["assets"] if cap in (x.get("capabilities") or [])})
+    def hint(f):
+        if not f.get("pick_offered"): return f.get("hint", "")
+        got = offered(f["pick_offered"])
+        return f"""{f.get("hint", "")} {"Offered now: " + ", ".join(got) + "." if got else "None offered by the machines now."}""".strip()
+    choice = lambda n, f: [("", f.get("empty") or "(none)")] + ais(n) if f.get("pick_ai") else [(x, x) for x in offered(f["pick_offered"])] + held(n, offered(f["pick_offered"])) if f.get("pick_offered") and f.get("type") != "list" else None if f.get("pick_offered") else [tuple(o) for o in f["pick_from"]] if f.get("pick_from") else (C._kind_options(f["pick"]) if f.get("many") else [("", "(none)")] + [(o["id"], o.get("name") or o["id"]) for o in C.AV.lib.list(f["pick"])]) if f.get("pick") else assets(n) if f.get("pick_assets") else [*([("*", "everyone")] if f.get("everyone") else []), *people(n)] if f.get("pick_users") else [("", f.get("empty") or "(nobody)")] + people(n) if f.get("pick_user") else folders(f["pick_dir"]) if f.get("pick_dir") else None
+    kind = lambda f: "lines" if f.get("pick_offered") and f.get("type") == "list" else "combo" if f.get("pick_offered") else "checklist" if f.get("pick") and f.get("many") else "select" if f.get("pick_from") or f.get("pick") or f.get("pick_user") or f.get("pick_ai") else "checklist" if f.get("pick_assets") or f.get("pick_users") else "combo" if f.get("pick_dir") else C._FIELD.get(f.get("type"), "text")
+    return [C.BI.SettingField(n, f.get("label") or n, kind(f), default=f.get("default"), options=choice(n, f), hint=hint(f), step=1 if f.get("type") == "integer" else None, section=f.get("section", ""), advanced=bool(f.get("advanced"))) for n, f in (k.get("fields") or {}).items()]   # "section": fields drawn folded together under that name; "advanced": under Advanced; "pick_user": one of the portal's people; "pick_dir": <space id> - a folder of that space, picked or a new name typed; "pick_ai": one of the portal's AI accounts; "pick_offered": <capability> - a name the machines offer under it, picked or a new one typed (a list: one a line, the offered ones named in the hint)
 
 async def p_library(c) -> str:
     def info(kind, o): return " | ".join(x for x in (o["id"], C.AV.status(kind, o["id"]), f"""{len(C.AV.lib.versions(kind, o["id"]))} earlier versions""" if C.AV.lib.versions(kind, o["id"]) else "", str(o.get("objective") or o.get("about") or "")[:120]) if x)

@@ -8,7 +8,7 @@ THING_KINDS = ("pool", "pipeline", "machine", "module", "tool", "file", "library
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({f"corvid_scope_{n}": [fn] for n, fn in (("grant", _h_grant), ("revoke", _h_revoke), ("owners", _h_owners), ("kind", _h_kind), ("end", _h_end), ("check", _h_check))})
+    C.IM.scripts.update({f"corvid_scope_{n}": [fn] for n, fn in (("grant", _h_grant), ("revoke", _h_revoke), ("owners", _h_owners), ("kind", _h_kind), ("make", _h_make), ("end", _h_end), ("check", _h_check))})
 
 def S() -> dict: return C.ENV["services"]["scope"]
 
@@ -35,10 +35,15 @@ def _body(me: str) -> str:
     own_form = f"""<form id="cv-scope-own" class="row" onsubmit="return false"><input name="thing" list="cv-scope-things" class="grow" placeholder="what (pattern)"><input name="owners" class="grow" placeholder="owners, comma separated (empty: none recorded)">{C._btn("Set owners", "scope_owners", include="#cv-scope-own", confirm="Change who owns this? Owners decide about it and must agree to anything that cannot be undone.")}</form>"""
     check = f"""<form id="cv-scope-chk" class="row" onsubmit="return false"><select name="who" class="module-select">{opts(who)}</select><select name="act" class="module-select">{opts(sc["acts"])}</select><input name="thing" list="cv-scope-things" class="grow" placeholder="what">{C._btn("May it?", "scope_check", include="#cv-scope-chk")}</form><div id="cv-scope-said"></div>"""
     return f"""{things}{C._dim("The same rules for people and AI. A primary user (admin) may do everything. Any other account may do what it owns and what it was granted. A sub-user (an AI task, a person working through the AI in Athena) may only do what it was granted and what every account it is bound by may. Acts: see < use < edit (change without asking) < own (decide, remove, grant); each includes the ones before.")}
-<b>Accounts and their sub-users</b><table class="cv-tbl"><tr><th>account</th><th>kind</th><th>role</th><th>sub-users</th></tr>{acct_rows}</table>
+<b>Accounts and their sub-users</b><table class="cv-tbl"><tr><th>account</th><th>kind</th><th>role</th><th>sub-users</th></tr>{acct_rows}</table>{_make_form() if admin else ""}
 <b>Grants</b><table class="cv-tbl"><tr><th>to</th><th>what</th><th>act</th><th>may pass on</th><th>given by</th><th>until</th><th>why</th><th></th></tr>{grant_rows}</table>{give}
 <b>Owners</b><table class="cv-tbl"><tr><th>what</th><th>owned by</th></tr>{owned}</table>{own_form if admin else ""}
 <b>Check</b>{check}"""
+
+def _make_form() -> str:
+    """A new account made by the portal (scope make_account): an AI identity's own account, or a person's, with no password anyone knows - an AI account is acted as, never logged into."""
+    kinds = "".join(f"""<option value="{k}">{k}</option>""" for k in ("ai", "person"))
+    return f"""<form id="cv-scope-make" class="row" onsubmit="return false"><input name="name" class="grow module-select" placeholder="new account name, e.g. the name of an AI identity"><select name="kind" class="module-select">{kinds}</select>{C._btn("Make the account", "scope_make", include="#cv-scope-make", title="Made by the portal with no known password and no grants; give it what it may do afterwards (Grants below, or the reach panel of its identity)")}</form>"""
 
 def _acct_row(name: str, a: dict, sc: dict, admin: bool) -> str:
     subs = sc["subs"](name)
@@ -67,6 +72,7 @@ async def _h_grant(request, payload, imr):
 async def _h_revoke(request, payload, imr): return _do(request, imr, lambda me: S()["revoke"](me, payload["gid"]), "Grant ended.")
 async def _h_owners(request, payload, imr): return _do(request, imr, lambda me: S()["set_owners"](me, str(payload["thing"]).strip(), [o.strip() for o in str(payload.get("owners") or "").split(",") if o.strip()]), f"""Owners of {payload["thing"]} set.""")
 async def _h_kind(request, payload, imr): return _do(request, imr, lambda me: S()["set_kind"](me, payload["name"], payload["kind"]), f"""{payload["name"]} is now a {payload["kind"]} account.""")
+async def _h_make(request, payload, imr): return _do(request, imr, lambda me: S()["make_account"](me, str(payload.get("name") or ""), payload.get("kind") or "ai"), f"""Made the account {str(payload.get("name") or "").strip()}: nobody can log in as it; pick it as an identity's account and give it what it may reach.""")
 async def _h_end(request, payload, imr): return _do(request, imr, lambda me: S()["end"](me, payload["sid"]), f"""{payload["sid"]} ended.""")
 
 async def _h_check(request, payload, imr):

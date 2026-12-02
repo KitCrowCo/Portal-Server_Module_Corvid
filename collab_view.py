@@ -1,5 +1,5 @@
 """collab_view.py - Tessa's Collab: the AI account's one stream (right), the collab projects set before it (left) and the loaded project's workspace (middle).
-The stream: one conversation per AI account (an identity names its account; none named: the portal's AI account, AI_USER or "aviary"), kept in <data>/streams/stream-<account>.json and never switched or emptied. To the chat interface it is a conversation like any other. What differs: every message says who it was with ("with") and what was being worked on ("project"); a turn is given the stream as the identity's recall says (recall_last: only that many of the latest messages, 0 or none: all, the pipeline fits them to its window; recall_within_partner, on unless set off: with someone who is not a primary user, only what was said with them); a message taken out is kept under "earlier"; asking again from an earlier point is refused once someone else has spoken since. A person who is not a primary user sees only their own part of a stream.
+The stream: one conversation per AI account (an identity names its account; none named: the portal's AI account, AI_USER or "aviary"), kept in <data>/streams/stream-<account>.json and never switched or emptied. To the chat interface it is a conversation like any other. What differs: every message says who it was with ("with") and what was being worked on ("project"); a turn is given the stream since its day began, all of it whoever it was said with (the AI decides itself what to share, as a person would; an identity split by partner would be another identity), or only the latest part when the window says so (the stream panel's "recall_last": that many of the latest messages, 0 or none: all, the pipeline fits them to its window); a message taken out is kept under "earlier"; asking again from an earlier point is refused once someone else has spoken since. A person who is not a primary user sees only their own part of a stream.
 Who may talk with an AI account: the grant use on ai:<account> (scope service); a primary user may.
 A collab project: a file <data>/projects/<user>/<id>.json of pointers, not copies: its tabs (each shows a chat, a run or another face's view, and may hold tabs of its own), what Tessa is told about it ("context"), how far Tessa may reach its chats ("tessa": none / see / take part / organize, asked as grants on conversation:<user>/<cid>, "tessa_reads": how many of each chat's latest messages it is given when it may see them) and other grants it asks for ("grants": [{on, act}]). Loading a project sets it before the AI: a sub-user <account>/collab-<id> is made for the load, bound by the account and by the person loading it, and given what the project asks; loading another ends it. Taking out a project or a tab removes the pointer only.
 Every key is optional: a missing one leaves its part empty. Part of Corvid, loaded beside corvid.py (_beside); C is the live view of corvid's globals."""
@@ -24,6 +24,8 @@ def path(cid: str): return C.DATA / "streams" / f"{cid}.json"
 def _ident(iid: str) -> dict: return C.AV.lib.get("identity", iid) if iid and C.AV.lib.has("identity", iid) else {}
 def account(iid: str) -> str: return _ident(iid).get("account") or AI_USER
 def _spec(face: dict) -> dict: return next((sp for lay in (face.get("views") or [face]) for region in ("right", "main", "left") for sp in lay.get(region, []) if sp["panel"] == "stream"), {})
+def window(t: dict) -> dict: return _spec(C.AV.lib.get("face", t["face"])) if C.AV.lib.has("face", t.get("face", "")) else {}   # the stream panel the stream is shown in: its window settings (show_last, recall_last) and its identity
+def ident_of(t: dict) -> dict: return _ident(window(t).get("identity", "") or t.get("identity", ""))   # who the stream's AI is now: the identity its face's stream panel names
 def may_use(user: str, acct: str) -> tuple: return S()["why"](user, f"ai:{acct}", "use")
 def files(user: str) -> list: return [f for f in (C.DATA / "streams").glob("*.json") if may_use(user, f.stem[len("stream-"):])[0]]   # the streams this person may be in
 
@@ -39,15 +41,14 @@ def stream_of(face: dict):
 
 def _all(t: dict, user: str) -> bool: return not is_stream(t["id"]) or S()["admin"](user)
 def shown(t: dict, user: str) -> list:
-    """What a person sees of a conversation: all of it; of a stream, only what was said with them unless they are a primary user, and only its latest part (identity "show_last", default 200 messages) - a stream never ends, and the page draws what it shows. The stream itself keeps everything; recall decides what a turn is given."""
+    """What a person sees of a conversation: all of it; of a stream, only what was said with them unless they are a primary user, and only its latest part (the stream panel's "show_last", default 200 messages) - a stream never ends, and the page draws what it shows. The stream itself keeps everything; recall decides what a turn is given."""
     if not is_stream(t["id"]): return t["messages"]
     ms = t["messages"] if _all(t, user) else [m for m in t["messages"] if m.get("with") == user]
-    return ms[-int(_ident(t.get("identity", "")).get("show_last") or 200):]
+    return ms[-int(window(t).get("show_last") or 200):]
 def recalled(t: dict, user: str) -> list:
-    """The messages a turn is given: all of a conversation; of a stream, what the identity's recall says."""
+    """The messages a turn is given: all of a conversation; of a stream, today's (whoever each was said with), or the latest of them as the stream panel's "recall_last" says."""
     if not is_stream(t["id"]): return t["messages"]
-    i = _ident(t.get("identity", ""))
-    ms, last = today(t) if _all(t, user) or not i.get("recall_within_partner", True) else [m for m in today(t) if m.get("with") == user], int(i.get("recall_last") or 0)
+    ms, last = today(t), int(window(t).get("recall_last") or 0)
     return ms[-last:] if last else ms
 def today(t: dict) -> list:
     """A stream's messages since its day began (t["day_after"]: the id of the last message before the latest new day; none set: all of them). The earlier ones stay in the stream, shown and kept; a turn is given only today's (night_view). A marker no longer in the stream (cut away with what followed it) leaves nothing before today."""
@@ -62,12 +63,22 @@ def answer_tags(t: dict) -> dict: return {k: v for k, v in next((m for m in reve
 def cut_refused(t: dict, i: int, user: str) -> str: return "Someone else has spoken in this stream since then: say it again as a new message instead." if is_stream(t["id"]) and any(m.get("with", user) != user for m in t["messages"][i + 1:]) else ""
 
 def with_project(t: dict, user: str, params: dict, inputs: dict) -> dict:
-    """A stream turn's inputs with its AI account's reach (pipelines that take one: Chat turn), its identity's LoRAs and draft model (pipelines that take them), and the project it is about added to its standing instructions ("system"): the project's title, what Tessa is told about it, and the latest messages of the chats Tessa may see there. Other turns, and pipelines without standing instructions, are left as they are."""
+    """A stream turn's inputs with its AI account's reach (pipelines that take one: Chat turn), its identity's LoRAs that a machine holds (pipelines that take them), and the project it is about added to its standing instructions ("system"): the project's title, what Tessa is told about it, and the latest messages of the chats Tessa may see there. Other turns, and pipelines without standing instructions, are left as they are."""
     if is_stream(t["id"]) and "reach" in params and not inputs.get("reach"): inputs = {**inputs, "reach": t["ai"]}   # a stream answers with its AI account's reach (tools, files) unless the face or conversation names another account, or "none"
-    if is_stream(t["id"]): inputs = {**inputs, **{k: v for k, f in (("loras", "loras"), ("draft", "draft_model")) if k in params and not inputs.get(k) and (v := _ident(t.get("identity", "")).get(f))}}   # a stream answers with its identity's adapters and draft model unless the conversation names its own
+    if is_stream(t["id"]) and "loras" in params and not inputs.get("loras") and (have := own(t)["loras"]): inputs = {**inputs, "loras": have}   # a stream answers with its identity's adapters that a machine holds, unless the conversation names its own
     if not (is_stream(t["id"]) and "system" in params and (p := _proj(user, answer_tags(t).get("project", "")))): return inputs
     seen = "".join(_seen_chat(user, t["ai"], p, cid) for cid in chats_of(p))
     return {**inputs, "system": f"""{inputs.get("system", "")}\n\nWhat we are working on now: {p.get("title", "")}\n{p.get("context", "")}{seen}""".strip()}
+
+def _offered(cap: str) -> set: return {x["name"] for o in C._offers_now() for x in o["assets"] if cap in (x.get("capabilities") or [])}
+def own(t: dict) -> dict:
+    """The stream identity's own parts as the machines offer them now: "loras" (file names held somewhere), "memory" (its knowledge group, or ""), and "missing" - one line for each part it names that no machine offers yet (kept in the identity, left out of turns until it exists)."""
+    i, lo, kn = ident_of(t), _offered("lora"), _offered("knowledge_query")
+    got = {n: next((x for x in (n, f"{n}.gguf") if x in lo), "") for n in i.get("loras") or []}
+    mem = str(i.get("memory") or "").strip()
+    missing = [f"LoRA {n}: no machine holds it yet (it goes in a machine's loras folder)" for n, x in got.items() if not x] + ([f"memory {mem}: no knowledge group by that name yet (Kimi > Groups)"] if mem and mem not in kn else [])
+    return {"loras": [x for x in got.values() if x], "memory": mem if mem in kn else "", "missing": missing}
+def pins(t: dict) -> dict: return {"library": {"asset": m}} if is_stream(t["id"]) and (m := own(t)["memory"]) else {}   # its memory fills the pipeline's memory role (Chat turn: library), when the group exists
 
 def _seen_chat(user: str, acct: str, p: dict, cid: str) -> str:
     """A project chat's latest messages for the AI, where its sub-user for the project may see the chat; else nothing."""
@@ -81,7 +92,8 @@ async def p_stream(c) -> str:
     t, user = stream_of(c.face), C._user(c.request)
     ok, how = may_use(user, t["ai"])
     if not ok: return C._note(f"""You may not talk with {t["title"]} here ({how}). Talking with it is the grant use on ai:{t["ai"]}, given in Settings > Users and scopes.""", True)
-    head = f"""<b>{C._esc(t["title"])}</b> {C.BESIDE["status_view"].prepare(c.face["id"], t["id"])}<div class="cv-dim" id="cv-stream-on-{c.face["id"]}">{_on(_proj(user, c.tab.get("project", "")))}</div>"""
+    left = "".join(f"""<div class="cv-dim">Left out until it exists: {C._esc(x)}.</div>""" for x in own(t)["missing"])
+    head = f"""<b>{C._esc(ident_of(t).get("name") or t["title"])}</b> {C.BESIDE["status_view"].prepare(c.face["id"], t["id"])}<div class="cv-dim" id="cv-stream-on-{c.face["id"]}">{_on(_proj(user, c.tab.get("project", "")))}</div>{left}"""
     return f"""<div class="cv-chat" style="height:80vh">{C._cm(c.face["id"]).shell(t["id"], C._acted({**t, "messages": shown(t, user)}), user=c.request.state.user, header_html=head, is_working=C._working(t), stop_intent=C._stop_vals(t["id"]), think=C._think_now(C._conv_spec(C.AV.lib.get("face", t["face"])), t) if C.AV.lib.has("face", t.get("face", "")) else None, extra_footer=C.MEDIA.attach_html(t["id"]))}</div>"""
 
 def _on(p: dict) -> str: return f"""working on: {C._esc(p.get("title") or p["id"])}""" if p else "no project loaded: nothing in particular is set before it"   # the line under the stream's name

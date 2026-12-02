@@ -17,7 +17,17 @@ def _accounts() -> list:
 # --- Panel ---
 async def p_reach(c) -> str:
     if c.spec.get("of") == "agents": return f"""<div id="cv-member">{_member_body(c.request, c.face["id"], "")}</div>"""
-    return f"""<div id="cv-reach">{_body(c.request, c.face["id"], R().PRIMARY)}</div>"""
+    return f"""<div id="cv-reach">{_body(c.request, c.face["id"], _fixed(c.face) or R().PRIMARY)}</div>"""
+
+def _fixed(face: dict) -> str:
+    """The account a face's reach panel is about when the face answers as an identity (its conversation or stream panel names one): that identity's own account, not a choice. Empty: any AI account may be picked (Settings)."""
+    i = C._identity(next((sp for lay in (face.get("views") or [face]) for region in ("main", "right", "left") for sp in lay.get(region, []) if sp["panel"] in ("conversation", "stream")), {}))
+    return (i.get("account") or R().PRIMARY) if i else ""
+
+def _parts(one) -> str:
+    """The categories under the part of reach each comes from (reach.PARTS: as a portal user, of its own, what you share, work it starts), each part headed and explained."""
+    r = R()
+    return "".join(f"""<div class="sec"><b>{C._esc(title)}</b>{C._dim(C._esc(about))}{"".join(one(cat, spec) for cat, spec in r.CATEGORIES.items() if spec["part"] == part)}</div>""" for part, (title, about) in r.PARTS.items())
 
 def _section(cat: str, spec: dict, s: dict, eff: dict, all_: list) -> str:
     """One category, folded: how it is set, then what it reaches - ticks for a list, numbers for a limit."""
@@ -32,17 +42,18 @@ def _section(cat: str, spec: dict, s: dict, eff: dict, all_: list) -> str:
     elif cat == "projects":
         body = f"""<label class="row">only these (slugs, when closed) <input name="{pre}_only" value="{C._esc(", ".join(s.get("only") or []))}" class="grow module-select"></label>"""
     else: body = ""
-    n = f"""{len(have or [])} of {len(all_)}""" if all_ else "yes" if have else "no"
+    n = f"""{sum(1 for x in all_ if x[0] in (have or []))} of {len(all_)}""" if all_ else "yes" if have else "no"   # of this category's own items (two categories give files)
     return f"""<details class="sec"><summary><b>{C._esc(spec["label"])}</b> <span class="chip {"cv-ok" if have else "cv-bad"}">{n}</span> <span class="cv-dim">{s["how"]}</span></summary>{C._dim(C._esc(spec["about"]))}{how}{body}</details>"""
 
 def _body(request, face: str, acct: str) -> str:
     av, r = C.AV, R()
     rec, eff = r.record(av, acct), r.effective(av, acct)
     pick = "".join(f"""<option value="{C._esc(a)}"{" selected" if a == acct else ""}>{C._esc(a)}{" (the portal's AI account)" if a == r.PRIMARY else ""}</option>""" for a in _accounts())
-    secs = "".join(_section(cat, spec, r.setting(rec, cat), eff, r.items(av, cat)) for cat, spec in r.CATEGORIES.items())
+    secs = _parts(lambda cat, spec: _section(cat, spec, r.setting(rec, cat), eff, r.items(av, cat)))
     saved = C._dim("Not saved yet: shown as it starts (the portal's AI account open everywhere, any other closed everywhere).") if not (av.data / "reach" / f"{acct}.json").is_file() else ""
     save = C._btn("Save", "reach_save", face=face, acct=acct, include="#cv-reach-f") if C._admin(request) else C._dim("Only a portal admin changes what AI may reach.")
-    return f"""<form id="cv-reach-f" onsubmit="return false"><div class="row"><select name="acct" class="module-select" {C._act("reach_pick", face=face)} hx-trigger="change">{pick}</select><span class="grow"></span>{save}</div>{C._dim("Each part is open (everything of it, including what is added later, less what you untick) or closed (only what you tick). Narrowing happens after this: a face, project or conversation, and any sub-agent, can only take away from it.")}{saved}{secs}</form>"""
+    who = f"""<b class="mono">{C._esc(acct)}</b><span class="cv-dim"> (its account: changed in Who it is)</span>""" if _fixed(C.AV.lib.get("face", face)) else f"""<select name="acct" class="module-select" {C._act("reach_pick", face=face)} hx-trigger="change">{pick}</select>"""
+    return f"""<form id="cv-reach-f" onsubmit="return false"><div class="row">{who}<span class="grow"></span>{save}</div>{C._dim("Each part is open (everything of it, including what is added later, less what you untick) or closed (only what you tick). Narrowing happens after this: a face, project or conversation, and any sub-agent, can only take away from it.")}{saved}{secs}</form>"""
 
 # --- AI members: a mask over their account's reach ---
 ADVANCED = (("rounds", "Most rounds", 40, "one round is one answer with the tool uses it asks for"), ("num_ctx", "Context window (tokens)", 32768, "how much it holds at once"), ("reply_tokens", "Longest reply (tokens, 0: the machine's own)", 0, ""))   # an AI member's own values (agents.py RUNS / OPTIONS), under Advanced
@@ -52,10 +63,10 @@ def _member_body(request, face: str, aid: str) -> str:
     pr = av.lib.get("agent", aid) if aid and av.lib.has("agent", aid) else {"id": "", "reach": {"*": "closed"}}
     acct = pr.get("account") or r.PRIMARY
     have, mask = r.effective(av, acct), pr.get("reach")
-    eff = r.masked(have, mask) if mask is not None else r.grants_as_reach(pr)
+    eff = r.masked(av, have, mask) if mask is not None else r.grants_as_reach(pr)
     pick = "".join(f"""<option value="{C._esc(m["id"])}"{" selected" if m["id"] == aid else ""}>{C._esc(m.get("name") or m["id"])}</option>""" for m in av.lib.list("agent"))
     accts = "".join(f"""<option value="{C._esc(a)}"{" selected" if a == acct else ""}>{C._esc(a)}</option>""" for a in _accounts())
-    secs = "".join(_section(cat, spec, r.setting(mask or {"*": "closed"}, cat), eff, [x for x in r.items(av, cat) if x[0] in (have.get(spec["cfg"]) or [])]) for cat, spec in r.CATEGORIES.items())
+    secs = _parts(lambda cat, spec: _section(cat, spec, r.setting(mask or {"*": "closed"}, cat), eff, [x for x in r.items(av, cat) if x[0] in (have.get(spec["cfg"]) or [])]))
     old = C._note("This member still has its older grant fields and no mask: what it may reach is shown from them. Saving here gives it a mask, and the older fields then only narrow it further.") if aid and mask is None else ""
     adv = "".join(f"""<label class="row">{C._esc(label)} <input type="number" min="0" name="a_{k}" value="{C._esc(pr.get(k, d))}" class="module-select"><span class="cv-dim">{C._esc(hint)}</span></label>""" for k, label, d, hint in ADVANCED)
     who = f"""<label class="row">Name <input name="name" value="{C._esc(pr.get("name", ""))}" class="grow module-select" placeholder="e.g. Poser"></label><label class="row">What it is for <input name="about" value="{C._esc(pr.get("about", ""))}" class="grow module-select"></label><label class="row">Works for (people, comma separated; * everyone) <input name="users" value="{C._esc(", ".join(pr.get("users") or []))}" class="grow module-select"></label><label class="row">Under the account <select name="account" class="module-select">{accts}</select><span class="cv-dim">it never reaches more than this account</span></label><label>Standing instructions<textarea name="system" class="cm-input" rows="4" style="width:100%">{C._esc(pr.get("system", ""))}</textarea></label>"""
