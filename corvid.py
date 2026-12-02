@@ -1002,7 +1002,7 @@ async def code_updates(request: Request): return HTMLResponse(MACHINES.updates_h
 async def downloads(request: Request, face: str): return HTMLResponse(await BESIDE["resources_view"].downloads_html(face) if _admin(request) else "")   # Settings, Models following downloads under way
 
 @router.get("/res_tests", response_class=HTMLResponse)
-async def res_tests(request: Request): return HTMLResponse(BESIDE["resources_view"].tests_html())
+async def res_tests(request: Request, face: str = ""): return HTMLResponse(BESIDE["resources_view"].tests_html(face if _admin(request) else ""))   # face: where the clear button refreshes (an admin's)
 
 @router.get("/runs", response_class=HTMLResponse)
 async def runs(request: Request, face: str, key: str): return HTMLResponse(_run_list(request, AV.lib.get("face", face), key))

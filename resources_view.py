@@ -11,7 +11,7 @@ TESTS = {}   # provider id -> {"running": bool, "notes": [...], "result": {...}}
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({"corvid_res_sync": [_h_sync], "corvid_res_test": [_h_test], "corvid_res_test_all": [_h_test_all], "corvid_res_copy": [_h_copy], "corvid_res_bring": [_h_bring], "corvid_res_info": [_h_info], "corvid_res_caps": [_h_caps], "corvid_res_projfind": [_h_projfind], "corvid_res_projget": [_h_projget], "corvid_res_rename": [_h_rename], "corvid_res_label": [_h_label], "corvid_res_remove": [_h_remove], "corvid_res_pull": [_h_pull], "corvid_res_dl": [_h_dl], "corvid_res_dl_rm": [_h_dl_rm], "corvid_res_naming": [_h_naming], "corvid_res_forget": [_h_forget], "corvid_res_unstore": [_h_unstore]})
+    C.IM.scripts.update({"corvid_res_sync": [_h_sync], "corvid_res_test": [_h_test], "corvid_res_test_all": [_h_test_all], "corvid_res_copy": [_h_copy], "corvid_res_bring": [_h_bring], "corvid_res_info": [_h_info], "corvid_res_caps": [_h_caps], "corvid_res_projfind": [_h_projfind], "corvid_res_projget": [_h_projget], "corvid_res_rename": [_h_rename], "corvid_res_label": [_h_label], "corvid_res_remove": [_h_remove], "corvid_res_pull": [_h_pull], "corvid_res_dl": [_h_dl], "corvid_res_dl_rm": [_h_dl_rm], "corvid_res_naming": [_h_naming], "corvid_res_forget": [_h_forget], "corvid_res_unstore": [_h_unstore], "corvid_res_tests_clear": [_h_tests_clear]})
 
 # --- Figures as text ---
 
@@ -111,7 +111,7 @@ async def p_resources(c) -> str:
         store = _disks([p for p in parts if p["kind"] == "storage"])
         link = figs.get(f"portal~{gid}", {})
         t = TESTS.get(gid, {})
-        test = f"""<span class="cv-dim">{C._esc(t["notes"][-1] if t.get("notes") else "testing ...")}</span>""" if t.get("running") else C._btn("Test", "res_test", "ui-btn cv-small", face=c.face["id"], pid=gid, title="Measures the machine (processor, memory, disk), the path to it from this portal and to each other machine, and each chat model on it (speed, and memory held once loaded). Models load one after another; work running there waits its turn.") if admin and gid in provs else ""
+        test = f"""<span class="cv-dim">{C._esc(t["notes"][-1] if t.get("notes") else "testing ...")}</span>""" if t.get("running") else C._btn("Test the machine", "res_test", "ui-btn cv-small", face=c.face["id"], pid=gid, part="system", title="Measures the machine (processor, memory, disk), the path to it from this portal and to each other machine, and each network it shares with them. Loads no model.") + C._btn("Test its models", "res_test", "ui-btn cv-small", face=c.face["id"], pid=gid, part="models", title="Loads and times each chat model on it, one after another (speed, and memory held once loaded); work running there waits its turn.") if admin and gid in provs else ""
         clear = C._btn("&#x2715; results", "res_forget", "ui-btn cv-small", face=c.face["id"], grp=gid, confirm=f"""Clear the test results of {g["name"]} (the machine, its models' speeds there, its paths)? What it says of itself stays; the next Test starts them again.""", title="Clears its measured figures, for results taken before a change that made them wrong") if admin else ""
         return f"""<tr><td><b>{C._esc(g["name"])}</b></td><td>{_fig(cpu.get("threads"))}</td><td>{_fig(cpu.get("cpu_mb_s_all"), "MB/s")}</td><td>{_fig(ram.get("total_gb"), "GB")}{_gpus(parts)}</td><td>{_busy(ram, "mem_gb_s", "GB/s")}</td><td>{_fig(figs.get(f"{gid}/storage/models", {}).get("disk_read_gb_s"), "GB/s")}</td><td>{_fig(link.get("to_mb_s"), "MB/s")} / {_fig(link.get("from_mb_s"), "MB/s")}{" | " + _fig(link.get("rtt_ms"), "ms") if link.get("rtt_ms") else ""}</td><td class="cv-dim">{store}</td><td>{test}{clear}</td></tr>{_reached(g["name"], parts)}"""
     head = """<tr><th>machine</th><th>threads</th><th title="SHA-256 hashing on every thread at once, in MB of data hashed per second: a rough comparison of the machines' integer speed. Not the arithmetic models use, and not a memory figure.">processor (hashing)</th><th>memory</th><th title="Copying between two buffers on up to 8 threads, read and written counted both (as STREAM counts): roughly half to two thirds of the memory's rated peak. Work running there at the time (a loaded model answering) shares the bus and makes it read low: such a result is marked and kept apart.">memory rate (copy)</th><th>disk read (models)</th><th>path from / to this portal | round trip</th><th>storage free / total</th><th></th></tr>"""
@@ -147,10 +147,13 @@ async def p_resources(c) -> str:
         if a["id"] == b["id"]: return '<td class="cv-dim">-</td>'
         f = figs.get(f"""{a["id"]}~{b["id"]}""", {}).get("to_mb_s") or figs.get(f"""{b["id"]}~{a["id"]}""", {}).get("from_mb_s")
         lag = figs.get(f"""{a["id"]}~{b["id"]}""", {}).get("rtt_ms") or figs.get(f"""{b["id"]}~{a["id"]}""", {}).get("rtt_ms")   # a round trip is the same both ways
-        return f"<td>{_fig(f, 'MB/s')}{' | ' + _fig(lag, 'ms') if lag else ''}</td>" if f else '<td class="cv-dim" title="not tested yet: Test on either machine measures it">-</td>'
-    paths = f"""<b>Paths between machines</b> <span class="cv-dim">row to column, as measured by Test on either one; after the bar: the round trip of a small request (the delay alone)</span><div class="scroll-pane"><table class="cv-tbl"><tr><th>from &#x2192; to</th>{"".join(f'<th>{C._esc(g["name"])}</th>' for g in machines)}</tr>{"".join(f'<tr><td><b>{C._esc(a["name"])}</b></td>{"".join(path(a, b) for b in machines)}</tr>' for a in machines)}</table></div>""" if len(machines) > 1 else ""
-    poll = f"""<div id="cv-res-tests" hx-get="{C._P}/res_tests" hx-trigger="load, every 3s" hx-swap="innerHTML"></div>""" if TESTS else ""
-    every = C._btn("Test every machine", "res_test_all", face=c.face["id"], title="Each machine in turn, never two at once (so one test's traffic does not slow another's): the machine, its paths, its chat models. Takes a while; work running on a machine waits its turn while its models are tested.") if admin and not any(t.get("running") for t in TESTS.values()) else ""
+        lane = max(((k.split("@", 1)[1], v["to_mb_s"]) for k, v in figs.items() if k.startswith(f"""{a["id"]}~{b["id"]}@""") and (v.get("to_mb_s") or {}).get("best")), key=lambda x: x[1]["best"], default=None)   # the fastest other network the two share, as measured (a copy between them goes by it)
+        other = f"""<br><span class="cv-dim">fastest lane {C._esc(lane[0])}:</span> {_fig(lane[1], "MB/s")}""" if lane and (not f or lane[1]["best"] > (f.get("best") or 0) * 1.2) else ""
+        lagged = " | " + _fig(lag, "ms") if lag else ""
+        return f"""<td>{_fig(f, "MB/s")}{lagged}{other}</td>""" if f or other else '<td class="cv-dim" title="not tested yet: Test on either machine measures it">-</td>'
+    paths = f"""<b>Paths between machines</b> <span class="cv-dim">row to column, as measured by Test on either one, by the address each machine is known by here; after the bar: the round trip of a small request (the delay alone). Under it, when faster: the fastest other network the two share (all of them: Network, below), which a copy between them uses</span><div class="scroll-pane"><table class="cv-tbl"><tr><th>from &#x2192; to</th>{"".join(f'<th>{C._esc(g["name"])}</th>' for g in machines)}</tr>{"".join(f'<tr><td><b>{C._esc(a["name"])}</b></td>{"".join(path(a, b) for b in machines)}</tr>' for a in machines)}</table></div>""" if len(machines) > 1 else ""
+    poll = f"""<div id="cv-res-tests" hx-get="{C._P}/res_tests?face={c.face["id"]}" hx-trigger="load, every 3s" hx-swap="innerHTML"></div>""" if TESTS else ""
+    every = C._btn("Test every machine", "res_test_all", face=c.face["id"], part="system", title="Each machine in turn, never two at once (so one test's traffic does not slow another's): the machine and its paths. Loads no model.") + C._btn("Test every machine's models", "res_test_all", face=c.face["id"], part="models", title="Each machine in turn: its chat models, loaded and timed one after another. Takes a while; work running on a machine waits its turn.") if admin and not any(t.get("running") for t in TESTS.values()) else ""
     some = f"""<details><summary class="cv-dim">Test a set of machines (the paths among them)</summary><form class="row" style="flex-wrap:wrap" id="cv-test-set" onsubmit="return false">{"".join(f'<label class="chip"><input type="checkbox" name="ids" value="{C._esc(g["provider"])}"> {C._esc(g["name"])}</label>' for g in machines if g.get("provider") and C.AV.lib.has("provider", g["provider"]) and not C.AV.lib.get("provider", g["provider"]).get("speaks"))}<label class="cv-dim" title="Also load and time each ticked machine's chat models (slow); without it only the machines and the paths between them are measured"><input type="checkbox" name="models" value="1"> their models too</label>{C._btn("Test these", "res_test_all", "ui-btn cv-small", face=c.face["id"], include="#cv-test-set")}</form>{C._dim("For a group that will work together (one split model, a pipeline across machines): each ticked machine in turn measures its path to every other ticked one, so the table below fills for that group only.")}</details>""" if every else ""
     forget = C._btn("Clear every test result", "res_forget", "ui-btn cv-danger", face=c.face["id"], confirm="Clear the test results of every machine, model and path? What the machines say of themselves stays; Test measures again.", title="For results taken before changes that made them wrong") if admin else ""
     top = f"""<div class="row">{C._btn("Read the machines again", "res_sync", face=c.face["id"], title="Asks every machine for its parts, places and models. Measurements are kept.")}{every}<span class="grow"></span>{forget}</div>{some}"""
@@ -161,9 +164,11 @@ async def p_resources(c) -> str:
                <b>Models</b> <span class="cv-dim">one row per distinct file, under every name it has; a column per machine: decode speed there</span>
                <div class="scroll-pane"><table class="cv-tbl">{mhead}{"".join(mrow(m) for m in ms) or '<tr><td class="cv-dim">no models listed</td></tr>'}</table></div>"""
 
-def tests_html() -> str:
-    """What the tests started from this page are doing, or what they ended with."""
-    rows = "".join(f"""<div class="row"><b class="grow">{C._esc(pid)}</b><span class="chip {"cv-mid" if t["running"] else "cv-ok"}">{"testing" if t["running"] else "done: read again to see the figures"}</span></div><div class="cv-dim" style="margin:0 0 .3rem 1em;overflow-wrap:anywhere">{C._esc(" | ".join(t["notes"][-3:]))}</div>""" for pid, t in TESTS.items())   # what each test answered on a line of its own: beside the name it squeezed both
+def tests_html(face: str = "") -> str:
+    """What the tests and copies started from this page are doing, or what they ended with; finished ones can be cleared from the list."""
+    chip = lambda t: ("cv-mid", "under way") if t["running"] else ("cv-bad", "stopped") if any(n.startswith("stopped:") for n in t["notes"]) else ("cv-ok", "done: read again to see the figures")
+    clear = f"""<div class="row"><span class="grow"></span>{C._btn("Clear finished from this list", "res_tests_clear", "ui-btn cv-small", face=face, title="Takes the finished and stopped entries off this list; what they measured or copied stays")}</div>""" if face and any(not t["running"] for t in TESTS.values()) else ""
+    rows = clear + "".join(f"""<div class="row"><b class="grow">{C._esc(pid)}</b><span class="chip {chip(t)[0]}">{chip(t)[1]}</span></div><div class="cv-dim" style="margin:0 0 .3rem 1em;overflow-wrap:anywhere">{C._esc(" | ".join(t["notes"][-3:]))}</div>""" for pid, t in TESTS.items())   # what each test answered on a line of its own: beside the name it squeezed both
     return rows
 
 # --- Handlers ---
@@ -200,7 +205,7 @@ async def p_models(c) -> str:
         locs = {C._esc(names.get(cp["grp"], cp["grp"])): C._esc(cp.get("location") or "") for cp in m["copies"]}
         loc = "<br>".join(f"""<span class="cv-key">{w}</span> {p or "-"}""" for w, p in locs.items())
         return f"""<tr class="cv-mrow" data-kinds="{C._esc(" ".join(kinds))}" data-size="{m["size"]}" data-copies="{len(m["copies"])}" data-name="{C._esc(bv[0].lower())}"><td class="mono"><b>{C._esc(bv[0]) if first else ""}</b></td><td class="mono">{C._esc(bv[1] or "-")}</td><td class="mono cv-dim" style="overflow-wrap:anywhere">{C._esc(", ".join(nm))} {C._btn("&#x2139;", "res_info", "ui-btn cv-small", face=c.face["id"], mid=m["id"], title="Where each copy's files are, what its header says, and renaming it")}</td><td class="cv-dim">{C._esc(", ".join(kinds) or "-")}</td><td>{_num(round(m["size"] / 1e9, 1), "GB")}</td><td class="cv-loc cv-dim mono" style="overflow-wrap:anywhere">{loc}</td>{"".join(cell(m, g) for g in machines)}</tr>"""
-    poll = f"""<div id="cv-res-tests" hx-get="{C._P}/res_tests" hx-trigger="load, every 3s" hx-swap="innerHTML"></div>""" if TESTS else ""
+    poll = f"""<div id="cv-res-tests" hx-get="{C._P}/res_tests?face={c.face["id"]}" hx-trigger="load, every 3s" hx-swap="innerHTML"></div>""" if TESTS else ""
     head = f"""<thead><tr><th title="the base name: files of one model in other quantizations are together">model</th><th title="quantization: the file header's, the server's, or the name's">variant</th><th>names it has</th><th>does</th><th>size</th><th title="where each copy sits">place</th>{"".join(f"<th>{C._esc(g['name'])}</th>" for g in machines)}</tr></thead>"""
     servers = [g for g in machines if g["kind"] == "server"]
     pulls = "".join(f"""<form class="row" style="flex-wrap:wrap" onsubmit="return false" id="cv-pull-{n}"><span class="cv-key">{C._esc(g["name"])}</span><input name="model" class="module-select" placeholder="model name, as its registry names it" title="For example qwen3:8b. The server fetches it itself, from the registry it is set to use (an outside server unless it was pointed elsewhere).">{C._btn("Pull", "res_pull", "ui-btn cv-small", face=c.face["id"], grp=g["id"], include=f"#cv-pull-{n}")}<span class="cv-dim">or on that machine: <span class="mono">ollama pull &lt;name&gt;</span> | <span class="mono">ollama rm &lt;name&gt;</span></span></form>""" for n, g in enumerate(servers)) if admin else ""
@@ -415,13 +420,19 @@ def _models_on(p: dict) -> list:
     """The chat models on a machine that are on (not standby), as (name there, model id)."""
     return [(cp["name"], m["id"]) for m in C.AV.resources.models() for cp in m["copies"] if cp["grp"] == p["id"] and "chat" in m["facts"].get("capabilities", []) and not cp["location"]]
 
-async def _run(p: dict, among: list = None, models: bool = True):
-    """One machine's tests, followed in TESTS; a stop keeps what was measured before it. among: only the paths to these machines; models False: no model is loaded (paths and the machine only)."""
+async def _run(p: dict, among: list = None, models: bool = True, system: bool = True):
+    """One machine's tests, followed in TESTS; a stop keeps what was measured before it. among: only the paths to these machines; models False: no model is loaded (paths and the machine only); system False: only its models."""
     ms = _models_on(p) if models else []
-    TESTS[p["id"]] = t = {"running": True, "notes": [f"""testing: the machine, its paths{f" to {len(among)} other(s)" if among is not None else ""}, {len(ms)} model(s)"""]}
-    try: t["result"] = await C.AV.resources.characterize(p, ms, t["notes"].append, among)
+    paths = f" to {len(among)} other(s)" if among is not None else ""
+    TESTS[p["id"]] = t = {"running": True, "notes": [f"""testing: {f"the machine, its paths{paths}, " if system else ""}{len(ms)} model(s)"""]}
+    try: t["result"] = await C.AV.resources.characterize(p, ms, t["notes"].append, among, system)
     except C.PROV.ProviderError as e: t["notes"].append(f"stopped: {e}")
     t["running"] = False
+
+async def _h_tests_clear(request, payload, imr):
+    """The finished and stopped entries taken off the list of tests and copies."""
+    for k in [k for k, t in TESTS.items() if not t["running"]]: TESTS.pop(k)
+    return await C._refresh(request, imr, payload["face"])
 
 async def _h_forget(request, payload, imr):
     """Test results cleared, of one machine or of all (Resources.forget)."""
@@ -433,7 +444,7 @@ async def _h_test(request, payload, imr):
     """A machine's tests started in the background; the page follows them."""
     if not C._admin(request): return imr.oob(C._note("Only a portal admin starts tests: they load models on the machine.", True), "cv-msg")
     p = C.AV.lib.get("provider", payload["pid"])
-    asyncio.create_task(_run(p))
+    asyncio.create_task(_run(p, models=payload.get("part") != "system", system=payload.get("part") != "models"))   # part: "system" (the machine and its paths), "models", or both when not said
     return await C._refresh(request, imr, payload["face"], C._note(f"""Testing {C._esc(p.get("name") or p["id"])}: this page follows it."""))
 
 async def _h_test_all(request, payload, imr):
@@ -446,7 +457,7 @@ async def _h_test_all(request, payload, imr):
     for p in ps: TESTS[p["id"]] = {"running": True, "notes": ["waiting its turn"]}
     async def go():
         await C.AV.resources.sync()
-        for p in ps: await (_run(p, [q["id"] for q in ps], bool(payload.get("models"))) if ids else _run(p))
+        for p in ps: await (_run(p, [q["id"] for q in ps], bool(payload.get("models"))) if ids else _run(p, models=payload.get("part") != "system", system=payload.get("part") != "models"))
     asyncio.create_task(go())
     return await C._refresh(request, imr, payload["face"], C._note(f"""Testing {len(ps)} machine(s) one after another: this page follows them."""))
 
