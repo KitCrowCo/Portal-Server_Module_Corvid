@@ -86,7 +86,7 @@ def _later(sid: str, user: str, warm):
     async def go():
         t0 = time.time()
         try: got = await warm()
-        except (ValueError, KeyError) as e: got = {"_unplaced": str(e)}
+        except Exception as e: got = {"_unplaced": f"{type(e).__name__}: {e}"}   # whatever stopped it is said in place of "preparing ...", never left waiting
         words, title, ok = said(got, time.time() - t0)
         await C.WS.send_personal_message(_span(sid, words, title, "cv-ok" if ok else "cv-err"), user)
     asyncio.ensure_future(go())
@@ -98,8 +98,24 @@ def prepare(face_id: str, cid: str) -> str:
 async def _h_prepare(request, payload, imr):
     user, face = C._user(request), C.AV.lib.get("face", payload["face"])
     t, spec, sid = C._talk(user, payload["cid"]), C._conv_spec(face), f"""cv-warm-{C._elid(payload["cid"])}"""
-    _later(sid, user, lambda: C.AV.warm(C._pipe(spec, t), C._turn_inputs(spec, t, user), owner=user, profiles=face.get("profiles", []), pins=C._pins(spec, t), may=C._may(request), case=face.get("case")))
+    async def both():   # the turn's own roles, then - in a conversation that is spoken and heard - its recognizer and voice, each on its own so one that fails leaves the others warmed and is said
+        got = await C.AV.warm(C._pipe(spec, t), C._turn_inputs(spec, t, user), owner=user, profiles=face.get("profiles", []), pins=C._pins(spec, t), may=C._may(request), case=face.get("case"))
+        return {**got, **await _speech_warm(face, spec, user, C._pins(spec, t))}
+    _later(sid, user, both)
     return imr.raw(_span(sid, "preparing ..."))
+
+async def _speech_warm(face: dict, spec: dict, user: str, pins: dict) -> dict:
+    """{role: what warming it did} for a conversation's ears (spec "hear") and voice (spec "speak"): placed as a turn places them, then loaded on that machine and kept there as any warmed model is."""
+    out = {}
+    for role, key, cap in (("ears", "hear", "speech_to_text"), ("voice", "speak", "text_to_speech")):
+        if not spec.get(key): continue
+        t0 = time.time()
+        try:
+            p, b = await C.MEDIA._placed(face, user, role, C.MEDIA._role_of(spec[key], role), pins)
+            w = await C.PROV.warm(p, cap, b.get("asset", ""), b.get("body") or {})
+            out[role] = {"provider": p.get("name") or p["id"], "asset": b.get("asset", ""), "seconds": round(time.time() - t0, 1), **{k: w[k] for k in ("why", "how", "read_ahead") if k in w}}
+        except Exception as e: out[role] = {"error": f"{type(e).__name__}: {e}"}   # one that cannot be warmed is said; the others stay warmed
+    return out
 
 async def _h_warm(request, payload, imr):
     """Warm on a status panel: for its role only, with what a run started from this face now would be given."""

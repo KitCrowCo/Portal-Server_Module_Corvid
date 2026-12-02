@@ -88,12 +88,19 @@ def _source(d: dict):
     take = next((k for k in d["takes"] if k["id"] == d["clone"].get("take") and k.get("file")), None)
     return {**take, "take": True} if take else next((h for h in d["hears"] if h.get("file")), None)
 
+_ENGINE = {"speech_torch": "Qwen3-TTS", "speech_clone": "F5-TTS"}   # the program behind a voice-making asset, as the choice names it
+
+def _makers(request) -> list:
+    """[(machine, asset)] that make voices on that machine itself: an asset a machine only passes on from another machine (its remote program) is left to the machine that has it, or the voice would be made there under this machine's name."""
+    return [(q, a) for q, assets in _machines(request, "voice_clone_add") for a in C.ROLES._own(C.AV.lib, assets)]
+
 def _clone_form(request, d: dict) -> str:
     ms = _machines(request, "voice_clone_add")
     if not ms: return C._dim("No machine makes voices yet: install the speech_torch program (Qwen3-TTS: one voice across Chinese, English, Japanese, Korean, German, French, Russian, Portuguese, Spanish, Italian) on a machine that can run PyTorch.")
     last, f = _source(d), d["clone"]
+    made = [(f"""{q["id"]}|{a["name"]}""", f"""{q.get("name") or q["id"]} - {a["name"]} ({_ENGINE.get(a.get("adapter"), a.get("adapter") or "")})""") for q, a in _makers(request)]
     said = (f"""From the take "{C._esc(last["text"][:60])}" ({last.get("secs", "?")} s): its words are known exactly. """ + C._btn("Use the last recording instead", "lab_form", part="clone", take="-") if last.get("take") else f"""From the last recording above ({last.get("duration_s", "?")} s): 3 to 15 s of one clear voice works best; its words are what was heard, corrected by you.""") if last else "Record (or pick a file) under Hear first, or press Voice from this on a take: that sound is what the voice is made from."
-    return f"""<form id="cv-lab-clone-f" class="cv-form" onsubmit="return false">{C._dim(said)}<textarea name="text" class="module-input" rows="2" style="width:100%" placeholder="the exact words of the recording">{C._esc(f.get("text") or (last or {}).get("text", ""))}</textarea><div class="row" style="flex-wrap:wrap"><input name="name" class="module-input" placeholder="voice name (letters, digits, - and _)" value=""><label>machine {_sel("pid", [(q["id"], q.get("name") or q["id"]) for q, _ in ms], f.get("pid"))}</label><span class="grow"></span>{C._btn("Make the voice", "lab_clone", include="#cv-lab-clone-f") if last else ""}</div></form>"""
+    return f"""<form id="cv-lab-clone-f" class="cv-form" onsubmit="return false">{C._dim(said)}<textarea name="text" class="module-input" rows="2" style="width:100%" placeholder="the exact words of the recording">{C._esc(f.get("text") or (last or {}).get("text", ""))}</textarea><div class="row" style="flex-wrap:wrap"><input name="name" class="module-input" placeholder="voice name (letters, digits, - and _)" value=""><label>made by {_sel("made", made, f.get("made"))}</label><span class="grow"></span>{C._btn("Make the voice", "lab_clone", include="#cv-lab-clone-f") if last else ""}</div></form>"""
 
 # --- Train a wake word (a machine's wake_train program: openWakeWord from synthetic speech, hours of work there) ---
 
@@ -242,12 +249,14 @@ async def _h_clone(request, payload, imr):
     """A voice made from the last recording and its words, on the chosen machine (voice_clone_add: a name already there is refused, nothing is replaced)."""
     user = C._user(request)
     d = _load(user)
-    d["clone"] = {**d["clone"], "text": payload.get("text", ""), "pid": payload.get("pid", "")}
+    d["clone"] = {**d["clone"], "text": payload.get("text", ""), "made": payload.get("made", "")}
+    pid, model = (payload.get("made") or "|").split("|", 1)   # the machine and its own voice-making asset: named, so the machine does not hand the work to another (its remote program)
     _save(user, d)
     last = _source(d)
     if not (last and payload.get("name", "").strip() and payload.get("text", "").strip()): return imr.oob(C._note("A recording, a name and its exact words are needed.", True), "cv-lab-clone")
-    p = C.AV.lib.get("provider", payload["pid"])
-    try: r = (await C.PROV.run(p, "voice_clone_add", {"name": payload["name"].strip(), "audio_b64": base64.b64encode((C.MEDIA._audio_dir(user) / last["file"]).read_bytes()).decode(), "text": payload["text"].strip()}))["result"] or {}
+    if not (pid and model): return imr.oob(_clone_form(request, d) + C._note("Pick what makes the voice (machine and program).", True), "cv-lab-clone")
+    p = C.AV.lib.get("provider", pid)
+    try: r = (await C.PROV.run(p, "voice_clone_add", {"model": model, "name": payload["name"].strip(), "audio_b64": base64.b64encode((C.MEDIA._audio_dir(user) / last["file"]).read_bytes()).decode(), "text": payload["text"].strip()}))["result"] or {}
     except C.PROV.ProviderError as e: return imr.oob(_clone_form(request, d) + C._note(str(e), True), "cv-lab-clone")
     C.AV.seen.forget(f"""{p["id"]}:info:voice_list""")
     return imr.oob(_clone_form(request, d) + C._note(f"""Made {C._esc(r.get("voice", ""))} ({r.get("seconds", "?")} s of reference). {C._esc(r.get("note", ""))} Say something with it above (machine {C._esc(p.get("name") or p["id"])}, voice id {C._esc(r.get("voice", ""))}), in any of its languages: the same voice speaks each.""", False), "cv-lab-clone")

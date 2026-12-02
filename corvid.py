@@ -595,14 +595,16 @@ async def p_roles(c) -> str:
     pl, offers = AV.lib.get("pipeline", _pipe(conv, t)) if AV.lib.has("pipeline", _pipe(conv, t)) else None, _mine(c.request, await _offers())
     if not pl: return _no_pipelines()
     NV, pls = BESIDE["needs_view"], _conv_pipes(conv, t)
-    roles = {r: need for p in pls for r, need in (p.get("roles") or {}).items()}
+    voiced = conv.get("speak") and any(p["id"] == conv["speak"] and "voice" in (p.get("roles") or {}) for p in pls)   # the voice is chosen with its machine under Speaking and listening (one choice, two levels), not here as well
+    roles = {r: need for p in pls for r, need in (p.get("roles") or {}).items() if not (voiced and r == "voice" and p["id"] == conv["speak"])}
     got = {r: await NV.now(next(p["id"] for p in pls if r in (p.get("roles") or {})), r, need, _user(c.request), c.face.get("profiles", [])) for r, need in roles.items()}
     def usual(r):
         g = got[r]
         return "placed when it starts (being placed now ...)" if g.get("pending") else "placed when it starts: nothing can do it now" if g.get("error") else f"""placed when it starts (now: {g["asset"]} on {(AV.lib.get("provider", g["provider"]) if AV.lib.has("provider", g["provider"]) else {}).get("name") or g["provider"]})"""
     fields = _role_fields(roles, offers, "")
     for f in fields: f.options, f.hx_intent, f.hx_target = [("", usual(f.name)), *f.options[1:]] if f.type == "select" else f.options, "corvid_pin", "none"
-    return f"""{_unreached(offers)}<form onsubmit="return false"><input type="hidden" name="cid" value="{_esc(t["id"])}"><input type="hidden" name="pipeline" value="{_esc(",".join(p["id"] for p in pls))}">{_group(fields).render(_role_values(_pins(conv, t)), name_prefix="r_")}</form>{_dim("A choice here is a pin: it holds for this conversation and nothing switches it.")}"""
+    elsewhere = _dim("The voice, and the machine that speaks it, are chosen under Speaking and listening.") if voiced else ""
+    return f"""{_unreached(offers)}{elsewhere}<form onsubmit="return false"><input type="hidden" name="cid" value="{_esc(t["id"])}"><input type="hidden" name="pipeline" value="{_esc(",".join(p["id"] for p in pls))}">{_group(fields).render(_role_values(_pins(conv, t)), name_prefix="r_")}</form>{_dim("A choice here is a pin: it holds for this conversation and nothing switches it.")}"""
 
 async def p_params(c) -> str:
     """The inputs of the face's conversation pipeline as they hold for the conversation shown: its own value where one was set here, else the face's, else the pipeline's default. How much is shown is the conversation panel's "show" (see _levels)."""
@@ -1001,6 +1003,9 @@ async def code_updates(request: Request): return HTMLResponse(MACHINES.updates_h
 @router.get("/downloads", response_class=HTMLResponse)
 async def downloads(request: Request, face: str): return HTMLResponse(await BESIDE["resources_view"].downloads_html(face) if _admin(request) else "")   # Settings, Models following downloads under way
 
+@router.get("/voice_pick", response_class=HTMLResponse)
+async def voice_pick(request: Request, face: str, cid: str): return await MEDIA.voice_pick_get(request, face, cid)   # a conversation's voice choice redrawn while machines' lists come in
+
 @router.get("/res_tests", response_class=HTMLResponse)
 async def res_tests(request: Request, face: str = ""): return HTMLResponse(BESIDE["resources_view"].tests_html(face if _admin(request) else ""))   # face: where the clear button refreshes (an admin's)
 
@@ -1014,7 +1019,7 @@ def init_module(env: dict):
     AV, PROV, ROLES, SEEN, STEPS, DATA = env["tools"]["aviary"].AVIARY, env["tools"]["aviary"].providers, env["tools"]["aviary"].roles, env["tools"]["aviary"].seen, env["tools"]["aviary"].steps, Path(env["data_dir"])
     AVP = env["tools"]["aviary"].P   # the plan rules (which roles a step uses ...)
     AV.lib.shipped.append(Path(__file__).parent / "library")
-    for p in ("now", "runs", "panel", "loading", "machine_age", "machine_section", "machines_grid", "downloads", "install", "offer_status", "res_tests", "code_updates", "report"): env.get("quiet_log", lambda x: None)(f"{_P}/{p}")   # polled every few seconds: their successful reads stay out of the access log (a core without quiet_log logs them as before)
+    for p in ("now", "runs", "panel", "loading", "machine_age", "machine_section", "machines_grid", "downloads", "install", "offer_status", "res_tests", "voice_pick", "code_updates", "report"): env.get("quiet_log", lambda x: None)(f"{_P}/{p}")   # polled every few seconds: their successful reads stay out of the access log (a core without quiet_log logs them as before)
     IM = env["InterfaceManager"](nesting_level=1, db_path=f"""{env["data_dir"]}/im_registry.db""")
     TM = BI.TabManager(namespace="corvid", tab_bar_id="cv-tab-bar", content_id="cv-workspace", render_content_fn=_tab_content, intent_prefix="corvid", IM=IM, scope="user", allow_new=False, closable=False)
     for intent in ("open", "focus"): IM.scripts[f"corvid_{intent}_tab"] = [_with_sides(getattr(TM, f"_{intent}"))]

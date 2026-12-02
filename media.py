@@ -5,7 +5,7 @@ import io, re, json, time, wave, base64, asyncio, difflib
 from pathlib import Path
 from urllib.parse import quote
 from fastapi import Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 
 C = None
 GALLERIES = {}   # space id -> the portal's ImageGallery over that space's folder
@@ -420,11 +420,9 @@ async def p_speech(c) -> str:
     if not spec.get("speak") and not spec.get("hear"): return C._dim("This face neither speaks nor listens.")
     s, voices, langs = speech(spec, t), await _heard_info(c.face, user, spec["speak"], "voice", "voice_list", C._pins(spec, t)) if spec.get("speak") else {}, await _heard_info(c.face, user, spec["hear"], "ears", "stt_languages", C._pins(spec, t)) if spec.get("hear") else {}
     F, as_face = C.BI.SettingField, "every answer" if spec.get("speak_typed") else "answers to spoken words"
-    voice_opts = [("", f"""(the machine's own{": " + voices["default"] if voices.get("default") else ""})""")] + [(v, v) for v in voices.get("installed", [])] + ([(s["voice"], s["voice"] + " (not listed now)")] if s["voice"] and s["voice"] not in voices.get("installed", []) else [])
     lang_opts = [("", "(found by listening)")] + [(x, x) for x in langs.get("languages", [])] + ([(s["language"], s["language"])] if s["language"] and s["language"] not in langs.get("languages", []) else [])
     g = C._group([F("speak", "Speak", "select", options=[("", f"as this face does ({as_face})"), ("all", "every answer"), ("spoken", "answers to spoken words"), ("off", "nothing")]),
                   F("while_writing", "Speak while the answer is written", "checkbox", hint="Each finished sentence is spoken while the rest is still being written, and they play one after another: speech starts after the first sentence. Off: the whole answer is spoken once it is complete."),
-                  F("voice", "Voice", "select", options=voice_opts, hint="The voices the speaking machine has." if voices.get("installed") else "The speaking machine has not listed its voices yet (it does once its speech program has run)."),
                   F("length_scale", "Pace (1 = the voice's own; above 1 slower)", "number", advanced=True),
                   F("language", "Language listened for", "select", options=lang_opts),
                   *(F(f"lv_{code}", f"Voice for {LANG_NAMES.get(code, code)} ({code})", "select", options=[("", "(the voice above)"), *((v, v) for v in voices.get("installed", [])), *([(s["lang_voices"][code], s["lang_voices"][code] + " (not listed now)")] if s["lang_voices"].get(code) and s["lang_voices"][code] not in voices.get("installed", []) else [])], hint="Text in this language (a <lang> tag, or its writing system) is spoken with this voice; a Kokoro voice speaks with the phonemes of its own language (zf_ Mandarin, jf_ Japanese, ef_ Spanish, ff_ French ...), a clone (Qwen3) is told the language.") for code in _lang_rows(spec, s)),
@@ -445,7 +443,74 @@ async def p_speech(c) -> str:
                   F("identify", "Tell voices apart", "checkbox", hint="Each spoken message says who it most likely is, with how sure (voice: name 0.72); the model reads it as (name): ... Voices are added below."),
                   F("match", "Same person at or above (0-1)", "number", advanced=True, hint="The same voice usually scores 0.6-0.8, different voices under 0.3."),
                   F("guess", "Likely the person at or above (0-1)", "number", advanced=True, hint="Between this and the line above the name gets a ? for the model.")])
-    return f"""<form class="cv-form" id="cv-speech-f" onsubmit="return false">{g.render({**s, **{f"lv_{k}": v for k, v in (s["lang_voices"] or {}).items()}})}<div class="row"><span class="grow"></span>{C._btn("Save", "speech_save", face=c.face["id"], cid=t["id"], include="#cv-speech-f")}</div></form>{C._dim("Every spoken answer keeps its recording: the player on the answer plays it again. The speaker button under the conversation mutes speech in this browser. Saying only stop stops what is being said; with a wake word, go to sleep stops listening.")}<b>Voices told apart</b><div id="cv-voices">{voices_html(user, t["id"])}</div>"""
+    pick = voice_pick(c.request, c.face["id"], t) if spec.get("speak") else ""
+    return f"""{pick}<form class="cv-form" id="cv-speech-f" onsubmit="return false">{g.render({**s, **{f"lv_{k}": v for k, v in (s["lang_voices"] or {}).items()}})}<div class="row"><span class="grow"></span>{C._btn("Save", "speech_save", face=c.face["id"], cid=t["id"], include="#cv-speech-f")}</div></form>{C._dim("Every spoken answer keeps its recording: the player on the answer plays it again. The speaker button under the conversation mutes speech in this browser. Saying only stop stops what is being said; with a wake word, go to sleep stops listening.")}<b>Voices told apart</b><div id="cv-voices">{voices_html(user, t["id"])}</div>"""
+
+# --- Choosing a voice: the voice, and where it is spoken (machine and program), each choice narrowing the other ---
+
+ENGINES = (("clone:", "F5-TTS"), ("qwen3:", "Qwen3-TTS"))   # a voice-making program's prefix on the voices it lists, and its name as shown
+
+def _fresh(o: dict) -> str:
+    """How sure a machine's list is, in words: checked (and when), being checked again, or only remembered (its last check failed or never answered)."""
+    if o["pending"]: return "not answered yet"
+    if o["down"] or o["error"]: return f"""remembered from {o["age"]}; its last check failed"""
+    return f"""checked {o["age"]}{", checking again" if o["asking"] else ""}"""
+
+def voice_rows(request) -> list:
+    """Every voice offered to this person, one row per (voice, machine, program): {"voice", "id" (sent as the voice), "pid", "asset", "where", "fresh", "down"}. From what each machine last said: never waits on one. A clone voice is its own asset (clone:<name>, qwen3:<name>); a program that speaks many voices with one model lists them (its voice_list)."""
+    rows = []
+    for o in C._mine(request, C._offers_now()):
+        p, tts = o["p"], [a for a in o["assets"] if "text_to_speech" in (a.get("capabilities") or []) and a.get("adapter") != "remote"]
+        base = dict(pid=p["id"], fresh=_fresh(o), down=bool(o["down"] or o["error"]))
+        for a in tts:
+            if eng := next((e for pre, e in ENGINES if a["name"].startswith(pre)), ""): rows.append({**base, "voice": a["name"].split(":", 1)[1], "id": a["name"], "asset": a["name"], "where": f"""{p.get("name") or p["id"]} - {eng}"""})
+        if many := next((a for a in tts if not any(a["name"].startswith(pre) for pre, _ in ENGINES)), None):   # one program with one model and many voices (Piper, Kokoro): its voices as it lists them
+            vl = C.AV.seen.get(f"""{p["id"]}:info:voice_list""", lambda p=p: C.PROV.machine(p, "GET", "/info/voice_list", timeout=8.0), OFFER_VOICES_S)["value"] or {}
+            rows += [{**base, "voice": v, "id": v, "asset": many["name"], "where": f"""{p.get("name") or p["id"]} - {many["name"]}"""} for v in vl.get("installed") or []]
+    one = {}   # a voice named with different capitals on different machines (Sylus, sylus) is one voice: shown once, under the first spelling met
+    return [{**r, "voice": one.setdefault(r["voice"].lower(), r["voice"])} for r in rows]
+
+OFFER_VOICES_S = 600.0   # a machine's voice list is asked again in the background when older than this (a voice made here asks at once)
+
+def _auto(rows: list, voice: str) -> dict:
+    """Where a voice is spoken when left to the system: a machine whose last check answered, the most recently checked first."""
+    return next(iter(sorted((r for r in rows if r["voice"] == voice), key=lambda r: (r["down"], r["fresh"]))), {})
+
+def voice_pick(request, face_id: str, t: dict, said: str = "") -> str:
+    """The voice of a conversation as two choices that narrow each other: the voice (every machine's, once per name), and where it is spoken (Auto, or one machine and program that has it). Each change is kept at once; Refresh asks every machine again without waiting for them."""
+    rows, pin, s = voice_rows(request), (t.get("pins") or {}).get("voice") or {}, t.get("speech") or {}
+    voice = next((r["voice"] for r in rows if r["id"] == s.get("voice") and r["pid"] == pin.get("provider", r["pid"])), s.get("voice") or "")
+    where = "" if pin.get("auto") or not pin.get("provider") else f"""{pin["provider"]}|{pin.get("asset", "")}"""
+    here = [r for r in rows if not where or f"""{r["pid"]}|{r["asset"]}""" == where]
+    names = sorted({r["voice"] for r in here}, key=str.lower)
+    wl = lambda v: ", ".join(sorted({r["where"].split(" - ", 1)[1] for r in rows if r["voice"] == v}))
+    vo = [("", "(the speaking machine's own voice)"), *((v, f"""{v}  ({wl(v)}; on {len({r["pid"] for r in rows if r["voice"] == v})} machine(s))""") for v in names), *([(voice, f"{voice} (not offered now)")] if voice and voice not in names else [])]
+    places = {f"""{r["pid"]}|{r["asset"]}""": r for r in rows if not voice or r["voice"] == voice}
+    auto = _auto(rows, voice) if voice else {}
+    wo = [("", f"""Auto{": " + auto["where"] if auto else ""}"""), *((k, f"""{r["where"]}  ({r["fresh"]})""") for k, r in sorted(places.items(), key=lambda kv: kv[1]["where"])), *([(where, f"{where} (not offering it now)")] if where and where not in places else [])]
+    asking = any(o["asking"] or o["pending"] for o in C._offers_now())
+    change = C._act("voice_pick", face=face_id, cid=t["id"], include="#cv-voice-pick-f") + ' hx-trigger="change"'
+    poll = f""" hx-get="{C._P}/voice_pick?face={face_id}&cid={t["id"]}" hx-trigger="every 4s" hx-swap='outerHTML'""" if asking else ""   # only while a machine's answer is still coming: the choices are kept at each change, so a redraw loses nothing
+    return f"""<form id="cv-voice-pick-f" class="cv-form" onsubmit="return false"{poll}><div class="row" style="flex-wrap:wrap"><label>Voice <select name="voice" class="module-select" {change}>{C._options(vo, voice)}</select></label><label>spoken by <select name="where" class="module-select" {change}>{C._options(wo, where)}</select></label><span class="grow"></span>{C._btn("Refresh", "voice_pick", "ui-btn cv-small", face=face_id, cid=t["id"], refresh="1", include="#cv-voice-pick-f", title="Asks every machine again for what it offers; the lists stay as they are until each answers")}</div>{C._dim("Choosing a voice narrows where it can be spoken; choosing a machine narrows the voices. Each machine's list says how recent it is.")}{C._note(said) if said else ""}</form>"""
+
+async def _h_voice_pick(request, payload, imr):
+    """A voice or a place chosen (kept at once), or Refresh."""
+    user = C._user(request)
+    t = C._talk(user, payload["cid"])
+    if payload.get("refresh"):
+        for o in C._offers_now(): C._recheck(o["p"]["id"])
+        return imr.oob(voice_pick(request, payload["face"], t, "Asking every machine again: the lists fill in as each answers."), "cv-voice-pick-f")
+    rows, voice, where = voice_rows(request), payload.get("voice", ""), payload.get("where", "")
+    if where and voice and not any(f"""{r["pid"]}|{r["asset"]}""" == where and r["voice"] == voice for r in rows): where = ""   # a voice the chosen machine does not have: back to Auto for it
+    if where and not voice: voice = next((r["voice"] for r in rows if f"""{r["pid"]}|{r["asset"]}""" == where), "")
+    pick = next((r for r in rows if f"""{r["pid"]}|{r["asset"]}""" == where and r["voice"] == voice), None) or (_auto(rows, voice) if voice else None)
+    pins = {k: v for k, v in (t.get("pins") or {}).items() if k != "voice"}
+    if pick: pins["voice"] = {"provider": pick["pid"], "asset": pick["asset"], **({"auto": True} if not where else {})}
+    sp = {**(t.get("speech") or {}), "voice": pick["id"] if pick else voice}
+    C._talk_save(user, {**t, "pins": pins, "speech": {k: v for k, v in sp.items() if v != SPEECH.get(k)}})
+    return imr.oob(voice_pick(request, payload["face"], C._talk(user, payload["cid"]), f"""Kept: {pick["voice"]} on {pick["where"]}{" (Auto)" if not where else ""}.""" if pick else "Kept: the speaking machine's own voice."), "cv-voice-pick-f")
+
+async def voice_pick_get(request, face: str, cid: str): return HTMLResponse(voice_pick(request, face, C._talk(C._user(request), cid)))   # the choice redrawn while a machine's list is still coming
 
 def _recognizers(now: str) -> list:
     """Every speech-to-text model the machines offer, by name (smallest names first is not known, so in name order), with the conversation's own choice kept even when no machine lists it now."""
@@ -461,7 +526,7 @@ async def _h_speech_save(request, payload, imr):
     user = C._user(request)
     t = C._talk(user, payload["cid"])
     spec = C._conv_spec(C.AV.lib.get("face", payload["face"]))
-    got = C._group([C.BI.SettingField(k, k, KINDS.get(k, "text")) for k in SPEECH if k != "lang_voices"]).parse(payload)
+    got = {**C._group([C.BI.SettingField(k, k, KINDS.get(k, "text")) for k in SPEECH if k not in ("lang_voices", "voice")]).parse(payload), "voice": speech(spec, t)["voice"]}   # the voice is kept by its own choice above the form (voice_pick)
     got["lang_voices"] = {**{c: payload[f"lv_{c}"] for c in _lang_rows(spec, speech(spec, t)) if payload.get(f"lv_{c}")}, **({payload["lv_new"].strip().lower(): payload["lv_new_voice"]} if (payload.get("lv_new") or "").strip() and payload.get("lv_new_voice") else {})}   # one choice per language; an emptied one goes back to the voice above
     C._talk_save(user, {**t, "speech": {k: v for k, v in got.items() if v != SPEECH[k]}})
     return await C._refresh(request, imr, payload["face"], C._note("Saved: it holds from the next answer."))
@@ -555,5 +620,5 @@ async def spoken(user: str, t: dict, mid: str, sp: Speaker, text: str):
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({"corvid_speech_save": [_h_speech_save], "corvid_voice_person": [_h_voice_person]})
+    C.IM.scripts.update({"corvid_speech_save": [_h_speech_save], "corvid_voice_person": [_h_voice_person], "corvid_voice_pick": [_h_voice_pick]})
     C.IM.scripts["corvid_audio"] = [h_audio]   # the chat interface's microphone posts here (ChatManager audio_intent); corvid.py routes /media and /audio to the functions above
