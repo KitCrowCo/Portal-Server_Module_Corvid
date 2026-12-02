@@ -11,8 +11,8 @@ def init(c):
 def R(): return C.ENV["tools"]["aviary"].reach
 
 def _accounts() -> list:
-    """The AI accounts: those the portal's scope knows as kind ai, and the portal's own AI account."""
-    return sorted({R().PRIMARY, *(n for n, a in C.ENV["services"]["scope"]["accounts"]().items() if a.get("kind") == "ai")})
+    """The accounts an AI acts through: the identities' own, any the scope marks as kind ai, and aviary."""
+    return sorted({R().PRIMARY, *(i["account"] for i in C.AV.lib.list("identity") if i.get("account")), *(n for n, a in C.ENV["services"]["scope"]["accounts"]().items() if a.get("kind") == "ai")})   # accounts an AI acts through: the identities' own, and any marked ai
 
 # --- Panel ---
 async def p_reach(c) -> str:

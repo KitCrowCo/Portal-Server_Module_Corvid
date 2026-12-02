@@ -397,8 +397,9 @@ _LANG_TAIL = re.compile(r"<(?:/?l(?:a(?:n(?:g[^>]*)?)?)?)?$")   # a tag still be
 def plain(text: str) -> str: return _LANG_TAIL.sub("", _LANG.sub("", text))   # an answer as shown: its language tags left out (they only choose voices)
 
 def speech(spec: dict, t: dict) -> dict:
-    """How this conversation is spoken and heard: the defaults, the face's own ("speech" in its conversation panel), then the conversation's."""
-    return {**SPEECH, **(spec.get("speech") or {}), **(t.get("speech") or {})}
+    """How this conversation is spoken and heard: the defaults, the face's own ("speech" in its conversation panel), the identity's own voice (who it is: "voice", and "lang_voices" when it has a voice per language), then the conversation's (a voice chosen there is a voice it puts on, not its own). Which machine speaks is not part of any of these: that is the voice pin (where)."""
+    i = C._identity(spec)
+    return {**SPEECH, **(spec.get("speech") or {}), **{k: i[k] for k in ("voice", "lang_voices") if i.get(k)}, **(t.get("speech") or {})}
 
 def speaks(spec: dict, t: dict, spoken: bool) -> bool:
     """Whether this turn's answer is spoken: the conversation's choice, else the face's (every answer with "speak_typed", otherwise answers to spoken words)."""
@@ -484,7 +485,8 @@ def voice_pick(request, face_id: str, t: dict, said: str = "") -> str:
     here = [r for r in rows if not where or f"""{r["pid"]}|{r["asset"]}""" == where]
     names = sorted({r["voice"] for r in here}, key=str.lower)
     wl = lambda v: ", ".join(sorted({r["where"].split(" - ", 1)[1] for r in rows if r["voice"] == v}))
-    vo = [("", "(the speaking machine's own voice)"), *((v, f"""{v}  ({wl(v)}; on {len({r["pid"] for r in rows if r["voice"] == v})} machine(s))""") for v in names), *([(voice, f"{voice} (not offered now)")] if voice and voice not in names else [])]
+    own = C._identity(C._conv_spec(C.AV.lib.get("face", face_id))).get("voice", "") if C.AV.lib.has("face", face_id) else ""
+    vo = [("", f"(its own voice: {own})" if own else "(the speaking machine's own voice)"), *((v, f"""{v}  ({wl(v)}; on {len({r["pid"] for r in rows if r["voice"] == v})} machine(s))""") for v in names), *([(voice, f"{voice} (not offered now)")] if voice and voice not in names else [])]
     places = {f"""{r["pid"]}|{r["asset"]}""": r for r in rows if not voice or r["voice"] == voice}
     auto = _auto(rows, voice) if voice else {}
     wo = [("", f"""Auto{": " + auto["where"] if auto else ""}"""), *((k, f"""{r["where"]}  ({r["fresh"]})""") for k, r in sorted(places.items(), key=lambda kv: kv[1]["where"])), *([(where, f"{where} (not offering it now)")] if where and where not in places else [])]
