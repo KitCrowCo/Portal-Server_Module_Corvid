@@ -53,7 +53,7 @@ def _res(ctx, it: dict) -> dict:
     """An item as drawn: one marked "from_param" takes its label, kind, choices and hint from the conversation pipeline's own parameter (one definition, not two); what the item itself says stands above."""
     if not it.get("from_param") or not (p := _param(ctx, it["at"].partition(".")[2])): return it
     ty = "choice" if p.get("pick_from") else "toggle" if p.get("type") == "boolean" else "number" if p.get("type") in ("integer", "number") else "text"
-    return {"label": p.get("label") or it["key"], "about": p.get("hint", ""), "type": ty, **({"options": p["pick_from"]} if p.get("pick_from") else {}), **({"step": 1, "min": 0} if p.get("type") == "integer" else {}), **it}
+    return {"label": p.get("label") or it["key"], "about": p.get("hint", ""), "type": ty, **({"options": p["pick_from"]} if p.get("pick_from") else {}), **({"step": 1, "min": 0} if p.get("type") == "integer" else {}), **{k: p[k] for k in ("min", "max") if k in p}, **it}
 
 def _items(s: dict) -> list: return [it for a in [*(s.get("areas") or []), {"items": s.get("extras") or []}] for lv, _ in LEVELS for it in a.get(lv) or []]
 def _on(it: dict, vals: dict) -> bool: return all(vals.get(k) in (w if isinstance(w, list) else [w]) for k, w in (it.get("when") or {}).items())   # shown and applied only while what it depends on says so

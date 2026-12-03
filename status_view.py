@@ -13,7 +13,7 @@ C = None
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({"corvid_status_act": [_h_act], "corvid_status_warm": [_h_warm], "corvid_talk_warm": [_h_prepare]})
+    C.IM.scripts.update({"corvid_status_act": [_h_act], "corvid_status_warm": [_h_warm], "corvid_talk_warm": [_h_prepare], "corvid_talk_let_go": [_h_let_go]})
 
 def _again(c, seconds: int) -> str:
     """This panel asking for itself again after a while (the same GET /panel the page used)."""
@@ -92,18 +92,29 @@ def _later(sid: str, user: str, warm):
     asyncio.ensure_future(go())
 
 def prepare(face_id: str, cid: str) -> str:
-    """Prepare, in a conversation's header."""
-    return f"""{C._btn("Prepare", "talk_warm", "ui-btn cv-small", face=face_id, cid=cid, title="Loads the model of the next turn where it would run, and reads the conversation so far once, so the next turn starts at once")}<span id="cv-warm-{C._elid(cid)}" class="cv-dim"></span>"""
+    """Prepare, in a conversation's header: this conversation as the main focus (model loaded and held, the conversation read ahead, its turns first) until Let go."""
+    return f"""{C._btn("Prepare", "talk_warm", "ui-btn cv-small", face=face_id, cid=cid, title="This is my main focus now: load its model where it runs and keep it loaded, read the conversation so far ahead, and give its turns the first place, until Let go")}{C._btn("Let go", "talk_let_go", "ui-btn cv-small", face=face_id, cid=cid, title="No longer the main focus: its turns go at the usual priority and its model gives way and stops when idle again")}<span id="cv-warm-{C._elid(cid)}" class="cv-dim"></span>"""
 
 async def _h_prepare(request, payload, imr):
     user, face = C._user(request), C.AV.lib.get("face", payload["face"])
     t, spec, sid = C._talk(user, payload["cid"]), C._conv_spec(face), f"""cv-warm-{C._elid(payload["cid"])}"""
     async def both():   # the turn's own roles, then - in a conversation that is spoken and heard - its recognizer and voice, each on its own so one that fails leaves the others warmed and is said
-        got = await C.AV.warm(C._pipe(spec, t), C._turn_inputs(spec, t, user), owner=user, profiles=face.get("profiles", []), pins=C._pins(spec, t), may=C._may(request), case=face.get("case"))
+        got = await C.AV.warm(C._pipe(spec, t), C._turn_inputs(spec, t, user), owner=user, profiles=face.get("profiles", []), pins=C._pins(spec, t), may=C._may(request), case=face.get("case"), hold=True)   # Prepare is the person's main focus: held loaded until let go, its turns first
         pins = C._pins(spec, t)
         return {**got, **await _speech_warm(face, spec, user, {**pins, "voice": C.MEDIA.voice_pin(user, C.MEDIA.speech(spec, t)["voice"], pins.get("voice"))} if spec.get("speak") else pins)}   # the voice warmed where the chosen voice is
+    C._talk_save(user, {**t, "focus": True})
     _later(sid, user, both)
-    return imr.raw(_span(sid, "preparing ..."))
+    return imr.raw(_span(sid, "preparing ... (held as your main focus until you let go)"))
+
+async def _h_let_go(request, payload, imr):
+    """The conversation no longer the main focus: its turns go at the usual priority and the machines let its model give way and stop when idle again."""
+    user = C._user(request)
+    C._talk_save(user, {k: v for k, v in C._talk(user, payload["cid"]).items() if k != "focus"})
+    for p in C.AV.lib.list("provider"):
+        if not p.get("speaks"):
+            try: await C.PROV.machine(p, "POST", "/warm/let_go", body={}, timeout=8.0)
+            except Exception: pass   # a machine that is down holds nothing; one with an older Magpie has no hold to let go
+    return imr.raw(_span(f"""cv-warm-{C._elid(payload["cid"])}""", "let go: its model gives way again when idle"))
 
 async def _speech_warm(face: dict, spec: dict, user: str, pins: dict) -> dict:
     """{role: what warming it did} for a conversation's ears (spec "hear") and voice (spec "speak"): placed as a turn places them, then loaded on that machine and kept there as any warmed model is."""

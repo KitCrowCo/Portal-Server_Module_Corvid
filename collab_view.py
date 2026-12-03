@@ -13,7 +13,7 @@ LOADED = {}   # (person, face) -> the sub-user made for the project loaded there
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({f"corvid_proj_{n}": [fn] for n, fn in (("new", _h_new), ("load", _h_load), ("meta", _h_meta), ("meta_save", _h_meta_save), ("add", _h_add), ("untab", _h_untab))})
+    C.IM.scripts.update({f"corvid_proj_{n}": [fn] for n, fn in (("new", _h_new), ("load", _h_load), ("meta", _h_meta), ("meta_save", _h_meta_save), ("add", _h_add), ("untab", _h_untab), ("restore", _h_restore), ("purge", _h_purge))})
 
 def S() -> dict: return C.ENV["services"]["scope"]
 
@@ -107,7 +107,8 @@ def _on(p: dict) -> str: return f"""working on: {C._esc(p.get("title") or p["id"
 def _dir(user: str): return C.DATA / "projects" / user
 def _proj(user: str, pid: str) -> dict: return json.loads(f.read_text()) if pid and (f := _dir(user) / f"{pid}.json").exists() else {}
 def _save(user: str, p: dict): C.BI.write_json_atomic(_dir(user) / f"""{p["id"]}.json""", {**p, "changed": time.time()})
-def _projects(user: str) -> list: return sorted((json.loads(f.read_text()) for f in _dir(user).glob("*.json")), key=lambda p: p.get("changed", 0), reverse=True)
+def _projects(user: str, where: str = "") -> list: return sorted((json.loads(f.read_text()) for f in (_dir(user) / where).glob("*.json")), key=lambda p: p.get("changed", 0), reverse=True)
+def _aside(user: str): return _dir(user) / "removed"   # removed projects wait here, whole, until brought back or deleted for good
 def _walk(tabs: list):
     for tb in tabs or []:
         yield tb
@@ -148,11 +149,17 @@ async def p_projects(c) -> str:
     ps = _projects(user)
     def row(p):
         info = C._dim(f"""{sum(1 for _ in _walk(p.get("tabs")))} tab(s) - Tessa: {p.get("tessa") or "none"} - {C._when(p.get("changed"))}""")
-        return f"""<div class="list-row row cv-talk{" cv-on" if p["id"] == cur else ""}" id="cv-proj-row-{p["id"]}" data-find="{C._esc((p.get("title", "") + " " + p.get("folder", "")).lower())}"><span class="grow cv-link" {C._act("proj_load", face=c.host, pid=p["id"])}>{C._esc(p.get("title") or p["id"])}{info}</span>{C._btn("&#x22EF;", "proj_meta", "ui-btn cv-small", title="Rename, put in a folder, what Tessa is told and may reach, take out", face=c.host, pid=p["id"])}</div>"""
+        return f"""<div class="list-row row cv-talk{" cv-on" if p["id"] == cur else ""}" id="cv-proj-row-{p["id"]}" data-find="{C._esc((p.get("title", "") + " " + p.get("folder", "")).lower())}"><span class="grow cv-link" {C._act("proj_load", face=c.host, pid=p["id"])}>{C._esc(p.get("title") or p["id"])}{info}</span>{C._btn("&#x22EF;", "proj_meta", "ui-btn cv-small", title="Rename, put in a folder, what Tessa is told and may reach, remove", face=c.host, pid=p["id"])}</div>"""
     folders = sorted({p["folder"] for p in ps if p.get("folder")}, key=str.lower)
     fold = lambda name: f"""<details class="cv-folder list-row" id="{C._elid("cv-pfold-" + name)}" {"open" if any(p["id"] == cur and p.get("folder") == name for p in ps) else ""}><summary class="row"><b class="grow">&#x1F4C1; {C._esc(name)}</b><span class="cv-dim">{sum(p.get("folder") == name for p in ps)}</span></summary>{"".join(row(p) for p in ps if p.get("folder") == name)}</details>"""
     unload = C._btn("Load none", "proj_load", "ui-btn cv-small", title="Nothing in particular set before Tessa", face=c.host, pid="") if cur else ""
-    return f"""<div class="cv-talks"><div class="row">{C._btn("New project", "proj_new", face=c.host)}{unload}<input class="module-select grow" placeholder="find by title or folder" oninput="cvTalkFind(this)"></div>{"".join(fold(n) for n in folders)}{"".join(row(p) for p in ps if not p.get("folder"))}{C._dim("A project holds pointers to chats, runs and views, not copies: taking one out leaves what it pointed to.") if not ps else ""}</div>{C._FIND_JS}"""
+    return f"""<div class="cv-talks"><div class="row">{C._btn("New project", "proj_new", face=c.host)}{unload}<input class="module-select grow" placeholder="find by title or folder" oninput="cvTalkFind(this)"></div>{"".join(fold(n) for n in folders)}{"".join(row(p) for p in ps if not p.get("folder"))}{C._dim("A project holds pointers to chats, runs and views and its own notes for Tessa, not copies: removing one leaves what it pointed to.") if not ps else ""}{_removed(c, user)}</div>{C._FIND_JS}"""
+
+def _removed(c, user: str) -> str:
+    """Removed projects, each with Bring back and Delete for good: removing sets a project aside whole; only Delete for good ends it."""
+    gone = _projects(user, "removed")
+    row = lambda p: f"""<div class="list-row row"><span class="grow">{C._esc(p.get("title") or p["id"])}{C._dim(f"removed {C._when(p.get('removed'))}")}</span>{C._btn("Bring back", "proj_restore", "ui-btn cv-small", face=c.host, pid=p["id"])}{C._btn("Delete for good", "proj_purge", "ui-btn cv-small cv-danger", face=c.host, pid=p["id"], confirm="Delete this project for good? Its pointers and its own notes for Tessa end here and cannot be brought back. The chats, runs and views it pointed to stay.")}</div>"""
+    return f"""<details class="cv-folder list-row"><summary class="row"><span class="grow cv-dim">Removed</span><span class="cv-dim">{len(gone)}</span></summary>{"".join(row(p) for p in gone)}</details>""" if gone else ""
 
 def _label(user: str, show: dict) -> str:
     """A tab's name from what it shows: the chat's title, the run's pipeline, the face and view."""
@@ -228,7 +235,7 @@ async def _h_meta(request, payload, imr):
     user = C._user(request)
     p, fid = _proj(user, payload["pid"]), f"""cv-pm-{payload["pid"]}"""
     folders = C._option("", "(no folder)", p.get("folder", "")) + "".join(C._option(f, f, p.get("folder", "")) for f in sorted({x["folder"] for x in _projects(user) if x.get("folder")}, key=str.lower))
-    form = f"""<form id="{fid}" class="cv-form" style="width:100%" onsubmit="return false"><input name="title" class="module-select" style="width:100%" value="{C._esc(p.get("title", ""))}" title="Its title"><div class="row"><select name="folder" class="module-select grow" title="The folder it is in">{folders}</select><input name="new_folder" class="module-select grow" placeholder="or a new folder"></div><textarea name="context" class="cm-input" rows="4" style="width:100%" placeholder="What Tessa is told about this project while it is loaded (with its title)">{C._esc(p.get("context", ""))}</textarea><div class="row"><span title="How far Tessa may reach this project's chats: see (it is given their latest messages), take part, organize - asked as grants, bounded by what its own account may">Tessa and its chats</span><select name="tessa" class="module-select grow">{C._options([(k, k) for k in REACH], p.get("tessa") or "none")}</select><input name="tessa_reads" type="number" min="1" style="width:5em" value="{C._esc(p.get("tessa_reads") or 6)}" title="How many of each chat's latest messages Tessa is given, where it may see them"></div>{C._dim("Take part and organize are kept as grants; Tessa joining a chat, and organizing chats, are not built yet.")}<div class="row">{C._btn("Save", "proj_meta_save", face=payload["face"], pid=p["id"], include="#" + fid)}<span class="grow"></span>{C._btn("Take out", "proj_meta_save", "ui-btn cv-small cv-danger", face=payload["face"], pid=p["id"], drop="1", confirm="Take this project out? Only the project goes: its chats, runs and views stay.")}{C._btn("Cancel", "proj_meta_save", "ui-btn cv-small", face=payload["face"], pid=p["id"], cancel="1")}</div></form>"""
+    form = f"""<form id="{fid}" class="cv-form" style="width:100%" onsubmit="return false"><input name="title" class="module-select" style="width:100%" value="{C._esc(p.get("title", ""))}" title="Its title"><div class="row"><select name="folder" class="module-select grow" title="The folder it is in">{folders}</select><input name="new_folder" class="module-select grow" placeholder="or a new folder"></div><textarea name="context" class="cm-input" rows="4" style="width:100%" placeholder="What Tessa is told about this project while it is loaded (with its title)">{C._esc(p.get("context", ""))}</textarea><div class="row"><span title="How far Tessa may reach this project's chats: see (it is given their latest messages), take part, organize - asked as grants, bounded by what its own account may">Tessa and its chats</span><select name="tessa" class="module-select grow">{C._options([(k, k) for k in REACH], p.get("tessa") or "none")}</select><input name="tessa_reads" type="number" min="1" style="width:5em" value="{C._esc(p.get("tessa_reads") or 6)}" title="How many of each chat's latest messages Tessa is given, where it may see them"></div>{C._dim("Take part and organize are kept as grants; Tessa joining a chat, and organizing chats, are not built yet.")}<div class="row">{C._btn("Save", "proj_meta_save", face=payload["face"], pid=p["id"], include="#" + fid)}<span class="grow"></span>{C._btn("Remove", "proj_meta_save", "ui-btn cv-small cv-danger", face=payload["face"], pid=p["id"], drop="1", confirm="Remove this project? It is set aside whole (under Removed, at the bottom of the list) and can be brought back; the chats, runs and views it pointed to stay where they are.")}{C._btn("Cancel", "proj_meta_save", "ui-btn cv-small", face=payload["face"], pid=p["id"], cancel="1")}</div></form>"""
     return imr.oob(form, f"""cv-proj-row-{p["id"]}""")
 
 async def _h_meta_save(request, payload, imr):
@@ -236,6 +243,8 @@ async def _h_meta_save(request, payload, imr):
     p = _proj(user, payload["pid"])
     if payload.get("drop"):
         if LOADED.get((user, face_id)) == _sid(_acct(face_id), p["id"]): load(user, face_id, {})
+        _aside(user).mkdir(exist_ok=True)
+        C.BI.write_json_atomic(_aside(user) / f"""{p["id"]}.json""", {**p, "removed": time.time()})
         (_dir(user) / f"""{p["id"]}.json""").unlink()
         return await _open(request, imr, face_id, "")
     if not payload.get("cancel"):
@@ -243,6 +252,16 @@ async def _h_meta_save(request, payload, imr):
         _reload(user, face_id, p)
         if LOADED.get((user, face_id)) == _sid(_acct(face_id), p["id"]): imr.oob(_on(p), f"cv-stream-on-{face_id}")   # the stream's line too, without redrawing what is being written there
     return await C._refresh(request, imr, face_id, regions=("left", "main"))
+
+async def _h_restore(request, payload, imr):
+    user, f = C._user(request), _aside(C._user(request)) / f"""{payload["pid"]}.json"""
+    _save(user, {k: v for k, v in json.loads(f.read_text()).items() if k != "removed"})
+    f.unlink()
+    return await C._refresh(request, imr, payload["face"], regions=("left", "main"))
+
+async def _h_purge(request, payload, imr):
+    (_aside(C._user(request)) / f"""{payload["pid"]}.json""").unlink()
+    return await C._refresh(request, imr, payload["face"], regions=("left", "main"))
 
 async def _h_add(request, payload, imr):
     """A tab added to the project, beside the one shown or inside it, showing what was picked."""

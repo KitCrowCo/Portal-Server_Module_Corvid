@@ -795,7 +795,7 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False):
         if sp and ev["type"] == "text": sp.feed(ev["text"])
         if time.time() - seen["sent"] > 0.12: seen["sent"] = time.time(); asyncio.ensure_future(push(cm.stream_content_html(cid, MEDIA.plain(seen["text"]), seen["thinking"][-2000:])))
     inputs = _turn_inputs(spec, t, user, think)
-    try: rid = await AV.start(_pipe(spec, t), inputs, owner=user, profiles=face.get("profiles", []), pins=_pins(spec, t), watch=watch, may=may, case=face.get("case"))
+    try: rid = await AV.start(_pipe(spec, t), inputs, owner=user, profiles=face.get("profiles", []), pins=_pins(spec, t), priority=2 if t.get("focus") else 0, watch=watch, may=may, case=face.get("case"))   # a conversation prepared as the main focus goes first
     except (ValueError, KeyError) as e:
         if sp: sp.cancel()
         t["messages"].append(note := _msg("system", f"No answer: {e}"))

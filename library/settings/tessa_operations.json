@@ -65,6 +65,51 @@
    ],
    "advanced": [
     {
+     "key": "temperature",
+     "at": "input.temperature",
+     "from_param": true
+    },
+    {
+     "key": "top_p",
+     "at": "input.top_p",
+     "from_param": true
+    },
+    {
+     "key": "min_p",
+     "at": "input.min_p",
+     "from_param": true
+    },
+    {
+     "key": "top_k",
+     "at": "input.top_k",
+     "from_param": true
+    },
+    {
+     "key": "repeat_penalty",
+     "at": "input.repeat_penalty",
+     "from_param": true
+    },
+    {
+     "key": "presence_penalty",
+     "at": "input.presence_penalty",
+     "from_param": true
+    },
+    {
+     "key": "frequency_penalty",
+     "at": "input.frequency_penalty",
+     "from_param": true
+    },
+    {
+     "key": "seed",
+     "at": "input.seed",
+     "from_param": true
+    },
+    {
+     "key": "max_tokens",
+     "at": "input.max_tokens",
+     "from_param": true
+    },
+    {
      "key": "params",
      "type": "panel",
      "panel": "params",
