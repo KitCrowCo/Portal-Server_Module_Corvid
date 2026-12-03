@@ -1,0 +1,131 @@
+{
+ "name": "Who the AI is (identity)",
+ "about": "One persistent entity: what stays the same about it across every conversation, device and day. Kept in its identity (the library), changed by a portal admin; each change keeps the version before it.",
+ "purpose": "AI identity",
+ "variant_order": [
+  "kokoro",
+  "piper",
+  "espeak",
+  "clone",
+  "qwen3"
+ ],
+ "areas": [
+  {
+   "id": "self",
+   "title": "Who it is",
+   "items": [
+    {
+     "key": "name",
+     "label": "Name",
+     "at": "identity.name",
+     "type": "text",
+     "about": "Shown wherever it answers; its face takes this name."
+    },
+    {
+     "key": "about",
+     "label": "Who this is (shown where it answers)",
+     "at": "identity.about",
+     "type": "long",
+     "rows": 3
+    },
+    {
+     "key": "account",
+     "label": "Its account (a portal user of its own)",
+     "at": "identity.account",
+     "type": "pick",
+     "source": "users",
+     "empty": "aviary (the engine's own AI user)",
+     "about": "A user like any other, never a primary user's account: its stream, its own space and what it may reach belong to it. Changing it starts a new stream for the new account; the old one is kept.",
+     "free": false
+    },
+    {
+     "key": "notes",
+     "label": "Notes (why this model, what changed)",
+     "at": "identity.notes",
+     "type": "long",
+     "rows": 3
+    }
+   ]
+  },
+  {
+   "id": "made",
+   "title": "What it is made of",
+   "about": "Its own context blocks are what it is told in every use of it (its stream now, its runs as an agent later); each use adds its own after them.",
+   "items": [
+    {
+     "key": "blocks",
+     "type": "panel",
+     "panel": "blocks",
+     "spec": {
+      "only": "own"
+     },
+     "label": "Its own context blocks: system prompt, opening, on hand"
+    },
+    {
+     "key": "model",
+     "label": "The model it thinks with (or a pool)",
+     "at": "identity.model",
+     "type": "pick",
+     "source": "models",
+     "role": "main",
+     "empty": "none named: placed when it answers",
+     "about": "A pool of its own (members only where it should run) keeps the model and where it runs in one place. A stream may override it for itself (How its turns run > Tuning)."
+    },
+    {
+     "key": "memory",
+     "label": "Its long-term memory (a knowledge group)",
+     "at": "identity.memory",
+     "type": "pick",
+     "source": "knowledge",
+     "empty": "none",
+     "about": "Each turn is given what the group holds on the latest message, after the system prompt. Groups are made in Kimi > Groups; a name written before the group exists is kept and left out until it does (said above the stream)."
+    },
+    {
+     "key": "voice",
+     "label": "Its own voice",
+     "at": "identity.voice",
+     "type": "pick",
+     "source": "voices",
+     "variants": true,
+     "facets": [
+      "sex",
+      "language",
+      "engine",
+      "kind",
+      "machine"
+     ],
+     "empty": "none: the speaking machine's",
+     "about": "How it sounds wherever it speaks; where it is spoken is decided when it speaks."
+    }
+   ],
+   "tuning": [
+    {
+     "key": "loras",
+     "label": "LoRAs built for it (file names, one a line)",
+     "at": "identity.loras",
+     "type": "lines",
+     "about": "Adapters trained for it, applied to every turn where a machine holds them (.gguf may be left off); a name no machine holds yet is kept and left out."
+    },
+    {
+     "key": "voice_about",
+     "label": "How its voice is made (program, reference, settings)",
+     "at": "identity.voice_about",
+     "type": "long",
+     "rows": 2
+    }
+   ],
+   "advanced": [
+    {
+     "key": "mode",
+     "label": "A mode in place of its face's own way of answering",
+     "at": "identity.mode",
+     "type": "pick",
+     "source": "modes",
+     "empty": "none: its face's (Chat turn: tools, blocks, memory)",
+     "free": false,
+     "about": "A mode is a kept pipeline with its models; most identities need none."
+    }
+   ]
+  }
+ ]
+}

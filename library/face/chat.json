@@ -45,7 +45,7 @@
     },
     {
      "panel": "blocks",
-     "title": "Context blocks (by level, in order)"
+     "title": "Context blocks: system prompt, opening, on hand"
     },
     {
      "panel": "roles",

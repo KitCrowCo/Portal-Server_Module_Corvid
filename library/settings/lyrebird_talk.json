@@ -1,0 +1,429 @@
+{
+ "name": "Lyrebird: talking with an AI",
+ "about": "Talking with an AI by voice: how it sounds, how it thinks and talks, when it responds, how it hears, and what it may do beyond talk. Each part starts with what it needs; Tuning and Advanced hold the details, which follow from the choices above.",
+ "purpose": "audio conversation",
+ "variant_order": [
+  "kokoro",
+  "piper",
+  "espeak",
+  "clone",
+  "qwen3"
+ ],
+ "areas": [
+  {
+   "id": "sound",
+   "title": "How it sounds",
+   "about": "The voice is how it sounds, not where it runs: a voice on several machines is one voice, spoken wherever is free unless pinned under Tuning.",
+   "items": [
+    {
+     "key": "voice",
+     "label": "Voice",
+     "at": "speech.voice",
+     "type": "pick",
+     "source": "voices",
+     "variants": true,
+     "facets": [
+      "sex",
+      "language",
+      "engine",
+      "kind",
+      "machine"
+     ],
+     "empty": "its own voice (an identity's), else the speaking machine's",
+     "none": "No machine offers a voice now: a speech program (Piper, Kokoro, eSpeak) or a voice-making program (F5-TTS, Qwen3-TTS) must be installed and on (Settings > Machines > What each machine runs).",
+     "about": "Filter by sex, language, engine, made here or shipped, and machine. A voice made by more than one engine (a clone) has a second choice: made by."
+    },
+    {
+     "key": "multilingual",
+     "label": "Speaks more than one language",
+     "at": "speech.multilingual",
+     "type": "toggle",
+     "about": "On: a voice of its own for each language it answers in."
+    },
+    {
+     "key": "lang_voices",
+     "label": "A voice per language",
+     "at": "speech.lang_voices",
+     "type": "per_language",
+     "source": "voices",
+     "when": {
+      "multilingual": true
+     }
+    }
+   ],
+   "tuning": [
+    {
+     "key": "length_scale",
+     "label": "Pace (1 = the voice's own; above 1 slower)",
+     "at": "speech.length_scale",
+     "type": "number",
+     "min": 0.5,
+     "max": 2.5,
+     "step": 0.05
+    },
+    {
+     "key": "where",
+     "label": "Spoken by",
+     "at": "pin.voice",
+     "type": "pick",
+     "source": "voice_places",
+     "empty": "Auto: wherever it is free, by priority",
+     "about": "Pin only to hold it to one machine and engine; a machine that should never be used is switched off where the machines are set, not here."
+    }
+   ]
+  },
+  {
+   "id": "think",
+   "title": "How it thinks and talks",
+   "about": "The brains behind each answer. What it is told (system prompt, opening, what it has on hand) is under Context blocks; every value of the pipeline under Deeper.",
+   "items": [
+    {
+     "key": "pipeline",
+     "label": "How answers are made",
+     "at": "pipeline",
+     "type": "pick",
+     "source": "pipelines",
+     "empty": "as the face does",
+     "free": false
+    },
+    {
+     "key": "model",
+     "label": "The model (or a pool)",
+     "at": "pin.main",
+     "type": "pick",
+     "source": "models",
+     "role": "main",
+     "empty": "placed when it starts: whatever fits"
+    },
+    {
+     "key": "think",
+     "label": "Thinks before answering",
+     "at": "input.think",
+     "type": "toggle"
+    }
+   ],
+   "tuning": [
+    {
+     "key": "effort",
+     "label": "Reasoning effort",
+     "at": "input.effort",
+     "type": "choice",
+     "options": [
+      [
+       "",
+       "the model's own default"
+      ],
+      [
+       "none",
+       "none"
+      ],
+      [
+       "minimal",
+       "minimal"
+      ],
+      [
+       "low",
+       "low"
+      ],
+      [
+       "medium",
+       "medium"
+      ],
+      [
+       "high",
+       "high"
+      ],
+      [
+       "xhigh",
+       "extra high"
+      ],
+      [
+       "max",
+       "max"
+      ]
+     ],
+     "about": "The portal's levels; each model is sent its own word for the nearest one."
+    },
+    {
+     "key": "num_ctx",
+     "label": "Context window: at least (tokens)",
+     "at": "input.num_ctx",
+     "type": "number",
+     "min": 0,
+     "step": 1,
+     "about": "Empty: the machine plans it."
+    }
+   ]
+  },
+  {
+   "id": "when",
+   "title": "When it responds",
+   "items": [
+    {
+     "key": "listen",
+     "label": "Listens to",
+     "at": "speech.listen",
+     "type": "choice",
+     "options": [
+      [
+       "",
+       "everything said (in a call)"
+      ],
+      [
+       "aware",
+       "what is meant for it (a quick model decides)"
+      ],
+      [
+       "wake",
+       "only after its wake word"
+      ]
+     ]
+    },
+    {
+     "key": "speak",
+     "label": "Speaks",
+     "at": "speech.speak",
+     "type": "choice",
+     "options": [
+      [
+       "",
+       "as this face does"
+      ],
+      [
+       "all",
+       "every answer"
+      ],
+      [
+       "spoken",
+       "answers to spoken words"
+      ],
+      [
+       "off",
+       "nothing (written only)"
+      ]
+     ]
+    },
+    {
+     "key": "wake_word",
+     "label": "Wake word",
+     "at": "speech.wake_word",
+     "type": "pick",
+     "source": "wake_words",
+     "facets": [
+      "machine"
+     ],
+     "empty": "none: the light recognizer listens for the words below",
+     "when": {
+      "listen": "wake"
+     }
+    },
+    {
+     "key": "wake_words",
+     "label": "Wake words heard by the light recognizer (comma-separated; empty: the face's name)",
+     "at": "speech.wake_words",
+     "type": "text",
+     "when": {
+      "listen": "wake"
+     },
+     "about": "Add the ways the name is misheard: Tessa, Tesa, Tess."
+    },
+    {
+     "key": "wake_window_s",
+     "label": "Stays addressed for (s)",
+     "at": "speech.wake_window_s",
+     "type": "number",
+     "min": 0,
+     "step": 1,
+     "when": {
+      "listen": "wake"
+     }
+    }
+   ],
+   "tuning": [
+    {
+     "key": "while_writing",
+     "label": "Speaks while the answer is written",
+     "at": "speech.while_writing",
+     "type": "toggle",
+     "about": "Sentence by sentence as they are written; off: the whole answer once it is done."
+    },
+    {
+     "key": "min_chars",
+     "label": "Shortest piece spoken on its own (characters)",
+     "at": "speech.min_chars",
+     "type": "number",
+     "min": 0,
+     "step": 1
+    },
+    {
+     "key": "attend",
+     "label": "What decides it is meant for it",
+     "at": "speech.attend",
+     "type": "pick",
+     "source": "attend",
+     "empty": "attend",
+     "when": {
+      "listen": "aware"
+     }
+    },
+    {
+     "key": "hold_s",
+     "label": "Silence after an unfinished thought before deciding again (s)",
+     "at": "speech.hold_s",
+     "type": "number",
+     "min": 0,
+     "when": {
+      "listen": "aware"
+     }
+    },
+    {
+     "key": "hold_max_s",
+     "label": "Answers at the latest after (s of waiting)",
+     "at": "speech.hold_max_s",
+     "type": "number",
+     "min": 0,
+     "when": {
+      "listen": "aware"
+     }
+    },
+    {
+     "key": "recent",
+     "label": "Messages the decision reads",
+     "at": "speech.recent",
+     "type": "number",
+     "min": 1,
+     "step": 1,
+     "when": {
+      "listen": "aware"
+     }
+    }
+   ],
+   "advanced": [
+    {
+     "key": "wake_threshold",
+     "label": "Wake word sureness needed (0-1)",
+     "at": "speech.wake_threshold",
+     "type": "number",
+     "min": 0,
+     "max": 1,
+     "when": {
+      "listen": "wake"
+     }
+    },
+    {
+     "key": "wake_model",
+     "label": "Light recognizer for the wake words",
+     "at": "speech.wake_model",
+     "type": "pick",
+     "source": "wake_recognizers",
+     "empty": "tiny",
+     "when": {
+      "listen": "wake"
+     }
+    },
+    {
+     "key": "wake_fuzz",
+     "label": "Wake word closeness (0-1, 1 = exact)",
+     "at": "speech.wake_fuzz",
+     "type": "number",
+     "min": 0,
+     "max": 1,
+     "when": {
+      "listen": "wake"
+     }
+    }
+   ]
+  },
+  {
+   "id": "hear",
+   "title": "How it hears",
+   "items": [
+    {
+     "key": "language",
+     "label": "Language listened for",
+     "at": "speech.language",
+     "type": "pick",
+     "source": "languages",
+     "empty": "found by listening"
+    },
+    {
+     "key": "identify",
+     "label": "Tells voices apart",
+     "at": "speech.identify",
+     "type": "toggle",
+     "about": "Each spoken message says who it most likely is, with how sure."
+    }
+   ],
+   "tuning": [
+    {
+     "key": "ears",
+     "label": "Recognizer",
+     "at": "pin.ears",
+     "type": "pick",
+     "source": "recognizers",
+     "empty": "Auto: the listening machine's own"
+    }
+   ],
+   "advanced": [
+    {
+     "key": "match",
+     "label": "Same person at or above (0-1)",
+     "at": "speech.match",
+     "type": "number",
+     "min": 0,
+     "max": 1,
+     "when": {
+      "identify": true
+     }
+    },
+    {
+     "key": "guess",
+     "label": "Likely the person at or above (0-1)",
+     "at": "speech.guess",
+     "type": "number",
+     "min": 0,
+     "max": 1,
+     "when": {
+      "identify": true
+     }
+    }
+   ]
+  },
+  {
+   "id": "act",
+   "title": "What it may do beyond talk",
+   "about": "Off: it only talks. On: what it may use, each its own choice.",
+   "items": [
+    {
+     "key": "act",
+     "label": "Goes beyond talk",
+     "at": "speech.act",
+     "type": "toggle"
+    },
+    {
+     "key": "tools",
+     "label": "Tools and files as",
+     "at": "input.reach",
+     "type": "pick",
+     "source": "accounts",
+     "empty": "none: no tools",
+     "when": {
+      "act": true
+     },
+     "about": "The account whose tools and files it may use, as that user's scope allows."
+    },
+    {
+     "key": "see",
+     "label": "Reads pictures attached",
+     "at": "speech.see",
+     "type": "toggle",
+     "when": {
+      "act": true
+     },
+     "about": "By its own model when it can see, otherwise by another model used as its eyes."
+    }
+   ]
+  }
+ ],
+ "extras": []
+}

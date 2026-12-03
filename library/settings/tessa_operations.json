@@ -1,0 +1,82 @@
+{
+ "name": "How its turns run (operations)",
+ "about": "Not who it is: how each turn is run on the machines. Values are starting points and bounds; the rest is decided when each turn runs. They hold for its stream.",
+ "purpose": "AI operations",
+ "areas": [
+  {
+   "id": "run",
+   "title": "Each turn",
+   "items": [
+    {
+     "key": "think",
+     "at": "input.think",
+     "from_param": true
+    },
+    {
+     "key": "effort",
+     "at": "input.effort",
+     "from_param": true
+    },
+    {
+     "key": "num_ctx",
+     "at": "input.num_ctx",
+     "from_param": true
+    }
+   ],
+   "tuning": [
+    {
+     "key": "at_once",
+     "at": "input.at_once",
+     "from_param": true
+    },
+    {
+     "key": "kv_type",
+     "at": "input.kv_type",
+     "from_param": true
+    },
+    {
+     "key": "prefer",
+     "at": "input.prefer",
+     "from_param": true
+    },
+    {
+     "key": "draft",
+     "at": "input.draft",
+     "from_param": true
+    },
+    {
+     "key": "main",
+     "label": "This stream answered by (overrides its own model)",
+     "at": "pin.main",
+     "type": "pick",
+     "source": "models",
+     "role": "main",
+     "empty": "its own model (Who it is)"
+    },
+    {
+     "key": "eyes",
+     "label": "Pictures read by, when its own model cannot see",
+     "at": "pin.eyes",
+     "type": "pick",
+     "source": "eyes",
+     "empty": "Auto: its own model when it can see, else another that can",
+     "about": "Another model reading for it is a tool acting in its place: what it passes on is that model's reading, not its own."
+    }
+   ],
+   "advanced": [
+    {
+     "key": "params",
+     "type": "panel",
+     "panel": "params",
+     "label": "Deeper: every value of how answers are made"
+    },
+    {
+     "key": "roles",
+     "type": "panel",
+     "panel": "roles",
+     "label": "Deeper: models by role"
+    }
+   ]
+  }
+ ]
+}

@@ -56,16 +56,21 @@
    ],
    "right": [
     {
-     "panel": "speech",
-     "title": "Speaking and listening"
+     "panel": "settings",
+     "set": "lyrebird_talk",
+     "title": "Talking with it"
+    },
+    {
+     "panel": "blocks",
+     "title": "What it is told: context blocks (system prompt, opening, on hand)"
     },
     {
      "panel": "params",
-     "title": "This conversation"
+     "title": "Deeper: every value of how answers are made"
     },
     {
      "panel": "roles",
-     "title": "Who answers"
+     "title": "Deeper: models by role"
     }
    ]
   },

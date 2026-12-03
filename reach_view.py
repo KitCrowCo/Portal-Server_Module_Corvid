@@ -32,11 +32,13 @@ def _parts(one) -> str:
 def _section(cat: str, spec: dict, s: dict, eff: dict, all_: list) -> str:
     """One category, folded: how it is set, then what it reaches - ticks for a list, numbers for a limit."""
     have, pre = eff.get(spec["cfg"]), f"c_{cat}"
-    how = f"""<label class="row"><select name="{pre}_how" class="module-select"><option value="open"{" selected" if s["how"] == "open" else ""}>open: everything, and what is added later (untick to leave out)</option><option value="closed"{" selected" if s["how"] == "closed" else ""}>closed: only what is ticked (what is added later stays out)</option></select></label>"""
+    flip = """onchange="this.closest('details').querySelectorAll('input[type=checkbox]').forEach(c => c.checked = this.value == 'open')" """   # switching how ticks everything (open) or nothing (closed): one step, then untick or tick the exceptions
+    how = f"""<label class="row"><select name="{pre}_how" class="module-select" {flip}><option value="open"{" selected" if s["how"] == "open" else ""}>open: everything, and what is added later (untick to leave out)</option><option value="closed"{" selected" if s["how"] == "closed" else ""}>closed: only what is ticked (what is added later stays out)</option></select></label>"""
     if all_:
         ticked, groups = set(have or []), {}
         for i, label, g in all_: groups.setdefault(g, []).append(f"""<label class="row"><input type="checkbox" name="{pre}_in" value="{C._esc(i)}"{" checked" if i in ticked else ""}> {C._esc(label)} <span class="cv-dim mono">{C._esc(i)}</span></label>""")
-        body = "".join(f"""<details{" open" if len(groups) == 1 else ""}><summary>{C._esc(g or "all")} ({sum(1 for x in all_ if x[2] == g and x[0] in ticked)} of {len(rows)})</summary>{"".join(rows)}</details>""" for g, rows in sorted(groups.items()))
+        whole = lambda g: f"""<input type="checkbox" title="all of this group" onclick="this.closest('details').querySelectorAll('input[name={pre}_in]').forEach(c => c.checked = this.checked)"{" checked" if all(x[0] in ticked for x in all_ if x[2] == g) else ""}>"""   # a group is ticked or unticked as a whole; open it to go one by one
+        body = "".join(f"""<details{" open" if len(groups) == 1 else ""}><summary>{whole(g)} {C._esc(g or "all")} ({sum(1 for x in all_ if x[2] == g and x[0] in ticked)} of {len(rows)})</summary>{"".join(rows)}</details>""" for g, rows in sorted(groups.items()))
     elif cat in R().LIMITS:
         body = "".join(f"""<label class="row">{C._esc(k)} <input type="number" min="0" name="{pre}_{k}" value="{(s.get(k) if s.get(k) is not None else v)}" class="module-select"></label>""" for k, v in R().LIMITS[cat].items())
     elif cat == "projects":

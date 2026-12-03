@@ -35,11 +35,17 @@
     },
     {
      "panel": "blocks",
-     "title": "Context blocks: Tessa's own (in every use) and this stream's"
+     "title": "This stream's context blocks (after Tessa's own)",
+     "only": "use"
     },
     {
      "panel": "trace",
      "title": "Its work now: steps, tasks handed on, rounds"
+    },
+    {
+     "panel": "settings",
+     "set": "tessa_space",
+     "title": "This window"
     }
    ]
   },
@@ -48,24 +54,19 @@
    "name": "Tessa",
    "main": [
     {
-     "panel": "library",
-     "title": "Who Tessa is: identity and the modes it can answer in",
-     "kinds": [
-      "identity",
-      "mode"
-     ]
+     "panel": "settings",
+     "set": "tessa_identity",
+     "title": "Who Tessa is"
     },
     {
-     "panel": "reach",
-     "title": "What Tessa may reach: as a portal user, of its own, what you share, and work it starts"
+     "panel": "settings",
+     "set": "tessa_user",
+     "title": "Tessa as a user: what she may reach"
     },
     {
-     "panel": "params",
-     "title": "How it answers now (this stream's values; under Operations: starting points and bounds)"
-    },
-    {
-     "panel": "roles",
-     "title": "Who answers for it"
+     "panel": "settings",
+     "set": "tessa_operations",
+     "title": "How Tessa's turns run"
     },
     {
      "panel": "day",
@@ -79,10 +80,20 @@
    "right": [
     {
      "panel": "library",
-     "title": "Contexts and skills it can be given",
+     "title": "The pool: contexts, prompts, skills, assemblies (their texts)",
      "kinds": [
       "context",
-      "skill"
+      "prompt",
+      "skill",
+      "assembly"
+     ]
+    },
+    {
+     "panel": "library",
+     "title": "All identities and modes (a new one, earlier versions)",
+     "kinds": [
+      "identity",
+      "mode"
      ]
     }
    ]

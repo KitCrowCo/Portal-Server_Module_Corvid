@@ -1,0 +1,27 @@
+{
+ "name": "The AI as a user (scope)",
+ "about": "It is a user of the portal like a person, trusted by degrees: everything it does goes through its account's scope, through tools and text instead of a screen. Its reach narrows what its account may do; it never widens it.",
+ "purpose": "AI user scope",
+ "areas": [
+  {
+   "id": "reach",
+   "title": "What it may reach",
+   "items": [
+    {
+     "key": "reach",
+     "type": "panel",
+     "panel": "reach",
+     "label": ""
+    }
+   ],
+   "tuning": [
+    {
+     "key": "projects_note",
+     "type": "note",
+     "label": "Inside projects",
+     "about": "Inside each Muninn project, what it reads and what it may write directly (the rest proposed to you) is the project's mask for ai:<its account> in the project's _project.json (no form yet: I-240)."
+    }
+   ]
+  }
+ ]
+}

@@ -100,7 +100,8 @@ async def _h_prepare(request, payload, imr):
     t, spec, sid = C._talk(user, payload["cid"]), C._conv_spec(face), f"""cv-warm-{C._elid(payload["cid"])}"""
     async def both():   # the turn's own roles, then - in a conversation that is spoken and heard - its recognizer and voice, each on its own so one that fails leaves the others warmed and is said
         got = await C.AV.warm(C._pipe(spec, t), C._turn_inputs(spec, t, user), owner=user, profiles=face.get("profiles", []), pins=C._pins(spec, t), may=C._may(request), case=face.get("case"))
-        return {**got, **await _speech_warm(face, spec, user, C._pins(spec, t))}
+        pins = C._pins(spec, t)
+        return {**got, **await _speech_warm(face, spec, user, {**pins, "voice": C.MEDIA.voice_pin(user, C.MEDIA.speech(spec, t)["voice"], pins.get("voice"))} if spec.get("speak") else pins)}   # the voice warmed where the chosen voice is
     _later(sid, user, both)
     return imr.raw(_span(sid, "preparing ..."))
 

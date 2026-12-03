@@ -24,7 +24,7 @@ def path(cid: str): return C.DATA / "streams" / f"{cid}.json"
 def _ident(iid: str) -> dict: return C.AV.lib.get("identity", iid) if iid and C.AV.lib.has("identity", iid) else {}
 def account(iid: str) -> str: return _ident(iid).get("account") or AI_USER
 def _spec(face: dict) -> dict: return next((sp for lay in (face.get("views") or [face]) for region in ("right", "main", "left") for sp in lay.get(region, []) if sp["panel"] == "stream"), {})
-def window(t: dict) -> dict: return _spec(C.AV.lib.get("face", t["face"])) if C.AV.lib.has("face", t.get("face", "")) else {}   # the stream panel the stream is shown in: its window settings (show_last, recall_last) and its identity
+def window(t: dict, user: str = "") -> dict: return {**_spec(C.AV.lib.get("face", t["face"])), **((t.get("window") or {}).get(user) or {})} if C.AV.lib.has("face", t.get("face", "")) else (t.get("window") or {}).get(user) or {}   # the stream panel's settings, under this person's own for this window (show_last, recall_last)
 def ident_of(t: dict) -> dict: return _ident(window(t).get("identity", "") or t.get("identity", ""))   # who the stream's AI is now: the identity its face's stream panel names
 def may_use(user: str, acct: str) -> tuple: return S()["why"](user, f"ai:{acct}", "use")
 def files(user: str) -> list: return [f for f in (C.DATA / "streams").glob("*.json") if may_use(user, f.stem[len("stream-"):])[0]]   # the streams this person may be in
@@ -44,11 +44,11 @@ def shown(t: dict, user: str) -> list:
     """What a person sees of a conversation: all of it; of a stream, only what was said with them unless they are a primary user, and only its latest part (the stream panel's "show_last", default 200 messages) - a stream never ends, and the page draws what it shows. The stream itself keeps everything; recall decides what a turn is given."""
     if not is_stream(t["id"]): return t["messages"]
     ms = t["messages"] if _all(t, user) else [m for m in t["messages"] if m.get("with") == user]
-    return ms[-int(window(t).get("show_last") or 200):]
+    return ms[-int(window(t, user).get("show_last") or 200):]
 def recalled(t: dict, user: str) -> list:
     """The messages a turn is given: all of a conversation; of a stream, today's (whoever each was said with), or the latest of them as the stream panel's "recall_last" says."""
     if not is_stream(t["id"]): return t["messages"]
-    ms, last = today(t), int(window(t).get("recall_last") or 0)
+    ms, last = today(t), int(window(t, user).get("recall_last") or 0)
     return ms[-last:] if last else ms
 def today(t: dict) -> list:
     """A stream's messages since its day began (t["day_after"]: the id of the last message before the latest new day; none set: all of them). The earlier ones stay in the stream, shown and kept; a turn is given only today's (night_view). A marker no longer in the stream (cut away with what followed it) leaves nothing before today."""
@@ -78,7 +78,11 @@ def own(t: dict) -> dict:
     mem = str(i.get("memory") or "").strip()
     missing = [f"LoRA {n}: no machine holds it yet (it goes in a machine's loras folder)" for n, x in got.items() if not x] + ([f"memory {mem}: no knowledge group by that name yet (Kimi > Groups)"] if mem and mem not in kn else [])
     return {"loras": [x for x in got.values() if x], "memory": mem if mem in kn else "", "missing": missing}
-def pins(t: dict) -> dict: return {"library": {"asset": m}} if is_stream(t["id"]) and (m := own(t)["memory"]) else {}   # its memory fills the pipeline's memory role (Chat turn: library), when the group exists
+def pins(t: dict) -> dict:
+    """What a stream's identity fills: its model (or pool) the main role, its memory the pipeline's memory role (Chat turn: library) when the group exists. A pin the conversation sets stands above these."""
+    if not is_stream(t["id"]): return {}
+    i, m = ident_of(t), own(t)["memory"]
+    return {**({"main": C._cand(i["model"])} if i.get("model") else {}), **({"library": {"asset": m}} if m else {})}
 
 def _seen_chat(user: str, acct: str, p: dict, cid: str) -> str:
     """A project chat's latest messages for the AI, where its sub-user for the project may see the chat; else nothing."""

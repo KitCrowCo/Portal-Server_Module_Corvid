@@ -1,0 +1,33 @@
+{
+ "name": "This window (collaboration space)",
+ "about": "How this window shows the stream and its work to you: yours, not the AI's.",
+ "purpose": "collaboration window",
+ "areas": [
+  {
+   "id": "window",
+   "title": "This window",
+   "items": [
+    {
+     "key": "show_last",
+     "label": "Messages shown",
+     "at": "window.show_last",
+     "type": "number",
+     "min": 10,
+     "step": 1,
+     "about": "The latest this many of the stream (200 when empty); the stream keeps everything."
+    }
+   ],
+   "tuning": [
+    {
+     "key": "recall_last",
+     "label": "Messages of today a turn you start is given",
+     "at": "window.recall_last",
+     "type": "number",
+     "min": 0,
+     "step": 1,
+     "about": "0 or empty: all of today, fitted to the model's window."
+    }
+   ]
+  }
+ ]
+}

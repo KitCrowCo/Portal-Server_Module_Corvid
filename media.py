@@ -388,7 +388,7 @@ _MARKS = re.compile(r"```.*?```|[*_`#>|]+|\[([^\]]*)\]\([^)]*\)", re.S)   # what
 
 # --- Speech settings of a conversation ---
 
-SPEECH = {"speak": "", "while_writing": True, "voice": "", "length_scale": None, "language": "", "lang_voices": {}, "min_chars": 12, "listen": "", "wake_word": "", "wake_threshold": 0.5, "attend": "attend", "hold_s": 2.5, "hold_max_s": 10, "recent": 8, "wake_words": "", "wake_window_s": 30, "wake_model": "tiny", "wake_fuzz": 0.75, "identify": False, "match": 0.5, "guess": 0.35}   # "speak": "" = as the face says (all answers, or those to spoken words), "all", "spoken", "off"; "listen": "" = every utterance, "wake" = after a wake word
+SPEECH = {"multilingual": None, "act": False, "see": False, "speak": "", "while_writing": True, "voice": "", "length_scale": None, "language": "", "lang_voices": {}, "min_chars": 12, "listen": "", "wake_word": "", "wake_threshold": 0.5, "attend": "attend", "hold_s": 2.5, "hold_max_s": 10, "recent": 8, "wake_words": "", "wake_window_s": 30, "wake_model": "tiny", "wake_fuzz": 0.75, "identify": False, "match": 0.5, "guess": 0.35}   # "speak": "" = as the face says (all answers, or those to spoken words), "all", "spoken", "off"; "listen": "" = every utterance, "wake" = after a wake word; "multilingual": a voice per language (None: as lang_voices says); "act": a voice conversation may go beyond talk (tools, pictures), "see": pictures attached are read
 KINDS = {"lang_voices": "json", "while_writing": "checkbox", "identify": "checkbox", **{k: "number" for k in ("length_scale", "min_chars", "wake_window_s", "wake_fuzz", "match", "guess", "hold_s", "hold_max_s", "recent", "wake_threshold")}}   # how each speech setting is parsed from its form (the rest are text)
 _SENT_END = re.compile(r"\n+|(?<=[.!?\u2026])[\"')\]]*[ \t]+|(?<=[\u3002\uff01\uff1f\uff1b])[\u201d\u300d\u300f\uff09]*|(?<=</lang>)")   # a line break; sentence punctuation (plus closing quotes and brackets) followed by a space; Chinese and Japanese sentence ends, which need no space; the end of a language tag
 _LANG = re.compile(r"""<lang\b[^>]*?(?:code\s*=\s*)?["']?([A-Za-z]{2,3}(?:[-_][A-Za-z]{2,4})?)["']?\s*>|</lang\s*>""", re.I)   # <lang code="zh"> (also <lang zh>, <lang="zh">) and </lang>: group 1 is the code of an opening tag
@@ -399,7 +399,8 @@ def plain(text: str) -> str: return _LANG_TAIL.sub("", _LANG.sub("", text))   # 
 def speech(spec: dict, t: dict) -> dict:
     """How this conversation is spoken and heard: the defaults, the face's own ("speech" in its conversation panel), the identity's own voice (who it is: "voice", and "lang_voices" when it has a voice per language), then the conversation's (a voice chosen there is a voice it puts on, not its own). Which machine speaks is not part of any of these: that is the voice pin (where)."""
     i = C._identity(spec)
-    return {**SPEECH, **(spec.get("speech") or {}), **{k: i[k] for k in ("voice", "lang_voices") if i.get(k)}, **(t.get("speech") or {})}
+    s = {**SPEECH, **(spec.get("speech") or {}), **{k: i[k] for k in ("voice", "lang_voices") if i.get(k)}, **(t.get("speech") or {})}
+    return {**s, "multilingual": bool(s["lang_voices"]) if s["multilingual"] is None else s["multilingual"]}
 
 def speaks(spec: dict, t: dict, spoken: bool) -> bool:
     """Whether this turn's answer is spoken: the conversation's choice, else the face's (every answer with "speak_typed", otherwise answers to spoken words)."""
@@ -459,19 +460,27 @@ def _fresh(o: dict) -> str:
 
 def voice_rows(request) -> list:
     """Every voice offered to this person, one row per (voice, machine, program): {"voice", "id" (sent as the voice), "pid", "asset", "where", "fresh", "down"}. From what each machine last said: never waits on one. A clone voice is its own asset (clone:<name>, qwen3:<name>); a program that speaks many voices with one model lists them (its voice_list)."""
-    rows = []
-    for o in C._mine(request, C._offers_now()):
-        p, tts = o["p"], [a for a in o["assets"] if "text_to_speech" in (a.get("capabilities") or []) and a.get("adapter") != "remote"]
+    rows, user = [], request if isinstance(request, str) else C._user(request)   # a request, or the user's name where no request is at hand (speaking an answer)
+    for o in C._offers_now():
+        p, tts = o["p"], [a for a in o["assets"] if "text_to_speech" in (a.get("capabilities") or []) and a.get("adapter") != "remote" and C.AV.access.allowed(C.AV.lib, user, o["p"]["id"], a["name"])]
         base = dict(pid=p["id"], fresh=_fresh(o), down=bool(o["down"] or o["error"]))
         for a in tts:
             if eng := next((e for pre, e in ENGINES if a["name"].startswith(pre)), ""): rows.append({**base, "voice": a["name"].split(":", 1)[1], "id": a["name"], "asset": a["name"], "where": f"""{p.get("name") or p["id"]} - {eng}"""})
-        if many := next((a for a in tts if not any(a["name"].startswith(pre) for pre, _ in ENGINES)), None):   # one program with one model and many voices (Piper, Kokoro): its voices as it lists them
-            vl = C.AV.seen.get(f"""{p["id"]}:info:voice_list""", lambda p=p: C.PROV.machine(p, "GET", "/info/voice_list", timeout=8.0), OFFER_VOICES_S)["value"] or {}
+        plain = [a for a in tts if not any(a["name"].startswith(pre) for pre, _ in ENGINES)]
+        vl = (C.AV.seen.get(f"""{p["id"]}:info:voice_list""", lambda p=p: C.PROV.machine(p, "GET", "/info/voice_list", timeout=8.0), OFFER_VOICES_S)["value"] or {}) if plain else {}
+        if many := next((a for a in plain if a.get("adapter") == vl.get("_program")), None) or next((a for a in plain if "voice_clone_add" not in (a.get("capabilities") or [])), None):   # one program with one model and many voices (Piper, Kokoro): its voices as it lists them, tied to the program that lists them (not a voice-making program's model on the same machine)
             rows += [{**base, "voice": v, "id": v, "asset": many["name"], "where": f"""{p.get("name") or p["id"]} - {many["name"]}"""} for v in vl.get("installed") or []]
     one = {}   # a voice named with different capitals on different machines (Sylus, sylus) is one voice: shown once, under the first spelling met
     return [{**r, "voice": one.setdefault(r["voice"].lower(), r["voice"])} for r in rows]
 
 OFFER_VOICES_S = 600.0   # a machine's voice list is asked again in the background when older than this (a voice made here asks at once)
+
+def voice_pin(user: str, voice: str, pin: dict) -> dict:
+    """The voice role's pin for one voice id: the place pinned when it lists that voice; otherwise (Auto, or a pin elsewhere - a voice per language on another machine) the machine and program that list it, answered most recently first; the pin as it is when nothing lists the voice (placement decides, and says what failed). A voice decides its engine and the machines that can speak it."""
+    rows = [r for r in voice_rows(user) if r["id"] == voice] if voice else []
+    if not rows or pin and not pin.get("auto") and any(r["pid"] == pin.get("provider") and r["asset"] == pin.get("asset") for r in rows): return pin
+    r = sorted(rows, key=lambda r: (r["down"], r["fresh"]))[0]
+    return {"provider": r["pid"], "asset": r["asset"], "auto": True}
 
 def _auto(rows: list, voice: str) -> dict:
     """Where a voice is spoken when left to the system: a machine whose last check answered, the most recently checked first."""
@@ -528,7 +537,7 @@ async def _h_speech_save(request, payload, imr):
     user = C._user(request)
     t = C._talk(user, payload["cid"])
     spec = C._conv_spec(C.AV.lib.get("face", payload["face"]))
-    got = {**C._group([C.BI.SettingField(k, k, KINDS.get(k, "text")) for k in SPEECH if k not in ("lang_voices", "voice")]).parse(payload), "voice": speech(spec, t)["voice"]}   # the voice is kept by its own choice above the form (voice_pick)
+    got = {**C._group([C.BI.SettingField(k, k, KINDS.get(k, "text")) for k in SPEECH if k not in ("lang_voices", "voice", "multilingual", "act", "see")]).parse(payload), "voice": speech(spec, t)["voice"]}   # the voice is kept by its own choice above the form (voice_pick)
     got["lang_voices"] = {**{c: payload[f"lv_{c}"] for c in _lang_rows(spec, speech(spec, t)) if payload.get(f"lv_{c}")}, **({payload["lv_new"].strip().lower(): payload["lv_new_voice"]} if (payload.get("lv_new") or "").strip() and payload.get("lv_new_voice") else {})}   # one choice per language; an emptied one goes back to the voice above
     C._talk_save(user, {**t, "speech": {k: v for k, v in got.items() if v != SPEECH[k]}})
     return await C._refresh(request, imr, payload["face"], C._note("Saved: it holds from the next answer."))
@@ -597,7 +606,7 @@ class Speaker:
                 said = _MARKS.sub(lambda m: m.group(1) or "", run).strip()
                 if not re.sub(r"[^\w']+", "", said): continue   # marks and punctuation alone: nothing to say
                 try:
-                    p, b = await _placed(self.face, self.user, "voice", _role_of(self.spec["speak"], "voice"), self.pins)
+                    p, b = await _placed(self.face, self.user, "voice", _role_of(self.spec["speak"], "voice"), {**self.pins, "voice": voice_pin(self.user, self._voice_of(lang), (self.pins or {}).get("voice"))})   # spoken where that voice is
                     r = (await C.PROV.run(p, "text_to_speech", {k: v for k, v in {**(b.get("body") or {}), "model": b.get("asset", ""), "text": said, "voice": self._voice_of(lang) or None, "language": lang or None, "length_scale": self.s["length_scale"]}.items() if v not in (None, "")}))["result"] or {}
                     self.audio.append(r["audio_b64"])
                     await self._push({"seq": self.seq, "audio_b64": r["audio_b64"], "format": r.get("format") or "wav", "text": said, "lang": lang, "voice": self._voice_of(lang)})
