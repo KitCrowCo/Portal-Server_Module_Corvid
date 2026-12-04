@@ -17,6 +17,13 @@ ENV, UI, BI, WS, IM, TM, CM, AV, PROV, ROLES, SEEN, STEPS, DATA, _P = {}, None, 
 LIVE, _STATE = ("running", "stopping"), {"done": "cv-ok", "running": "cv-mid", "stopping": "cv-mid", "interrupted": "cv-mid", "next": "cv-mid", "held": "cv-bad", "failed": "cv-bad", "unplaced": "cv-bad"}
 REGIONS = {"main": "cv-workspace", "left": "cv-left", "right": "cv-right"}
 CM_OPTS, CMS = {}, {}   # the chat interface's settings in Corvid, and one chat interface per face setting that differs from them
+_BG_TASKS = set()
+def _spawn(coro):
+    t = asyncio.create_task(coro)
+    _BG_TASKS.add(t)
+    t.add_done_callback(_BG_TASKS.discard)
+    return t
+
 class _Live:
     """A live view of this module's globals for the helper files beside it: what they read is what is here now."""
     def __getattr__(self, k): return globals()[k]
@@ -712,7 +719,7 @@ async def _h_say(request, payload, imr):
     imr.oob("", f"cm-att-{cid}")   # the picked files went with the message
     cm = _cm(t["face"])
     imr.raw(f"""<textarea id="cm-in-{cid}" name="content" class="cm-input" placeholder="{_esc(cm.placeholder)}" hx-swap-oob="outerHTML"></textarea>""")
-    asyncio.create_task(_turn(user, t, _think_sent(payload.get("think")), _may(request)))
+    _spawn(_turn(user, t, _think_sent(payload.get("think")), _may(request)))
     return imr
 
 def _take(user: str, t: dict, mine: dict) -> str:
@@ -741,7 +748,7 @@ async def _again(request, imr, t: dict, i: int):
     await _shown_everywhere(t, user)
     imr.oob(_msgs_html(t, user), "cm-msgs-" + cid)
     imr.raw(_cm(t["face"]).working_html(cid, _stop_vals(cid)))
-    asyncio.create_task(_turn(user, t, None, _may(request)))
+    _spawn(_turn(user, t, None, _may(request)))
     return imr
 
 async def _h_msg_retry(request, payload, imr):
@@ -812,7 +819,7 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False):
     t["messages"].append({**out, **COLLAB.answer_tags(t), "id": mid})
     _talk_save(user, {**t, "pending": "", "changed": time.time()})
     await push(cm.append_message_html(cid, t["messages"][-1], viewer_name=user) + cm.stream_clear_html(cid) + cm.working_hide_html(cid) + (f"""<div id="cv-run-view" hx-swap-oob="innerHTML">{_run_view(r)}</div>""" if state != "done" else ""))
-    if sp and state == "done": asyncio.create_task(MEDIA.spoken(user, t, mid, sp, _shown(r.data.get(spec.get("answer", "text")))))   # the answer as written, its language tags still in: they choose the voices   # what is left is said; the joined recording stays on the answer, for its player
+    if sp and state == "done": _spawn(MEDIA.spoken(user, t, mid, sp, _shown(r.data.get(spec.get("answer", "text")))))   # the answer as written, its language tags still in: they choose the voices   # what is left is said; the joined recording stays on the answer, for its player
     elif sp: sp.cancel()
 
 def _short_of_memory(r, cid: str) -> list:

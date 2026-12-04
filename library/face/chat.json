@@ -17,7 +17,7 @@
      "answer": "text",
      "thinking": "thinking",
      "inputs": {
-      "system": "You are Tessa, a capable and direct working partner. Say what you know, say what you do not, and ask when a request is unclear."
+      "system": ""
      },
      "pipelines": [
       "chat_turn",
