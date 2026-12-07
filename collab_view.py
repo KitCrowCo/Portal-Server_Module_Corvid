@@ -39,8 +39,10 @@ def stream_of(face: dict):
 def _all(t: dict, user: str) -> bool: return not is_stream(t["id"]) or S()["admin"](user)
 
 def shown(t: dict, user: str) -> list:
+    """Messages shown in the active stream window: respects the current day boundary (`day_after` set by Start a new day) so previous days clear off screen while remaining archived in the stream file."""
     if not is_stream(t["id"]): return t["messages"]
-    ms = t["messages"] if _all(t, user) else [m for m in t["messages"] if m.get("with") == user]
+    base = today(t)
+    ms = base if _all(t, user) else [m for m in base if m.get("with") == user]
     return ms[-int(window(t, user).get("show_last") or 200):]
 
 def recalled(t: dict, user: str) -> list:

@@ -135,7 +135,7 @@ async def p_tessa_identity_build(c) -> str:
     t, user = C._current(c.request, c.face, c.tab), C._user(c.request)
     cid, fid, spec = t["id"], c.face["id"], C._conv_spec(c.face)
     cls, lbl, detail = _core_kv_status(spec, t, user)
-    return f"""<div class="row" style="flex-wrap:wrap;gap:.4rem"><span class="chip {cls}">{C._esc(lbl)}</span>{C._btn("Build / Finalize Core KV", "tessa_finalize", "ui-btn", face=fid, cid=cid, title="Loads the model if not running, pre-fills core identity system blocks on Slot 0, and saves the serialized Core KV block")}<span id="cv-core-kv-{C._elid(cid)}" class="cv-dim">{C._esc(detail)}</span></div>"""
+    return f"""<div class="row" style="flex-wrap:wrap;gap:.4rem"><span id="cv-core-kv-chip-{C._elid(cid)}" class="chip {cls}">{C._esc(lbl)}</span>{C._btn("Build / Finalize Core KV", "tessa_finalize", "ui-btn", face=fid, cid=cid, title="Loads the model if not running, pre-fills core identity system blocks on Slot 1, and saves the serialized Core KV block")}<span id="cv-core-kv-{C._elid(cid)}" class="cv-dim">{C._esc(detail)}</span></div>"""
 
 # --- Warming, Focus, Let go, Offload, Finalize Core KV, Stop All ---
 
@@ -241,7 +241,9 @@ async def _h_finalize(request, payload, imr):
             await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "messages": [{"role": "system", "content": inter_txt}], "filename": f"core__{acct}__interactive.bin"}, timeout=180.0)
             if res.get("saved"): _core_kv_save_meta(t.get("ai") or "primary", cur_h, cur_m, res, got["main"]["provider"])
             msg = f"""Core KV built & matched ({res.get("n_saved", "?")} tokens -> {res.get("file", "core.bin")})""" if res.get("saved") else f"""Core KV not saved: {res.get("reason", "unknown")}"""
-            await C.WS.send_personal_message(_span(sid, msg, cls="cv-ok" if res.get("saved") else "cv-err"), user)
+            chip_id = f"""cv-core-kv-chip-{C._elid(payload["cid"])}"""
+            chip_html = _span(chip_id, "Matches current identity", cls="chip cv-ok") if res.get("saved") else ""
+            await C.WS.send_personal_message(chip_html + _span(sid, msg, cls="cv-ok" if res.get("saved") else "cv-err"), user)
         except Exception as e:
             await C.WS.send_personal_message(_span(sid, f"Core KV finalize failed: {e}", cls="cv-err"), user)
     C._spawn(build())
