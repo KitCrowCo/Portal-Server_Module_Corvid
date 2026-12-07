@@ -478,8 +478,24 @@ async def _h_run_decide(request, payload, imr):
 
 # --- Panel: review ---
 
+def _muninn_review_html(face_id: str, owner: str) -> str:
+    """Renders pending Muninn project creation proposals and project file proposals for the unified Approvals panel."""
+    try: from tools.muninn import projects as PR
+    except ImportError: return ""
+    pend = PR.all_pending(owner)
+    out = ""
+    for r in pend.get("new_projects") or []:
+        fdict = r.get("files") or {}
+        f_prev = "".join(f"""<details><summary class="mono cv-dim">{_esc(rel)} ({len(txt)} chars)</summary><pre class="quote-block mono pre-wrap">{_esc(txt[:4000])}</pre></details>""" for rel, txt in sorted(fdict.items()))
+        out += f"""<div class="list-row"><div class="row"><span class="chip cv-mid">New project</span><b class="grow">{_esc(r.get("name") or r["slug"])}</b><span class="mono cv-dim">{_esc(r["slug"])}</span></div>{_dim(f'by {r.get("by", "")} - {r.get("why") or r.get("about") or ""}')}{f_prev}<div class="row" style="gap:.3rem;margin-top:.25rem">{_btn("Accept project", "review_project", "ui-btn cv-small", face=face_id, kind="new", pid=r["id"], accept="1")}{_btn("Decline", "review_project", "ui-btn cv-small cv-danger", face=face_id, kind="new", pid=r["id"], accept="0")}</div></div>"""
+    for r in pend.get("file_proposals") or []:
+        out += f"""<div class="list-row"><div class="row"><span class="chip cv-mid">{_esc(r["project_name"])}</span><b class="mono grow">{_esc(r["file"])}</b></div>{_dim(f'by {r.get("by", "")} - {r.get("why") or ""}')}<details><summary class="cv-dim">Preview proposed file ({len(r.get("text") or "")} chars)</summary><pre class="quote-block mono pre-wrap">{_esc((r.get("text") or "")[:4000])}</pre></details><div class="row" style="gap:.3rem;margin-top:.25rem">{_btn("Accept", "review_project", "ui-btn cv-small", face=face_id, kind="file", slug=r["slug"], pid=r["id"], accept="1")}{_btn("Decline", "review_project", "ui-btn cv-small cv-danger", face=face_id, kind="file", slug=r["slug"], pid=r["id"], accept="0")}</div></div>"""
+    return out
+
 async def p_review(c) -> str:
     out, compact = "", bool(c.spec.get("compact"))
+    if not c.spec.get("spaces"):
+        out += _muninn_review_html(c.face["id"], "" if _admin(c.request) else _user(c.request))
     for sp in AV.lib.list("space"):
         if c.spec.get("spaces") and sp["id"] not in c.spec["spaces"]: continue
         if not Path(sp["root"]).is_dir():
@@ -496,6 +512,20 @@ async def _h_review(request, payload, imr):
     if payload["action"] == "diff": return imr.oob(_esc(shadow.diff(payload["path"])), payload["diff_target"])
     shadow.accept(payload["path"], force=bool(payload.get("force"))) if payload["action"] == "accept" else shadow.reject(payload["path"])
     return await _refresh(request, imr, payload["face"], _note(f"""{payload["path"]}: {payload["action"]}ed."""))
+
+async def _h_review_project(request, payload, imr):
+    from tools.muninn import projects as PR
+    user, accept = _user(request), str(payload.get("accept", "1")) in ("1", "true", "True")
+    try:
+        if payload.get("kind") == "new":
+            res = PR.answer_new(payload["pid"], accept, user)
+            msg = f"""Project {res["slug"]}: {res["done"]}."""
+        else:
+            res = PR.answer(payload["slug"], payload["pid"], accept, user)
+            msg = f"""Project {payload["slug"]} proposal: {res["done"]}."""
+        return await _refresh(request, imr, payload["face"], _note(msg))
+    except Exception as e:
+        return imr.oob(_note(str(e), True), "cv-msg")
 
 # --- Panels: conversation, conversations, roles, params ---
 
@@ -1061,7 +1091,7 @@ def init_module(env: dict):
     for intent in ("open", "focus"): IM.scripts[f"corvid_{intent}_tab"] = [_with_sides(getattr(TM, f"_{intent}"))]
     CM_OPTS.update(namespace="corvid", view_style="bubble", stream_toggle=False, think_toggle=True, stop_enabled=True, pin_enabled=True, allow_edit=True, allow_delete=True, allow_copy=True, show_info=True, show_model=True, markdown_mode="standard", action_intent_prefix="corvid", branch_id=IM.branch_id, nesting_level=1, IM=IM, intent_name="corvid_say", on_submit=_h_say, placeholder="Say something… (Ctrl+Enter to send)")
     CM = BI.ChatManager(**CM_OPTS)
-    IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"run_form": _h_run_form, "run_edit": _h_run_edit, "run_amend": _h_run_amend, "run_draft": _h_run_draft, "run_setup": _h_run_setup, "run_start": _h_run_start, "run_go": _h_run_go, "run_stop": _h_run_stop, "run_view": _h_run_view, "run_decide": _h_run_decide, "review": _h_review, "pin": _h_pin, "talk_new": _h_talk_new, "talk_del": _h_talk_del, "talk_meta": _h_talk_meta, "talk_meta_save": _h_talk_meta_save, "talk_branch": _h_talk_branch, "stop": _h_stop, "msg_delete": _h_msg_delete, "msg_retry": _h_msg_retry, "msg_edit_form": _h_msg_edit_form, "msg_edit_save": _h_msg_edit_save, "msg_docx": _h_msg_docx, "param_save": _h_param_save, "talk_pipe": _h_talk_pipe, "talk_mode": _h_talk_mode, "mode_save": _h_mode_save, "run_remove": _h_run_remove, "run_again": _h_run_again}.items()})
+    IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"run_form": _h_run_form, "run_edit": _h_run_edit, "run_amend": _h_run_amend, "run_draft": _h_run_draft, "run_setup": _h_run_setup, "run_start": _h_run_start, "run_go": _h_run_go, "run_stop": _h_run_stop, "run_view": _h_run_view, "run_decide": _h_run_decide, "review": _h_review, "review_project": _h_review_project, "pin": _h_pin, "talk_new": _h_talk_new, "talk_del": _h_talk_del, "talk_meta": _h_talk_meta, "talk_meta_save": _h_talk_meta_save, "talk_branch": _h_talk_branch, "stop": _h_stop, "msg_delete": _h_msg_delete, "msg_retry": _h_msg_retry, "msg_edit_form": _h_msg_edit_form, "msg_edit_save": _h_msg_edit_save, "msg_docx": _h_msg_docx, "param_save": _h_param_save, "talk_pipe": _h_talk_pipe, "talk_mode": _h_talk_mode, "mode_save": _h_mode_save, "run_remove": _h_run_remove, "run_again": _h_run_again}.items()})
     for mod in BESIDE.values(): mod.init(_Live())
     env["register_service"]("corvid", {"run_setup": run_setup, "learning_gather": BESIDE["learn_view"].gather, "stream_new_day": BESIDE["night_view"].new_day})
     print(f"""[corvid] ready | faces: {[f["id"] for f in _faces()]}""")

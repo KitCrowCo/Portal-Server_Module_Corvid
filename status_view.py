@@ -172,11 +172,15 @@ async def _h_prepare(request, payload, imr):
             core_fn = f"""core__{t.get("ai") or "tessa"}.bin"""
             if not C.COLLAB.today(t):
                 try:
-                    rr = await C.PROV.machine(p, "POST", "/api/cache/restore", body={"slot": 0, "filename": core_fn}, timeout=30.0)
+                    inter_fn = f"""core__{t.get("ai") or "tessa"}__interactive.bin"""
+                    rr = await C.PROV.machine(p, "POST", "/api/cache/restore", body={"slot": 1, "filename": inter_fn}, timeout=30.0)
+                    if not rr.get("restored"):
+                        rr = await C.PROV.machine(p, "POST", "/api/cache/restore", body={"slot": 1, "filename": core_fn}, timeout=30.0)
                     if not rr.get("restored"):
                         st_txt, _, _ = C.STEPS.arrange(C.AV.lib, ins.get("blocks"), str(ins.get("system") or ""), [], ins.get("fill"))
                         cur_h, cur_m, st_txt = _core_kv_hash(spec, t, user)
-                        fres = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"messages": [{"role": "system", "content": st_txt}, {"role": "user", "content": "Core identity check."}], "filename": core_fn}, timeout=120.0)
+                        inter_txt = f"{st_txt}\n\n{C.AV.router.STATIC_INTERACTIVE_ROLE}".strip()
+                        fres = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "messages": [{"role": "system", "content": inter_txt}], "filename": inter_fn}, timeout=120.0)
                         if fres.get("saved"): _core_kv_save_meta(t.get("ai") or "primary", cur_h, cur_m, fres, pid)
                 except Exception: pass
             if hasattr(C.AV, "executive"):
@@ -185,7 +189,7 @@ async def _h_prepare(request, payload, imr):
         return {**got, **await _speech_warm(face, spec, user, {**pins, "voice": C.MEDIA.voice_pin(user, C.MEDIA.speech(spec, t)["voice"], pins.get("voice"))} if spec.get("speak") else pins)}
     C._talk_save(user, {**t, "focus": True})
     _later(sid, user, both)
-    return imr.raw(_span(sid, "preparing ... (loading model & KV on Slot 0, then starting executive loop on Slot 1)"))
+    return imr.raw(_span(sid, "preparing ... (loading model & Core/Interactive KV on Slot 1, then starting executive loop on Slot 0)"))
 
 async def _h_let_go(request, payload, imr):
     user = C._user(request)
@@ -231,7 +235,10 @@ async def _h_finalize(request, payload, imr):
         p = C.AV.lib.get("provider", got["main"]["provider"])
         try:
             cur_h, cur_m, _ = _core_kv_hash(spec, t, user)
-            res = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"messages": core_msgs, "filename": f"""core__{t.get("ai") or "tessa"}.bin"""}, timeout=180.0)
+            acct = t.get("ai") or "tessa"
+            res = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "messages": [{"role": "system", "content": st_txt}], "filename": f"core__{acct}.bin"}, timeout=180.0)
+            inter_txt = f"{st_txt}\n\n{C.AV.router.STATIC_INTERACTIVE_ROLE}".strip()
+            await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "messages": [{"role": "system", "content": inter_txt}], "filename": f"core__{acct}__interactive.bin"}, timeout=180.0)
             if res.get("saved"): _core_kv_save_meta(t.get("ai") or "primary", cur_h, cur_m, res, got["main"]["provider"])
             msg = f"""Core KV built & matched ({res.get("n_saved", "?")} tokens -> {res.get("file", "core.bin")})""" if res.get("saved") else f"""Core KV not saved: {res.get("reason", "unknown")}"""
             await C.WS.send_personal_message(_span(sid, msg, cls="cv-ok" if res.get("saved") else "cv-err"), user)
