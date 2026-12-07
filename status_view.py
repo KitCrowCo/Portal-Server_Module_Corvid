@@ -15,6 +15,7 @@ def init(c):
         "corvid_talk_offload": [_h_offload],
         "corvid_tessa_finalize": [_h_finalize],
         "corvid_tessa_stop_all": [_h_stop_all],
+        "corvid_tessa_purge_days": [_h_purge_days],
     })
 
 def _again(c, seconds: int) -> str:
@@ -135,7 +136,9 @@ async def p_tessa_identity_build(c) -> str:
     t, user = C._current(c.request, c.face, c.tab), C._user(c.request)
     cid, fid, spec = t["id"], c.face["id"], C._conv_spec(c.face)
     cls, lbl, detail = _core_kv_status(spec, t, user)
-    return f"""<div class="row" style="flex-wrap:wrap;gap:.4rem"><span id="cv-core-kv-chip-{C._elid(cid)}" class="chip {cls}">{C._esc(lbl)}</span>{C._btn("Build / Finalize Core KV", "tessa_finalize", "ui-btn", face=fid, cid=cid, title="Loads the model if not running, pre-fills core identity system blocks on Slot 1, and saves the serialized Core KV block")}<span id="cv-core-kv-{C._elid(cid)}" class="cv-dim">{C._esc(detail)}</span></div>"""
+    past_n = len(t.get("messages") or []) - len(C.COLLAB.today(t))
+    purge_btn = C._btn(f"Delete past days ({past_n} msgs)", "tessa_purge_days", "ui-btn cv-small cv-danger", face=fid, cid=cid, confirm=f"Permanently delete {past_n} archived message(s) from previous days? Today's messages are kept.") if past_n > 0 else ""
+    return f"""<div class="row" style="flex-wrap:wrap;gap:.4rem"><span id="cv-core-kv-chip-{C._elid(cid)}" class="chip {cls}">{C._esc(lbl)}</span>{C._btn("Build / Finalize Core KV", "tessa_finalize", "ui-btn", face=fid, cid=cid, title="Loads the model if not running, pre-fills core identity system blocks on Slot 1, and saves the serialized Core KV block")}<span id="cv-core-kv-{C._elid(cid)}" class="cv-dim">{C._esc(detail)}</span>{purge_btn}</div>"""
 
 # --- Warming, Focus, Let go, Offload, Finalize Core KV, Stop All ---
 
@@ -283,3 +286,14 @@ async def _h_warm(request, payload, imr):
     inputs, pins = C._spec_given(request, spec, pl)
     _later(sid, user, lambda: C.AV.warm(pl["id"], inputs, owner=user, profiles=face.get("profiles", []), pins=pins, roles=[spec["role"]], may=C._may(request), case=face.get("case")))
     return imr.raw(_span(sid, "warming ..."))
+
+async def _h_purge_days(request, payload, imr):
+    """Permanently removes archived messages from previous days (before day_after), keeping today's messages intact."""
+    user, cid = C._user(request), payload["cid"]
+    t = C._talk(user, cid)
+    kept = C.COLLAB.today(t)
+    removed = len(t.get("messages") or []) - len(kept)
+    cleaned = {k: v for k, v in t.items() if k != "day_after"}
+    cleaned["messages"] = kept
+    C._talk_save(user, cleaned)
+    return await C._refresh(request, imr, payload["face"], C._note(f"Deleted {removed} archived message(s) from previous days."))

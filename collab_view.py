@@ -105,7 +105,7 @@ async def p_stream(c) -> str:
     lc = C.AV.executive.lifecycle() if hasattr(C.AV, "executive") else "background"
     head = f"""<div class="row"><b>{C._esc(ident_of(t).get("name") or t["title"])}</b> <span class="chip">{C._esc(lc)}</span><span class="grow"></span><button type="button" class="ui-btn cv-small cv-mob-toggle" onclick="UI_toggleToolbar('cv-rightbar')" title="Hide interaction panel">&#x2715;</button></div><div class="cv-dim" id="cv-stream-on-{c.face["id"]}">{_on(_proj(user, c.tab.get("project", "")))}</div>{left}"""
     spec = C._conv_spec(c.face)
-    return f"""<div class="cv-chat" style="height:80vh">{C._cm(c.face["id"]).shell(t["id"], C._acted({**t, "messages": shown(t, user)}), user=c.request.state.user, header_html=head, is_working=C._working(t), stop_intent=None, think=False, think_toggle=False, stop_enabled=False, show_model=False, voice=bool(spec.get("hear") or spec.get("speak")), voice_opts=C.MEDIA.voice_opts(spec, t), extra_footer=C.MEDIA.attach_html(t["id"]))}</div>"""
+    return f"""<div class="cv-chat" style="height:80vh">{C._cm(c.face["id"]).shell(t["id"], C._acted({**t, "messages": shown(t, user)}), user=c.request.state.user, header_html=head, is_working=C._working(t), stop_intent=None, think=False, think_toggle=False, stop_enabled=False, show_model=False, show_working=False, voice=bool(spec.get("hear") or spec.get("speak")), voice_opts=C.MEDIA.voice_opts(spec, t), extra_footer=C.MEDIA.attach_html(t["id"]))}</div>"""
 
 def _on(p: dict) -> str: return f"""working on: {C._esc(p.get("title") or p["id"])}""" if p else "no project loaded: nothing in particular is set before it"
 

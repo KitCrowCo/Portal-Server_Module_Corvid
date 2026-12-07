@@ -4,9 +4,17 @@ import json, time
 
 C = None
 
+_HIDDEN_HISTORY: dict = {}   # cid -> cutoff timestamp (Clear history hides finished tasks created before cutoff)
+
 def init(c):
     global C
     C = c
+    C.IM.scripts.update({"corvid_collab_clear_history": [_h_clear_history]})
+
+async def _h_clear_history(request, payload, imr):
+    cid = str(payload.get("cid") or "")
+    if cid: _HIDDEN_HISTORY[cid] = time.time()
+    return await C._refresh(request, imr, payload["face"], C._note("Cleared finished task history from this view."))
 
 # --- Reading ---
 
@@ -97,12 +105,14 @@ def _rounds_of(r):
     except Exception: return None
 
 async def p_collab_tasks(c) -> str:
-    """Compact expandable indicator of background tasks launched from this Collab stream (sub-agents, knowledge queries, tools) + executive loop heartbeat."""
+    """Separates Currently Running background tasks from collapsible, clearable Task History + executive loop status."""
     t, user = C._current(c.request, c.face, c.tab), C._user(c.request)
     cid = t["id"]
+    cutoff = float(_HIDDEN_HISTORY.get(cid) or 0.0)
     mine = sorted((r for r in C.AV.director.runs.values() if r.meta.get("started_by") and (r.meta.get("notify_cid") == cid or (C._admin(c.request) and r.meta.get("owner") == user)) and r.plan.get("id") != "executive_tick"), key=lambda r: r.meta.get("created", 0), reverse=True)
     live = [r for r in mine if r.meta.get("state") in C.LIVE]
-    recent = [r for r in mine if r.meta.get("state") not in C.LIVE][:8]
+    recent = [r for r in mine if r.meta.get("state") not in C.LIVE and float(r.meta.get("created") or 0) > cutoff][:15]
+
     def _stream_thinking(r) -> str:
         """Latest thinking/reasoning snippet from this specific stream's journal (kept separate from primary chat)."""
         es = [e for e in _entries(r) if e.get("thinking")]
@@ -118,12 +128,18 @@ async def p_collab_tasks(c) -> str:
         meta = " | ".join(x for x in (slot_s, f"{age}s", f"r{rnd}" if rnd is not None else "") if x)
         stop_btn = C._btn("Stop", "run_stop", "ui-btn cv-small cv-danger", face=c.face["id"], id=r.id, now="1") if st in C.LIVE else ""
         return f"""<div class="list-row"><div class="row"><b class="grow">{C._esc(lbl[:60])}</b><span class="chip {C._STATE.get(st, "")}">{C._esc(st)}</span><span class="cv-dim">{meta}</span>{C._btn("Open", "run_view", "ui-btn cv-small", id=r.id)}{stop_btn}</div>{f'<div class="cv-bad">{C._esc(str(r.meta["error"])[:180])}</div>' if r.meta.get("error") else ""}{_stream_thinking(r)}</div>"""
+
     exec_line = ""
     if hasattr(C.AV, "executive"):
         ex = C.AV.executive
         cfg = ex.config()
         note = ex.note()
-        exec_line = C._dim(f"""Executive loop: {"on" if cfg.get("enabled", True) else "off"} | cycle {cfg.get("cycle_s") or "auto"}s | ticks {ex._cycle_count}""" + (f""" | note: {C._esc(note[:120])}""" if note and not note.startswith("(first") else ""))
-    head_chip = f"""<span class="chip {"cv-mid" if live else "cv-ok"}">{len(live)} running</span>""" + (f""" <span class="cv-dim">{len(recent)} recent</span>""" if recent else "")
-    body = "".join(row(r) for r in live) + (f"""<div class="cv-dim" style="margin-top:.3rem">Recently finished</div>""" + "".join(row(r) for r in recent) if recent else "") or C._dim("No background tasks from this space yet.")
-    return f"""<div {C.BESIDE["status_view"]._again(c, 3 if live else 15)}><details id="cv-collab-tasks"{" open" if live else ""}><summary class="row">{head_chip}<span class="grow cv-dim">{" - " + C._esc(", ".join((r.meta.get("label") or r.meta.get("tool") or r.id)[:28] for r in live[:3])) if live else " - idle"}</span></summary>{exec_line}{body}</details></div>"""
+        exec_line = C._dim(f"""Executive loop (Slot 0): {"on" if cfg.get("enabled", True) else "off"} | cycle {cfg.get("cycle_s") or "auto"}s | ticks {ex._cycle_count}""" + (f""" | note: {C._esc(note[:120])}""" if note and not note.startswith("(first") else ""))
+
+    live_head = f"""<span class="chip {"cv-mid" if live else "cv-ok"}">{len(live)} running</span>"""
+    live_body = "".join(row(r) for r in live) or C._dim("No active background tasks.")
+    live_box = f"""<details id="cv-collab-live"{" open" if live else ""}><summary class="row">{live_head}<span class="grow cv-dim">{" - " + C._esc(", ".join((r.meta.get("label") or r.meta.get("tool") or r.id)[:28] for r in live[:3])) if live else " - idle"}</span></summary>{exec_line}{live_body}</details>"""
+
+    clear_btn = C._btn("Clear history", "collab_clear_history", "ui-btn cv-small", face=c.face["id"], cid=cid) if recent else ""
+    hist_box = f"""<details id="cv-collab-hist" style="margin-top:.3rem"><summary class="row"><span class="cv-dim grow">History ({len(recent)})</span>{clear_btn}</summary>{"".join(row(r) for r in recent) or C._dim("History is empty.")}</details>"""
+    return f"""<div {C.BESIDE["status_view"]._again(c, 3 if live else 15)}>{live_box}{hist_box}</div>"""
