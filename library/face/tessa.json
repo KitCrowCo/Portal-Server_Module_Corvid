@@ -20,18 +20,6 @@
     {
      "panel": "projects",
      "title": "What we are working on (projects)"
-    }
-   ],
-   "right": [
-    {
-     "panel": "stream",
-     "inline": true,
-     "identity": "primary",
-     "pipeline": "chat_turn",
-     "answer": "text",
-     "thinking": "thinking",
-     "show_last": 200,
-     "recall_last": 0
     },
     {
      "panel": "blocks",
@@ -42,13 +30,35 @@
      ]
     },
     {
-     "panel": "trace",
-     "title": "Its work now: steps, tasks handed on, rounds"
+     "panel": "review",
+     "title": "Approvals (pending proposals)",
+     "compact": true
+    }
+   ],
+   "right": [
+    {
+     "panel": "stream",
+     "inline": true,
+     "identity": "primary",
+     "pipeline": "ai_user_turn",
+     "answer": "text",
+     "thinking": "thinking",
+     "show_last": 200,
+     "recall_last": 0,
+     "hear": "auto",
+     "speak": "auto"
     },
     {
-     "panel": "settings",
-     "set": "tessa_space",
-     "title": "This window"
+     "panel": "tessa_controls",
+     "title": "Tessa focus, priority & streams"
+    },
+    {
+     "panel": "collab_tasks",
+     "title": "Running tasks & executive loop"
+    },
+    {
+     "panel": "trace",
+     "title": "Latest turn trace"
     }
    ]
   },
@@ -62,6 +72,10 @@
      "title": "Who Tessa is"
     },
     {
+     "panel": "tessa_identity_build",
+     "title": "Build Tessa's Core KV Cache"
+    },
+    {
      "panel": "settings",
      "set": "tessa_user",
      "title": "Tessa as a user: what she may reach"
@@ -70,6 +84,11 @@
      "panel": "settings",
      "set": "tessa_operations",
      "title": "How Tessa's turns run"
+    },
+    {
+     "panel": "settings",
+     "set": "tessa_space",
+     "title": "Collab window settings"
     },
     {
      "panel": "day",

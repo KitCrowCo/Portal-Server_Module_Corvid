@@ -5,6 +5,7 @@ import os, json, time, uuid
 C = None
 AI_USER = os.getenv("AI_USER", "aviary")
 REACH = {"none": "", "see": "see", "take part": "use", "organize": "edit"}
+ACCESS_MODES = (("present_focused", "only when I am present & focused"), ("autonomous_propose", "autonomous in background (submit proposals)"), ("autonomous_copy", "autonomous via own-space copy (iterate freely, propose when ready)"))
 LOADED = {}
 
 def init(c):
@@ -64,7 +65,7 @@ def with_project(t: dict, user: str, params: dict, inputs: dict) -> dict:
     if is_stream(t["id"]) and "reach" in params and not inputs.get("reach"): inputs = {**inputs, "reach": t["ai"]}
     if is_stream(t["id"]) and "loras" in params and not inputs.get("loras") and (have := own(t)["loras"]): inputs = {**inputs, "loras": have}
     if not (is_stream(t["id"]) and "system" in params): return inputs
-    extra = []
+    extra = ["This is the live interactive main stream (capped at a few quick rounds so conversation is never blocked). Never run multi-step coding, file-editing, or deep-research loops inline here: hand them to `delegate` (runs in background by default; you may pass a specialized `profile`, `skills`, `instructions`, or `model`/`~pool|...`) and reply immediately."]
     if (mem := own(t)["memory"]) and not (t.get("inputs") or {}).get("auto_recall"):
         extra.append(f"""Your long-term memory knowledge group is "{mem}". Query it on demand (preferably asynchronously via start_task with tool "knowledge_ask") when past context is actually needed; it is not queried synchronously on every message.""")
     if (p := _proj(user, answer_tags(t).get("project", ""))):
@@ -99,8 +100,10 @@ async def p_stream(c) -> str:
     ok, how = may_use(user, t["ai"])
     if not ok: return C._note(f"""You may not talk with {t["title"]} here ({how}). Talking with it is the grant use on ai:{t["ai"]}, given in Settings > Users and scopes.""", True)
     left = "".join(f"""<div class="cv-dim">Left out until it exists: {C._esc(x)}.</div>""" for x in own(t)["missing"])
-    head = f"""<b>{C._esc(ident_of(t).get("name") or t["title"])}</b> {C.BESIDE["status_view"].prepare(c.face["id"], t["id"])}<div class="cv-dim" id="cv-stream-on-{c.face["id"]}">{_on(_proj(user, c.tab.get("project", "")))}</div>{left}"""
-    return f"""<div class="cv-chat" style="height:80vh">{C._cm(c.face["id"]).shell(t["id"], C._acted({**t, "messages": shown(t, user)}), user=c.request.state.user, header_html=head, is_working=C._working(t), stop_intent=C._stop_vals(t["id"]), think=C._think_now(C._conv_spec(C.AV.lib.get("face", t["face"])), t) if C.AV.lib.has("face", t.get("face", "")) else None, extra_footer=C.MEDIA.attach_html(t["id"]))}</div>"""
+    lc = C.AV.executive.lifecycle() if hasattr(C.AV, "executive") else "background"
+    head = f"""<div class="row"><b>{C._esc(ident_of(t).get("name") or t["title"])}</b> <span class="chip">{C._esc(lc)}</span><span class="grow"></span><button type="button" class="ui-btn cv-small cv-mob-toggle" onclick="UI_toggleToolbar('cv-rightbar')" title="Hide interaction panel">&#x2715;</button></div><div class="cv-dim" id="cv-stream-on-{c.face["id"]}">{_on(_proj(user, c.tab.get("project", "")))}</div>{left}"""
+    spec = C._conv_spec(c.face)
+    return f"""<div class="cv-chat" style="height:80vh">{C._cm(c.face["id"]).shell(t["id"], C._acted({**t, "messages": shown(t, user)}), user=c.request.state.user, header_html=head, is_working=C._working(t), stop_intent=None, think=False, think_toggle=False, stop_enabled=False, show_model=False, voice=bool(spec.get("hear") or spec.get("speak")), voice_opts=C.MEDIA.voice_opts(spec, t), extra_footer=C.MEDIA.attach_html(t["id"]))}</div>"""
 
 def _on(p: dict) -> str: return f"""working on: {C._esc(p.get("title") or p["id"])}""" if p else "no project loaded: nothing in particular is set before it"
 
@@ -146,7 +149,7 @@ async def p_projects(c) -> str:
     user, cur = C._user(c.request), c.tab.get("project", "")
     ps = _projects(user)
     def row(p):
-        info = C._dim(f"""{sum(1 for _ in _walk(p.get("tabs")))} tab(s) - Tessa: {p.get("tessa") or "none"} - {C._when(p.get("changed"))}""")
+        info = C._dim(f"""{sum(1 for _ in _walk(p.get("tabs")))} tab(s) - Tessa: {p.get("tessa") or "none"} | {p.get("access_mode") or "present_focused"} | prio {p.get("priority", 5)}""")
         return f"""<div class="list-row row cv-talk{" cv-on" if p["id"] == cur else ""}" id="cv-proj-row-{p["id"]}" data-find="{C._esc((p.get("title", "") + " " + p.get("folder", "")).lower())}"><span class="grow cv-link" {C._act("proj_load", face=c.host, pid=p["id"])}>{C._esc(p.get("title") or p["id"])}{info}</span>{C._btn("&#x22EF;", "proj_meta", "ui-btn cv-small", title="Rename, put in a folder, what Tessa is told and may reach, remove", face=c.host, pid=p["id"])}</div>"""
     folders = sorted({p["folder"] for p in ps if p.get("folder")}, key=str.lower)
     fold = lambda name: f"""<details class="cv-folder list-row" id="{C._elid("cv-pfold-" + name)}" {"open" if any(p["id"] == cur and p.get("folder") == name for p in ps) else ""}><summary class="row"><b class="grow">&#x1F4C1; {C._esc(name)}</b><span class="cv-dim">{sum(p.get("folder") == name for p in ps)}</span></summary>{"".join(row(p) for p in ps if p.get("folder") == name)}</details>"""
@@ -226,7 +229,7 @@ async def _h_meta(request, payload, imr):
     user = C._user(request)
     p, fid = _proj(user, payload["pid"]), f"""cv-pm-{payload["pid"]}"""
     folders = C._option("", "(no folder)", p.get("folder", "")) + "".join(C._option(f, f, p.get("folder", "")) for f in sorted({x["folder"] for x in _projects(user) if x.get("folder")}, key=str.lower))
-    form = f"""<form id="{fid}" class="cv-form" style="width:100%" onsubmit="return false"><input name="title" class="module-select" style="width:100%" value="{C._esc(p.get("title", ""))}" title="Its title"><div class="row"><select name="folder" class="module-select grow" title="The folder it is in">{folders}</select><input name="new_folder" class="module-select grow" placeholder="or a new folder"></div><textarea name="context" class="cm-input" rows="4" style="width:100%" placeholder="What Tessa is told about this project while it is loaded (with its title)">{C._esc(p.get("context", ""))}</textarea><div class="row"><span title="How far Tessa may reach this project's chats">Tessa and its chats</span><select name="tessa" class="module-select grow">{C._options([(k, k) for k in REACH], p.get("tessa") or "none")}</select><input name="tessa_reads" type="number" min="1" style="width:5em" value="{C._esc(p.get("tessa_reads") or 6)}" title="How many of each chat's latest messages Tessa is given"></div><div class="row">{C._btn("Save", "proj_meta_save", face=payload["face"], pid=p["id"], include="#" + fid)}<span class="grow"></span>{C._btn("Remove", "proj_meta_save", "ui-btn cv-small cv-danger", face=payload["face"], pid=p["id"], drop="1", confirm="Remove this project?")}{C._btn("Cancel", "proj_meta_save", "ui-btn cv-small", face=payload["face"], pid=p["id"], cancel="1")}</div></form>"""
+    form = f"""<form id="{fid}" class="cv-form" style="width:100%" onsubmit="return false"><input name="title" class="module-select" style="width:100%" value="{C._esc(p.get("title", ""))}" title="Its title"><div class="row"><select name="folder" class="module-select grow" title="The folder it is in">{folders}</select><input name="new_folder" class="module-select grow" placeholder="or a new folder"></div><textarea name="context" class="cm-input" rows="4" style="width:100%" placeholder="What Tessa is told about this project while it is loaded (with its title)">{C._esc(p.get("context", ""))}</textarea><div class="row"><span title="How far Tessa may reach this project's chats">Tessa and its chats</span><select name="tessa" class="module-select grow">{C._options([(k, k) for k in REACH], p.get("tessa") or "none")}</select><input name="tessa_reads" type="number" min="1" style="width:5em" value="{C._esc(p.get("tessa_reads") or 6)}" title="How many of each chat's latest messages Tessa is given"></div><div class="row"><span title="When and how Tessa may work on this project">Autonomy</span><select name="access_mode" class="module-select grow">{C._options(ACCESS_MODES, p.get("access_mode") or "present_focused")}</select><span title="Project priority (1 = highest, 10 = lowest)">Prio</span><input name="priority" type="number" min="1" max="10" style="width:4em" value="{C._esc(p.get("priority") or 5)}"></div><div class="row">{C._btn("Save", "proj_meta_save", face=payload["face"], pid=p["id"], include="#" + fid)}<span class="grow"></span>{C._btn("Remove", "proj_meta_save", "ui-btn cv-small cv-danger", face=payload["face"], pid=p["id"], drop="1", confirm="Remove this project?")}{C._btn("Cancel", "proj_meta_save", "ui-btn cv-small", face=payload["face"], pid=p["id"], cancel="1")}</div></form>"""
     return imr.oob(form, f"""cv-proj-row-{p["id"]}""")
 
 async def _h_meta_save(request, payload, imr):
@@ -239,7 +242,7 @@ async def _h_meta_save(request, payload, imr):
         (_dir(user) / f"""{p["id"]}.json""").unlink()
         return await _open(request, imr, face_id, "")
     if not payload.get("cancel"):
-        _save(user, p := {**p, "title": (payload.get("title") or "").strip() or p.get("title", ""), "folder": (payload.get("new_folder") or "").strip() or payload.get("folder") or "", "context": payload.get("context", ""), "tessa": payload.get("tessa") if payload.get("tessa") in REACH else "none", "tessa_reads": int(payload.get("tessa_reads") or 6)})
+        _save(user, p := {**p, "title": (payload.get("title") or "").strip() or p.get("title", ""), "folder": (payload.get("new_folder") or "").strip() or payload.get("folder") or "", "context": payload.get("context", ""), "tessa": payload.get("tessa") if payload.get("tessa") in REACH else "none", "tessa_reads": int(payload.get("tessa_reads") or 6), "access_mode": payload.get("access_mode") or "present_focused", "priority": int(payload.get("priority") or 5)})
         _reload(user, face_id, p)
         if LOADED.get((user, face_id)) == _sid(_acct(face_id), p["id"]): imr.oob(_on(p), f"cv-stream-on-{face_id}")
     return await C._refresh(request, imr, face_id, regions=("left", "main"))

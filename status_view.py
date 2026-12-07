@@ -1,10 +1,4 @@
-"""status_view.py - the program that does one need of a pipeline, on the machine placement would use now: what it says of itself (loaded or not, which model, its last error, its progress) and its own controls (load, unload, stop, clear the error).
-A face names, in the panel's spec, the need and what the program offers for it, by the names its node module gives them (a module's "info" and "actions", read with GET /info/<name> and done with POST /act/<name>):
-  {"panel": "status", "pipeline": "image_make", "role": "painter", "info": "image_status", "progress": "image_progress", "actions": [{"name": "image_load", "label": "Load", "model": "model_path"}, ...]}
-  "model": the action's parameter that takes the placed model's name (so Load loads what this need would use). Nothing here starts a program unless an action says it does (Load).
-  "warm": true: a Warm button - what a run started from this face now would use for this role (the prompt chosen on the left, its encoder ...: the spec's "inputs", "inputs_from", "pins_from", as a run form takes them) brought up ahead (Aviary.warm), and how long it took.
-While the program is busy the panel asks again every 2 s by itself; otherwise every 15 s.
-Conversations get "Prepare" in their header (prepare): the model of the next turn loaded on the machine it would use, and the talk so far read once, so the turn starts at once ("Ready (n s)").
+"""status_view.py - program status panels, conversation Prepare/Let go, and Tessa's dedicated 3-state lifecycle & stop controls (p_tessa_controls: Prepare / Let go / Offload + Finalize Core KV + per-stream Stop + Stop all Tessa).
 Part of Corvid, loaded beside corvid.py (_beside); C is the live view of corvid's globals."""
 import json, time, asyncio
 
@@ -13,16 +7,22 @@ C = None
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({"corvid_status_act": [_h_act], "corvid_status_warm": [_h_warm], "corvid_talk_warm": [_h_prepare], "corvid_talk_let_go": [_h_let_go]})
+    C.IM.scripts.update({
+        "corvid_status_act": [_h_act],
+        "corvid_status_warm": [_h_warm],
+        "corvid_talk_warm": [_h_prepare],
+        "corvid_talk_let_go": [_h_let_go],
+        "corvid_talk_offload": [_h_offload],
+        "corvid_tessa_finalize": [_h_finalize],
+        "corvid_tessa_stop_all": [_h_stop_all],
+    })
 
 def _again(c, seconds: int) -> str:
-    """This panel asking for itself again after a while (the same GET /panel the page used)."""
     vid, rest = c.key.split(":", 1)
     region, n = rest.split(".")
     return f"""hx-get="{C._P}/panel?face={C.quote(c.face["id"])}&amp;view={C.quote(vid)}&amp;region={region}&amp;n={n}&amp;host={C.quote(c.host)}" hx-trigger="every {seconds}s" hx-swap="outerHTML" """
 
-def _warm_btn(c) -> str: return (C._btn("Warm", "status_warm", "ui-btn cv-small", face=c.face["id"], key=c.key, title="Loads now what a run from here would use for this, where it would run, so the run does not wait for it") + f"""<span id="cv-warm-{C._elid(c.key)}" class="cv-dim"></span>""") if c.spec.get("warm") else ""
-
+def _warm_btn(c) -> str: return (C._btn("Warm", "status_warm", "ui-btn cv-small", face=c.face["id"], key=c.key, title="Loads now what a run from here would use") + f"""<span id="cv-warm-{C._elid(c.key)}" class="cv-dim"></span>""") if c.spec.get("warm") else ""
 def _value(v) -> str: return C._esc(json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else "-" if v in (None, "") else str(v))
 
 async def p_status(c) -> str:
@@ -33,7 +33,7 @@ async def p_status(c) -> str:
     p, asset = C.AV.lib.get("provider", got["provider"]), got["asset"]
     if not s.get("info"): return await _plain(c, p, asset)
     try: info = await C.PROV.machine(p, "GET", f"""/info/{s["info"]}""", timeout=6.0)
-    except C.PROV.ProviderError as e: return f"""<div {_again(c, 15)}><b>{C._esc(p.get("name") or p["id"])}</b> <span class="chip cv-bad" title="{C._esc(str(e))}">no answer</span> <div class="cv-bad" style="overflow-wrap:anywhere">{C._esc(str(e))}</div></div>"""
+    except C.PROV.ProviderError as e: return f"""<div {_again(c, 15)}><b>{C._esc(p.get("name") or p["id"])}</b> <span class="chip cv-bad">{C._esc(str(e))}</span></div>"""
     prog = info.get("progress") or {}
     if s.get("progress") and not prog:
         try: prog = await C.PROV.machine(p, "GET", f"""/info/{s["progress"]}""", timeout=6.0)
@@ -46,21 +46,18 @@ async def p_status(c) -> str:
     facts = "".join(f"""<tr><td class="cv-dim">{C._esc(k.replace("_", " "))}</td><td class="mono">{_value(v)}</td></tr>""" for k, v in shown.items())
     btns = _warm_btn(c) + "".join(C._btn(a.get("label") or a["name"], "status_act", "ui-btn cv-small", face=c.face["id"], pid=p["id"], act=a["name"], param=a.get("model", ""), model=asset, title=a.get("about", "")) for a in s.get("actions") or [])
     log = f"""<details><summary class="cv-dim">its log</summary><pre class="mono" style="max-height:20em;overflow:auto">{C._esc(info["log_tail"][-6000:])}</pre></details>""" if info.get("log_tail") else ""
-    return f"""<div {_again(c, 2 if busy else 15)}><div class="row"><b>{C._esc(p.get("name") or p["id"])}</b> <span class="chip {state[1]}">{state[0]}</span><span class="cv-dim grow mono" title="what placement would use now for {C._esc(s["role"])}">{C._esc(asset)}</span></div>{bar}{err}
-               <table class="cv-tbl">{facts}</table><div class="row" style="flex-wrap:wrap">{btns}</div>{log}</div>"""
+    return f"""<div {_again(c, 2 if busy else 15)}><div class="row"><b>{C._esc(p.get("name") or p["id"])}</b> <span class="chip {state[1]}">{state[0]}</span><span class="cv-dim grow mono">{C._esc(asset)}</span></div>{bar}{err}<table class="cv-tbl">{facts}</table><div class="row" style="flex-wrap:wrap">{btns}</div>{log}</div>"""
 
 async def _plain(c, p: dict, asset: str) -> str:
-    """For a program whose module names no status of its own: its entry among the machine's running programs (by "program", a name prefix, or the model it holds) - up or not, what it holds, idle for - and Stop."""
     try: st = await C.PROV.machine(p, "GET", "/control/status", timeout=6.0)
-    except C.PROV.ProviderError as e: return f"""<div {_again(c, 15)}><b>{C._esc(p.get("name") or p["id"])}</b> <span class="chip cv-bad" title="{C._esc(str(e))}">no answer</span></div>"""
+    except C.PROV.ProviderError as e: return f"""<div {_again(c, 15)}><b>{C._esc(p.get("name") or p["id"])}</b> <span class="chip cv-bad">{C._esc(str(e))}</span></div>"""
     sv = next((x for x in st.get("services") or [] if x.get("pid") and (x.get("model") == asset or (c.spec.get("program") and x["name"].startswith(c.spec["program"])))), None)
-    if not sv: return f"""<div {_again(c, 15)}><div class="row"><b>{C._esc(p.get("name") or p["id"])}</b> <span class="chip cv-dim">not running</span><span class="cv-dim grow mono">{C._esc(asset)}</span></div>{C._dim("It starts by itself when work needs it.")}<div class="row">{_warm_btn(c)}</div></div>"""
+    if not sv: return f"""<div {_again(c, 15)}><div class="row"><b>{C._esc(p.get("name") or p["id"])}</b> <span class="chip cv-dim">not running</span><span class="cv-dim grow mono">{C._esc(asset)}</span></div><div class="row">{_warm_btn(c)}</div></div>"""
     lease = sv.get("lease") or {}
-    stop = C._btn("Stop", "status_act", "ui-btn cv-small", face=c.face["id"], pid=p["id"], act="", service=sv["name"], title="Stops the program and frees its memory (work running in it finishes first)")
-    return f"""<div {_again(c, 15)}><div class="row"><b>{C._esc(p.get("name") or p["id"])}</b> <span class="chip cv-ok">up</span><span class="cv-dim grow mono">{C._esc(asset)}</span></div>{C._dim(f'{lease.get("ram_gb", sv.get("rss_gb") or 0):.1f} GB held; idle {sv.get("idle_s") or 0} s; stops after {sv.get("stops_after_idle_s") or "never"} s idle')}<div class="row">{_warm_btn(c)}{stop}</div></div>"""
+    stop = C._btn("Stop", "status_act", "ui-btn cv-small", face=c.face["id"], pid=p["id"], act="", service=sv["name"])
+    return f"""<div {_again(c, 15)}><div class="row"><b>{C._esc(p.get("name") or p["id"])}</b> <span class="chip cv-ok">up</span><span class="cv-dim grow mono">{C._esc(asset)}</span></div>{C._dim(f'{lease.get("ram_gb", sv.get("rss_gb") or 0):.1f} GB held; idle {sv.get("idle_s") or 0} s')}<div class="row">{_warm_btn(c)}{stop}</div></div>"""
 
 async def _h_act(request, payload, imr):
-    """One of the program's own controls, on the machine named; a Load is given the model the need would use."""
     if not C._admin(request): return imr.oob(C._note("Only a portal admin uses a program's controls.", True), "cv-msg")
     q = f"""?{C.quote(payload["param"])}={C.quote(payload["model"])}""" if payload.get("param") else ""
     path = f"""/services/{C.quote(payload["service"])}/stop""" if payload.get("service") else f"""/act/{payload["act"]}{q}"""
@@ -69,55 +66,196 @@ async def _h_act(request, payload, imr):
     bad = str(got.get("status", "")).lower() == "error"
     return await C._refresh(request, imr, payload["face"], C._note(C._esc(f"""{payload["act"] or "stop"}: {got.get("detail") or got.get("status") or "done"}"""), bad))
 
-# --- Warming ahead ---
+# --- Dedicated Tessa Lifecycle & Stop Controls Panel (Milestone B & C) ---
+
+async def p_tessa_controls(c) -> str:
+    """Dedicated control group below Tessa's interaction stream: Priority/Lifecycle (Prepare | Let go | Offload), Core KV Finalize, and separate Stop controls (per-stream + Stop all Tessa)."""
+    t = C._current(c.request, c.face, c.tab)
+    cid, fid = t["id"], c.face["id"]
+    lc = C.AV.executive.lifecycle() if hasattr(C.AV, "executive") else ("focused" if t.get("focus") else "background")
+    lc_cls = {"focused": "cv-ok", "background": "cv-mid", "off": "cv-dim"}.get(lc, "")
+    active_runs = [r for r in C.AV.director.runs.values() if r.meta.get("state") in C.LIVE and (r.meta.get("notify_cid") == cid or r.id == t.get("pending") or r.plan.get("id") in ("executive_tick", "ai_user_branch", "tessa_branch"))]
+    per_stop = "".join(
+        C._btn(f"""Stop {C._esc((r.meta.get("label") or r.plan.get("id") or r.id)[:22])}""", "run_stop", "ui-btn cv-small", face=fid, id=r.id, now="1")
+        for r in active_runs[:6]
+    )
+    prio_bar = f"""<div class="row" style="flex-wrap:wrap;gap:.25rem">
+        <span class="chip {lc_cls}" title="focused: max priority + active executive loop | background: yields to higher-priority users + 15-min idle check | off: offloaded">{C._esc(lc)}</span>
+        {C._btn("Prepare", "talk_warm", "ui-btn cv-small" + (" cv-on" if lc == "focused" else ""), face=fid, cid=cid, title="Max focus priority: loads Tessa if off, restores Core KV on Slot 0, and boots Executive Loop on Slot 1")}
+        {C._btn("Let go", "talk_let_go", "ui-btn cv-small" + (" cv-on" if lc == "background" else ""), face=fid, cid=cid, title="Downgrade to background priority: tasks keep running and yield to higher-priority users, 15-min lazy idle check")}
+        {C._btn("Offload", "talk_offload", "ui-btn cv-small cv-danger" + (" cv-on" if lc == "off" else ""), face=fid, cid=cid, confirm="Offload Tessa (save KV, stop executive loop, unload model from RAM/VRAM)?", title="Turns Tessa off and unloads the model cleanly")}
+    </div>"""
+    stop_bar = f"""<div class="row" style="flex-wrap:wrap;gap:.25rem;margin-top:.3rem;padding-top:.25rem;border-top:1px solid var(--border)">
+        <span class="cv-dim">Streams:</span>
+        {per_stop or '<span class="cv-dim">none active</span>'}
+        <span class="grow"></span>
+        {C._btn("Stop all Tessa", "tessa_stop_all", "ui-btn cv-small cv-danger", face=fid, cid=cid, confirm="Stop all active Tessa streams (main, branches, executive)?")}
+    </div>"""
+    return f"""<div id="cv-tessa-ctl">{prio_bar}<span id="cv-warm-{C._elid(cid)}" class="cv-dim"></span>{stop_bar}</div>"""
+
+
+
+import hashlib
+
+def _core_kv_meta_path(acct: str):
+    return C.DATA / f"""core_kv_{acct or "primary"}.json"""
+
+def _core_kv_hash(spec: dict, t: dict, user: str) -> tuple:
+    """Returns (sha256_16, model_str, arranged_system_text) representing the entity's current core identity build."""
+    ins = C._turn_inputs(spec, t, user, think=False)
+    st_txt, _, _ = C.STEPS.arrange(C.AV.lib, ins.get("blocks"), str(ins.get("system") or ""), [], ins.get("fill"))
+    ident = C.COLLAB.ident_of(t)
+    model = str(ident.get("model") or "")
+    loras = ",".join(ident.get("loras") or [])
+    h = hashlib.sha256(f"{model}|{loras}|{st_txt}".encode("utf-8")).hexdigest()[:16]
+    return h, model, st_txt
+
+def _core_kv_save_meta(acct: str, h: str, model: str, res: dict, provider: str = ""):
+    p = _core_kv_meta_path(acct)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"hash": h, "model": model, "file": res.get("file", ""), "n_saved": res.get("n_saved"), "provider": provider, "at": time.strftime("%Y-%m-%d %H:%M")}, indent=1))
+
+def _core_kv_status(spec: dict, t: dict, user: str) -> tuple:
+    """Returns (chip_cls, chip_label, detail_text) comparing saved Core KV hash against current identity."""
+    acct = t.get("ai") or "primary"
+    p = _core_kv_meta_path(acct)
+    if not p.exists():
+        return "cv-dim", "Not built yet", "Build once after finalizing identity blocks or base model."
+    try:
+        meta = json.loads(p.read_text())
+        cur_h, _, _ = _core_kv_hash(spec, t, user)
+        if meta.get("hash") == cur_h:
+            return "cv-ok", "Matches current identity", f"""{meta.get("n_saved") or "?"} tokens | {meta.get("file") or "core.bin"} | built {meta.get("at") or ""}"""
+        return "cv-mid", "Out of date — rebuild", f"""Identity/blocks/model changed since {meta.get("at") or "last build"} ({meta.get("n_saved") or "?"} tokens)."""
+    except Exception:
+        return "cv-dim", "Unknown", "Rebuild Core KV to record identity hash."
+
+async def p_tessa_identity_build(c) -> str:
+    """In Tessa > Tessa settings: shows whether Core KV matches current identity + Build / Finalize Core KV button."""
+    t, user = C._current(c.request, c.face, c.tab), C._user(c.request)
+    cid, fid, spec = t["id"], c.face["id"], C._conv_spec(c.face)
+    cls, lbl, detail = _core_kv_status(spec, t, user)
+    return f"""<div class="row" style="flex-wrap:wrap;gap:.4rem"><span class="chip {cls}">{C._esc(lbl)}</span>{C._btn("Build / Finalize Core KV", "tessa_finalize", "ui-btn", face=fid, cid=cid, title="Loads the model if not running, pre-fills core identity system blocks on Slot 0, and saves the serialized Core KV block")}<span id="cv-core-kv-{C._elid(cid)}" class="cv-dim">{C._esc(detail)}</span></div>"""
+
+# --- Warming, Focus, Let go, Offload, Finalize Core KV, Stop All ---
 
 def said(got: dict, seconds: float) -> tuple:
-    """(words, title, ok) for what Aviary.warm answered: "Ready (n s)" when every role it warmed is up, else what went wrong."""
     roles = {r: w for r, w in got.items() if not r.startswith("_")}
     bad = [f"""{r}: {w["error"]}""" for r, w in roles.items() if w.get("error")] + ([got["_unplaced"]] if got.get("_unplaced") else [])
     title = "; ".join(f"""{r}: {w.get("asset") or "-"} on {w.get("provider")} in {w.get("seconds")} s{" (its start read ahead)" if w.get("read_ahead") else " (" + w["why"] + ")" if w.get("why") else ""} - {w.get("how", "")}""" for r, w in roles.items() if not w.get("error"))
     if bad: return "Not ready: " + " | ".join(bad), title, False
-    return (f"Ready ({seconds:.0f} s)" if roles else "Nothing to warm: no step this would run needs a model"), title, True
+    return (f"Ready ({seconds:.0f} s)" if roles else "Nothing to warm"), title, True
 
 def _span(sid: str, words: str, title: str = "", cls: str = "cv-dim") -> str: return f"""<span id="{sid}" class="{cls}" hx-swap-oob="outerHTML" title="{C._esc(title)}">{C._esc(words)}</span>"""
 
 def _later(sid: str, user: str, warm):
-    """Warms in the background (it may take minutes) and tells the page when it is done; the page is answered at once."""
     async def go():
         t0 = time.time()
         try: got = await warm()
-        except Exception as e: got = {"_unplaced": f"{type(e).__name__}: {e}"}   # whatever stopped it is said in place of "preparing ...", never left waiting
+        except Exception as e: got = {"_unplaced": f"{type(e).__name__}: {e}"}
         words, title, ok = said(got, time.time() - t0)
         await C.WS.send_personal_message(_span(sid, words, title, "cv-ok" if ok else "cv-err"), user)
-    asyncio.ensure_future(go())
+    C._spawn(go())
 
 def prepare(face_id: str, cid: str) -> str:
-    """Prepare, in a conversation's header: this conversation as the main focus (model loaded and held, the conversation read ahead, its turns first) until Let go."""
-    return f"""{C._btn("Prepare", "talk_warm", "ui-btn cv-small", face=face_id, cid=cid, title="This is my main focus now: load its model where it runs and keep it loaded, read the conversation so far ahead, and give its turns the first place, until Let go")}{C._btn("Let go", "talk_let_go", "ui-btn cv-small", face=face_id, cid=cid, title="No longer the main focus: its turns go at the usual priority and its model gives way and stops when idle again")}<span id="cv-warm-{C._elid(cid)}" class="cv-dim"></span>"""
+    return f"""{C._btn("Prepare", "talk_warm", "ui-btn cv-small", face=face_id, cid=cid)}{C._btn("Let go", "talk_let_go", "ui-btn cv-small", face=face_id, cid=cid)}<span id="cv-warm-{C._elid(cid)}" class="cv-dim"></span>"""
 
 async def _h_prepare(request, payload, imr):
     user, face = C._user(request), C.AV.lib.get("face", payload["face"])
     t, spec, sid = C._talk(user, payload["cid"]), C._conv_spec(face), f"""cv-warm-{C._elid(payload["cid"])}"""
-    async def both():   # the turn's own roles, then - in a conversation that is spoken and heard - its recognizer and voice, each on its own so one that fails leaves the others warmed and is said
-        got = await C.AV.warm(C._pipe(spec, t), C._turn_inputs(spec, t, user), owner=user, profiles=face.get("profiles", []), pins=C._pins(spec, t), may=C._may(request), case=face.get("case"), hold=True)   # Prepare is the person's main focus: held loaded until let go, its turns first
+    is_stream = C.COLLAB.is_stream(t["id"])
+    async def both():
+        ins = C._turn_inputs(spec, t, user, think=False)
+        got = await C.AV.warm(C._pipe(spec, t), ins, owner=user, profiles=face.get("profiles", []), pins=C._pins(spec, t), may=C._may(request), case=face.get("case"), hold=True)
+        if is_stream and not (got.get("main") or {}).get("error") and (pid := (got.get("main") or {}).get("provider")):
+            p = C.AV.lib.get("provider", pid)
+            core_fn = f"""core__{t.get("ai") or "tessa"}.bin"""
+            if not C.COLLAB.today(t):
+                try:
+                    rr = await C.PROV.machine(p, "POST", "/api/cache/restore", body={"slot": 0, "filename": core_fn}, timeout=30.0)
+                    if not rr.get("restored"):
+                        st_txt, _, _ = C.STEPS.arrange(C.AV.lib, ins.get("blocks"), str(ins.get("system") or ""), [], ins.get("fill"))
+                        cur_h, cur_m, st_txt = _core_kv_hash(spec, t, user)
+                        fres = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"messages": [{"role": "system", "content": st_txt}, {"role": "user", "content": "Core identity check."}], "filename": core_fn}, timeout=120.0)
+                        if fres.get("saved"): _core_kv_save_meta(t.get("ai") or "primary", cur_h, cur_m, fres, pid)
+                except Exception: pass
+            if hasattr(C.AV, "executive"):
+                C.AV.executive.set_lifecycle("focused", user=user, cid=t["id"])
         pins = C._pins(spec, t)
-        return {**got, **await _speech_warm(face, spec, user, {**pins, "voice": C.MEDIA.voice_pin(user, C.MEDIA.speech(spec, t)["voice"], pins.get("voice"))} if spec.get("speak") else pins)}   # the voice warmed where the chosen voice is
+        return {**got, **await _speech_warm(face, spec, user, {**pins, "voice": C.MEDIA.voice_pin(user, C.MEDIA.speech(spec, t)["voice"], pins.get("voice"))} if spec.get("speak") else pins)}
     C._talk_save(user, {**t, "focus": True})
     _later(sid, user, both)
-    return imr.raw(_span(sid, "preparing ... (held as your main focus until you let go)"))
+    return imr.raw(_span(sid, "preparing ... (loading model & KV on Slot 0, then starting executive loop on Slot 1)"))
 
 async def _h_let_go(request, payload, imr):
-    """The conversation no longer the main focus: its turns go at the usual priority and the machines let its model give way and stop when idle again."""
     user = C._user(request)
-    C._talk_save(user, {k: v for k, v in C._talk(user, payload["cid"]).items() if k != "focus"})
+    t = C._talk(user, payload["cid"])
+    C._talk_save(user, {k: v for k, v in t.items() if k != "focus"})
+    if hasattr(C.AV, "executive") and C.COLLAB.is_stream(t["id"]):
+        C.AV.executive.set_lifecycle("background", user=user, cid=t["id"])
     for p in C.AV.lib.list("provider"):
         if not p.get("speaks"):
             try: await C.PROV.machine(p, "POST", "/warm/let_go", body={}, timeout=8.0)
-            except Exception: pass   # a machine that is down holds nothing; one with an older Magpie has no hold to let go
-    return imr.raw(_span(f"""cv-warm-{C._elid(payload["cid"])}""", "let go: its model gives way again when idle"))
+            except Exception: pass
+    return imr.raw(_span(f"""cv-warm-{C._elid(payload["cid"])}""", "background mode: yields to higher-priority focus; 15-min idle check active"))
+
+async def _h_offload(request, payload, imr):
+    """Offload: saves KV, turns Tessa's executive loop off, releases focus, and unloads llama:main cleanly."""
+    user = C._user(request)
+    t = C._talk(user, payload["cid"])
+    C._talk_save(user, {k: v for k, v in t.items() if k != "focus"})
+    if hasattr(C.AV, "executive") and C.COLLAB.is_stream(t["id"]):
+        C.AV.executive.set_lifecycle("off", user=user, cid=t["id"])
+    stopped = []
+    for p in C.AV.lib.list("provider"):
+        if p.get("speaks"): continue
+        try:
+            await C.PROV.machine(p, "POST", "/warm/let_go", body={}, timeout=6.0)
+            await C.PROV.machine(p, "POST", "/api/cache/save", body={"session": f"""{user}-{t["id"]}"""}, timeout=15.0)
+            await C.PROV.machine(p, "POST", "/services/llama:main/stop", body={}, timeout=15.0)
+            stopped.append(p.get("name") or p["id"])
+        except Exception: pass
+    return imr.raw(_span(f"""cv-warm-{C._elid(payload["cid"])}""", f"""offloaded ({", ".join(stopped) or "idle"}): Tessa is off until Prepare or a message"""))
+
+async def _h_finalize(request, payload, imr):
+    """Build-identity task (in Tessa > Tessa): loads Tessa's model first if not running, pre-fills her core identity blocks on Slot 0, and saves core__<account>.bin."""
+    user, face = C._user(request), C.AV.lib.get("face", payload["face"])
+    t, spec, sid = C._talk(user, payload["cid"]), C._conv_spec(face), f"""cv-core-kv-{C._elid(payload["cid"])}"""
+    async def build():
+        ins = C._turn_inputs(spec, t, user, think=False)
+        st_txt, _, _ = C.STEPS.arrange(C.AV.lib, ins.get("blocks"), str(ins.get("system") or ""), [], ins.get("fill"))
+        core_msgs = [{"role": "system", "content": st_txt}, {"role": "user", "content": "Core identity check."}]
+        got = await C.AV.warm(C._pipe(spec, t), ins, owner=user, profiles=face.get("profiles", []), pins=C._pins(spec, t), may=C._may(request), case=face.get("case"), hold=False)
+        if (err := (got.get("main") or {}).get("error") or got.get("_unplaced")):
+            return await C.WS.send_personal_message(_span(sid, f"Core KV build failed during model load: {err}", cls="cv-err"), user)
+        p = C.AV.lib.get("provider", got["main"]["provider"])
+        try:
+            cur_h, cur_m, _ = _core_kv_hash(spec, t, user)
+            res = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"messages": core_msgs, "filename": f"""core__{t.get("ai") or "tessa"}.bin"""}, timeout=180.0)
+            if res.get("saved"): _core_kv_save_meta(t.get("ai") or "primary", cur_h, cur_m, res, got["main"]["provider"])
+            msg = f"""Core KV built & matched ({res.get("n_saved", "?")} tokens -> {res.get("file", "core.bin")})""" if res.get("saved") else f"""Core KV not saved: {res.get("reason", "unknown")}"""
+            await C.WS.send_personal_message(_span(sid, msg, cls="cv-ok" if res.get("saved") else "cv-err"), user)
+        except Exception as e:
+            await C.WS.send_personal_message(_span(sid, f"Core KV finalize failed: {e}", cls="cv-err"), user)
+    C._spawn(build())
+    return imr.raw(_span(sid, "building Core KV (loading model if needed, then serializing Slot 0) ..."))
+
+async def _h_stop_all(request, payload, imr):
+    """Stops all active Tessa streams (main turn, parallel branches, sub-agents, executive ticks)."""
+    user, cid = C._user(request), payload["cid"]
+    n = 0
+    for r in list(C.AV.director.runs.values()):
+        if r.meta.get("state") in C.LIVE and (r.meta.get("notify_cid") == cid or r.plan.get("id") in ("executive_tick", "ai_user_branch", "tessa_branch")):
+            C.AV.director.stop(r.id, now=True)
+            n += 1
+    t = C._talk(user, cid)
+    if C._working(t):
+        C.AV.director.stop(t["pending"], now=True)
+        n += 1
+    await C.ENV["push_to_client"](user, {"t": "trigger", "event": "cm-voice-stop", "detail": {"sid": cid}})
+    return imr.raw(_span(f"""cv-warm-{C._elid(cid)}""", f"Stopped {n} active Tessa stream(s)."))
 
 async def _speech_warm(face: dict, spec: dict, user: str, pins: dict) -> dict:
-    """{role: what warming it did} for a conversation's ears (spec "hear") and voice (spec "speak"): placed as a turn places them, then loaded on that machine and kept there as any warmed model is."""
     out = {}
     for role, key, cap in (("ears", "hear", "speech_to_text"), ("voice", "speak", "text_to_speech")):
         if not spec.get(key): continue
@@ -126,11 +264,10 @@ async def _speech_warm(face: dict, spec: dict, user: str, pins: dict) -> dict:
             p, b = await C.MEDIA._placed(face, user, role, C.MEDIA._role_of(spec[key], role), pins)
             w = await C.PROV.warm(p, cap, b.get("asset", ""), b.get("body") or {})
             out[role] = {"provider": p.get("name") or p["id"], "asset": b.get("asset", ""), "seconds": round(time.time() - t0, 1), **{k: w[k] for k in ("why", "how", "read_ahead") if k in w}}
-        except Exception as e: out[role] = {"error": f"{type(e).__name__}: {e}"}   # one that cannot be warmed is said; the others stay warmed
+        except Exception as e: out[role] = {"error": f"{type(e).__name__}: {e}"}
     return out
 
 async def _h_warm(request, payload, imr):
-    """Warm on a status panel: for its role only, with what a run started from this face now would be given."""
     user, face, sid = C._user(request), C.AV.lib.get("face", payload["face"]), f"""cv-warm-{C._elid(payload["key"])}"""
     spec = C._spec(face, payload["key"])
     pl = C.AV.lib.get("pipeline", spec["pipeline"])

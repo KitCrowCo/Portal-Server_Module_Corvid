@@ -77,7 +77,27 @@ def _layout(face: dict, tab: dict) -> dict:
     vs = _views(face)
     return next((v for v in vs if v["id"] == tab.get("view")), vs[0]) if vs else face
 def _spec(face: dict, key: str) -> dict: return _layout(face, {"view": key.split(":")[0]})[key.split(":")[1].split(".")[0]][int(key.split(".")[1])]
-def _conv_spec(face: dict) -> dict: return next(sp for lay in (face.get("views") or [face]) for region in ("main", "right", "left") for sp in lay.get(region, []) if sp["panel"] in ("conversation", "stream"))
+def _auto_speech_pipe(kind: str) -> str:
+    """Resolves the Lyrebird hear/speak pipeline ID dynamically (from lyrebird face first, else by capability)."""
+    if AV.lib.has("face", "lyrebird"):
+        ly = AV.lib.get("face", "lyrebird")
+        for lay in (ly.get("views") or [ly]):
+            for r in ("main", "left", "right"):
+                for sp in lay.get(r, []):
+                    if sp.get(kind) and AV.lib.has("pipeline", sp[kind]): return sp[kind]
+    cap = "speech_to_text" if kind == "hear" else "text_to_speech"
+    for pl in AV.lib.list("pipeline"):
+        if any(cap in (role.get("needs") or []) for role in (pl.get("roles") or {}).values()):
+            return pl["id"]
+    return ""
+
+def _conv_spec(face: dict) -> dict:
+    sp = next(sp for lay in (face.get("views") or [face]) for region in ("main", "right", "left") for sp in lay.get(region, []) if sp["panel"] in ("conversation", "stream"))
+    if sp.get("hear") == "auto" or sp.get("speak") == "auto":
+        sp = dict(sp)
+        if sp.get("hear") == "auto": sp["hear"] = _auto_speech_pipe("hear")
+        if sp.get("speak") == "auto": sp["speak"] = _auto_speech_pipe("speak")
+    return sp
 def _modes(conv: dict, face_id: str) -> list: return [m for m in AV.lib.list("mode") if AV.lib.has("pipeline", m.get("pipeline", "")) and (conv.get("modes") == "*" or face_id in (m.get("faces") or []))]
 def _identity(conv: dict) -> dict: return AV.lib.get("identity", conv["identity"]) if conv.get("identity") and AV.lib.has("identity", conv["identity"]) else {}
 def _mode(conv: dict, t: dict) -> dict: return AV.lib.get("mode", i["mode"]) if (i := _identity(conv)).get("mode") and AV.lib.has("mode", i["mode"]) else next((m for m in _modes(conv, t["face"]) if m["id"] == t.get("mode")), {})
@@ -459,14 +479,16 @@ async def _h_run_decide(request, payload, imr):
 # --- Panel: review ---
 
 async def p_review(c) -> str:
-    out = ""
+    out, compact = "", bool(c.spec.get("compact"))
     for sp in AV.lib.list("space"):
         if c.spec.get("spaces") and sp["id"] not in c.spec["spaces"]: continue
         if not Path(sp["root"]).is_dir():
-            out += _dim(f"""{_esc(sp.get("name") or sp["id"])}: its folder {_esc(sp["root"])} does not exist on this portal""")
+            if not compact: out += _dim(f"""{_esc(sp.get("name") or sp["id"])}: its folder {_esc(sp["root"])} does not exist on this portal""")
             continue
-        out += f"""<div class="cv-dim"><b>{_esc(sp.get("name") or sp["id"])}</b> <span class="mono">{_esc(sp["root"])}</span></div>{BI.shadow_review_html(AV.space(sp["id"])[1], "corvid_review", {"space": sp["id"], "face": c.face["id"], "branch": IM.branch_id, "lvl": 1})}"""
-    return out or _dim("no spaces in the library")
+        shadow = AV.space(sp["id"])[1]
+        if compact and not shadow.pending(): continue
+        out += f"""<div class="cv-dim"><b>{_esc(sp.get("name") or sp["id"])}</b> <span class="mono">{_esc(sp["root"])}</span></div>{BI.shadow_review_html(shadow, "corvid_review", {"space": sp["id"], "face": c.face["id"], "branch": IM.branch_id, "lvl": 1})}"""
+    return out or _dim("No pending proposals." if compact else "no spaces in the library")
 
 async def _h_review(request, payload, imr):
     if not _admin(request): return imr.oob(_note("Only a portal admin accepts or rejects changes for now.", True), "cv-msg")
@@ -663,25 +685,22 @@ async def _h_say(request, payload, imr):
     imr.oob("", f"cm-att-{cid}")
     imr.raw(f"""<textarea id="cm-in-{cid}" name="content" class="cm-input" placeholder="{_esc(cm.placeholder)}" hx-swap-oob="outerHTML"></textarea>""")
     if _working(t):
-        # Non-blocking mid-turn interjection: accept user message immediately, queue onto active run's live steer channel, and trigger an immediate executive interjection turn (which absorbs the next cycle).
         mine = _msg("user", content, user_name=user, badge="interjection", **({"files": files} if files else {}), **(await COLLAB.tags(request, t)))
         t["messages"].append(mine)
         _talk_save(user, {**t, "changed": time.time()})
         imr.raw(cm.append_message_html(cid, mine, viewer_name=user))
         if (active := AV.director.runs.get(t["pending"])):
             q = list(active.live.get("steer") or [])
-            q.append({"t": round(time.time(), 1), "by": user, "block": f"""[User interjection while you were working]
-- New input from {user}: {content}
-- Direction: Acknowledge or adjust at the next round boundary; keep going if unrelated, or pivot cleanly if the goal changed."""})
+            q.append({"t": round(time.time(), 1), "by": user, "block": f"""[User interjection while you were working]\n- New input from {user}: {content}\n- Direction: Acknowledge or adjust at the next round boundary; keep going if unrelated, or pivot cleanly if the goal changed."""})
             active.keep_live("steer", q)
             active.note("user_interjection", by=user, text=content[:300])
         if hasattr(AV, "executive"):
             AV.executive.interject(user, cid, content, active_rid=t["pending"], priority=2)
         return imr
-    imr.raw(_take(user, t, _msg("user", content, user_name=user, **({"files": files} if files else {}), **(await COLLAB.tags(request, t)))))
-    _spawn(_turn(user, t, _think_sent(payload.get("think")), _may(request)))
+    mine = _msg("user", content, user_name=user, **({"files": files} if files else {}), **(await COLLAB.tags(request, t)))
+    imr.raw(_take(user, t, mine))
+    _spawn(_turn(user, _talk(user, cid), _think_sent(payload.get("think")), _may(request)))
     return imr
-
 def _take(user: str, t: dict, mine: dict) -> str:
     cid, cm = t["id"], _cm(t["face"])
     t["messages"].append(mine)
@@ -744,14 +763,38 @@ def _turn_inputs(spec: dict, t: dict, user: str, think: bool = None) -> dict:
 
 # --- Async background task completion -> debounced, stacked auto-turn ---
 
+def _recovery_packet(r) -> dict:
+    """Extracts surviving working notes, rounds used, and proposed files from a finished or failed sub-agent so Tessa can recover and re-delegate without starting from scratch."""
+    out = {}
+    wf = r.dir / "agent" / "work.json"
+    if wf.exists():
+        try:
+            wd = json.loads(wf.read_text())
+            if wd.get("round") is not None: out["rounds_used"] = wd["round"]
+            if wd.get("notes"): out["working_notes"] = str(wd["notes"])[:2000]
+        except Exception: pass
+    for k in ("status", "proposed", "summary", "notes"):
+        if r.data.get(k): out[k] = str(r.data[k])[:1500]
+    return out
+
+async def _exec_wake_main(user: str, cid: str, summary: str, kind: str = "status"):
+    """Wakes Tessa's main stream (via the debounced/non-overlapping queue) for an executive status update or failure recovery handoff."""
+    _NOTIFY_Q.setdefault((user, cid), []).append({"task": "executive", "label": f"Executive {kind}", "tool": "executive", "state": kind, "priority": 1 if kind == "recovery" else 0, "error": "", "results": {"update": summary}})
+    key = (user, cid)
+    if (old := _NOTIFY_TIMERS.get(key)) and not old.done(): old.cancel()
+    _NOTIFY_TIMERS[key] = _spawn(_flush_notify(user, cid))
+
 def _on_run_state(r, state: str):
-    """Director state listener: when a background run launched from a stream finishes, stack its summary and trigger a debounced response."""
+    """Director state listener: when a background run launched from a stream finishes (or fails/hits context limit), stack its summary + recovery packet and trigger a debounced response."""
     if state not in ("done", "failed", "held", "unplaced") or not r.meta.get("started_by"): return
     cid, user = r.meta.get("notify_cid"), r.meta.get("owner")
     if not (cid and user): return
     gives = [g for s in r.plan["steps"][-1:] for g in s.get("gives", [])]
     results = {k: str(r.data.get(k))[:2000] for k in gives if k in r.data} if state == "done" else {}
-    _NOTIFY_Q.setdefault((user, cid), []).append({"task": r.id, "label": r.meta.get("label") or r.meta.get("tool") or r.plan.get("name") or r.id, "tool": r.meta.get("tool", ""), "state": state, "priority": int(r.meta.get("priority", 0)), "error": r.meta.get("error", ""), "results": results})
+    recovery = _recovery_packet(r) if (state != "done" or r.data.get("status") not in (None, "done", "answered")) else {}
+    if state in ("failed", "unplaced") and hasattr(AV, "executive"):
+        AV.executive.on_run_failed(r.id, r.meta.get("label") or r.plan.get("name") or r.id, str(r.meta.get("error") or state), user=user, cid=cid)
+    _NOTIFY_Q.setdefault((user, cid), []).append({"task": r.id, "label": r.meta.get("label") or r.meta.get("tool") or r.plan.get("name") or r.id, "tool": r.meta.get("tool", ""), "state": state, "priority": int(r.meta.get("priority", 0)), "error": r.meta.get("error", ""), "results": results, "recovery": recovery})
     key = (user, cid)
     if (old := _NOTIFY_TIMERS.get(key)) and not old.done(): old.cancel()
     _NOTIFY_TIMERS[key] = _spawn(_flush_notify(user, cid))
@@ -778,8 +821,11 @@ async def _flush_notify(user: str, cid: str):
         for x in items:
             head = f"""- **{x["label"]}** (`{x["task"]}`, {x["state"]})"""
             detail = f""" error: {x["error"]}""" if x.get("error") else (f""" results: {json.dumps(x["results"], ensure_ascii=False)[:2500]}""" if x.get("results") else "")
-            lines.append(head + detail)
-        note_text = f"""[Background task update ({len(items)} finished) - review and respond to the user:]\n""" + "\n".join(lines)
+            rec_str = f""" | recovery_packet: {json.dumps(x["recovery"], ensure_ascii=False)[:2000]}""" if x.get("recovery") else ""
+            lines.append(head + detail + rec_str)
+        has_rec = any(x.get("recovery") or x.get("error") for x in items)
+        hint = " A task stopped/failed — you can reuse its recovery_packet (working_notes / proposed files) to tweak the brief or switch to a specialized profile/model and launch a fresh delegate(background=true), or inform the user." if has_rec else ""
+        note_text = f"""[Background task update ({len(items)} event(s)) - respond concisely to the user.{hint}]\n""" + "\n".join(lines)
         t = _talk(user, cid)
         m = _msg("user", note_text, user_name="system", badge="task update", **COLLAB.answer_tags(t))
         await WS.send_personal_message(_take(user, t, m), user)
@@ -794,11 +840,13 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False):
     spec, cm = _conv_spec(face), _cm(t["face"])
     async def push(html_): await WS.send_personal_message(html_, user)
     sp = MEDIA.Speaker(user, t, face, spec, uuid.uuid4().hex[:8], may) if MEDIA.speaks(spec, t, spoken) else None
+    is_stream = COLLAB.is_stream(cid)
     def watch(step, ev):
         if ev.get("type") not in ("text", "thinking"): return
+        if is_stream and ev.get("type") == "thinking": return
         seen[ev["type"]] += ev["text"]
         if sp and ev["type"] == "text": sp.feed(ev["text"])
-        if time.time() - seen["sent"] > 0.12: seen["sent"] = time.time(); asyncio.ensure_future(push(cm.stream_content_html(cid, MEDIA.plain(seen["text"]), seen["thinking"][-2000:])))
+        if time.time() - seen["sent"] > 0.12: seen["sent"] = time.time(); asyncio.ensure_future(push(cm.stream_content_html(cid, MEDIA.plain(seen["text"]), "" if is_stream else seen["thinking"][-2000:])))
     inputs = _turn_inputs(spec, t, user, think)
     try: rid = await AV.start(_pipe(spec, t), inputs, owner=user, profiles=face.get("profiles", []), pins=_pins(spec, t), priority=2 if t.get("focus") else 0, watch=watch, may=may, case=face.get("case"), notify_cid=cid)
     except (ValueError, KeyError) as e:
@@ -853,7 +901,7 @@ async def _h_msg_delete(request, payload, imr):
             await _shown_everywhere(t, user)
     return imr.oob("", f"""cm-msg-{payload["id"]}""", swap="delete")
 
-PANELS = {"voice_lab": BESIDE["voice_lab"].p_lab, "needs": BESIDE["needs_view"].p_needs, "status": BESIDE["status_view"].p_status, "loading": BESIDE["loading_view"].p_loading, "prompts": BESIDE["prompts_view"].p_prompts, "prompt": BESIDE["prompts_view"].p_prompt, "make": BESIDE["prompts_view"].p_make, "latest": BESIDE["prompts_view"].p_latest, "progress": BESIDE["prompts_view"].p_progress, "providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "speech": MEDIA.p_speech, "models": BESIDE["resources_view"].p_models, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources, "flow": BESIDE["flow_view"].p_flow, "report": BESIDE["report_view"].p_report, "watch": BESIDE["watch_view"].p_watch, "member": BESIDE["members_view"].p_member, "trace": BESIDE["trace_view"].p_trace, "catalog": BESIDE["catalog_view"].p_catalog, "spread": BESIDE["spread_view"].p_spread, "scopes": BESIDE["scopes_view"].p_scopes, "reach": BESIDE["reach_view"].p_reach, "blocks": BESIDE["blocks_view"].p_blocks, "stream": COLLAB.p_stream, "projects": COLLAB.p_projects, "workspace": COLLAB.p_workspace, "learning": BESIDE["learn_view"].p_learning, "day": BESIDE["night_view"].p_day, "settings": BESIDE["settings_view"].p_settings}
+PANELS = {"voice_lab": BESIDE["voice_lab"].p_lab, "needs": BESIDE["needs_view"].p_needs, "status": BESIDE["status_view"].p_status, "tessa_controls": BESIDE["status_view"].p_tessa_controls, "tessa_identity_build": BESIDE["status_view"].p_tessa_identity_build, "loading": BESIDE["loading_view"].p_loading, "prompts": BESIDE["prompts_view"].p_prompts, "prompt": BESIDE["prompts_view"].p_prompt, "make": BESIDE["prompts_view"].p_make, "latest": BESIDE["prompts_view"].p_latest, "progress": BESIDE["prompts_view"].p_progress, "providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "speech": MEDIA.p_speech, "models": BESIDE["resources_view"].p_models, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources, "flow": BESIDE["flow_view"].p_flow, "report": BESIDE["report_view"].p_report, "watch": BESIDE["watch_view"].p_watch, "member": BESIDE["members_view"].p_member, "trace": BESIDE["trace_view"].p_trace, "collab_tasks": BESIDE["trace_view"].p_collab_tasks, "catalog": BESIDE["catalog_view"].p_catalog, "spread": BESIDE["spread_view"].p_spread, "scopes": BESIDE["scopes_view"].p_scopes, "reach": BESIDE["reach_view"].p_reach, "blocks": BESIDE["blocks_view"].p_blocks, "stream": COLLAB.p_stream, "projects": COLLAB.p_projects, "workspace": COLLAB.p_workspace, "learning": BESIDE["learn_view"].p_learning, "day": BESIDE["night_view"].p_day, "settings": BESIDE["settings_view"].p_settings}
 
 # --- The face shell ---
 
@@ -899,7 +947,8 @@ async def _region(request, state: dict, region: str, msg: str = "") -> str:
     help_ = f"""{_btn("?", "help", cls="ui-btn cv-small", title="Guide", open=face.get("name", ""))}<div id="cv-help-slot"></div>"""
     if region == "main" and len(parts) == 1 and parts[0][0]["panel"] == "conversation": return f"""<div class="row"><div class="grow">{bar}</div>{help_}</div>{parts[0][1]}"""
     body = "".join(_sec(spec.get("title", ""), html_) for spec, html_ in parts)
-    top = f"""<div class="row">{_dim(_esc(face.get("about", "")))}<span class="grow"></span>{help_}<button type="button" class="ui-btn cv-small" onpointerdown="cvChanged(['*'])">&#x21BB;</button></div><div id="cv-msg">{msg}</div><div id="cv-modal"></div><div id="cv-sig" style="display:none"></div>""" if region == "main" else ""
+    mob_bar = """<button type="button" class="ui-btn cv-small cv-mob-toggle" onclick="UI_toggleToolbar('cv-leftbar')" title="Toggle Projects / Approvals">&#x2630; Projects</button><button type="button" class="ui-btn cv-small cv-mob-toggle" onclick="UI_toggleToolbar('cv-rightbar')" title="Toggle Tessa Interaction">&#x1F4AC; Tessa</button>"""
+    top = f"""<div class="row" style="flex-wrap:wrap">{mob_bar}{_dim(_esc(face.get("about", "")))}<span class="grow"></span>{help_}<button type="button" class="ui-btn cv-small" onpointerdown="cvChanged(['*'])">&#x21BB;</button></div><div id="cv-msg">{msg}</div><div id="cv-modal"></div><div id="cv-sig" style="display:none"></div>""" if region == "main" else ""
     view_here = region == lay.get("run_view", "right")
     return f"""{bar}<div class="scroll-pane cv">{top}{"<div id='cv-run-view'></div>" if view_here and region == "main" else ""}{body}{"<div id='cv-run-view'></div>" if view_here and region != "main" else ""}</div>"""
 
@@ -934,7 +983,7 @@ async def root(request: Request):
     state = _tabs(await TM._load(request))
     bars = {"top": UI.toolbar(side="top", content=await TM.tab_bar_fn(state, "cv-tab-bar", "corvid", 1, allow_new=False, closable=False), size="2.5rem", id="cv-top", nesting_level=1, start_open=True, resizable=False),
             "left": UI.toolbar(side="left", content=f"""<div id="cv-left">{await _region(request, state, "left")}</div>""", size="min(28rem, 90vw)", id="cv-leftbar", nesting_level=1, phone_closed=True, close_on_select=False, start_open=bool(_layout(AV.lib.get("face", state["active"]), state["tabs"][state["active"]]).get("left")), resizable=True),
-            "right": UI.toolbar(side="right", content=f"""<div id="cv-right">{await _region(request, state, "right")}</div>""", size="19rem", id="cv-rightbar", nesting_level=1, phone_closed=True, start_open=True, resizable=True)}
+            "right": UI.toolbar(side="right", content=f"""<div id="cv-right">{await _region(request, state, "right")}</div>""", size="19rem", id="cv-rightbar", nesting_level=1, phone_closed=True, phone_full=True, start_open=True, resizable=True)}
     return ENV["templates"].TemplateResponse(name="base.html", request=request, context={"request": request, "user": request.state.user, "nesting_level": 1, "shell_id": IM.branch_id, "content": f"""<div id="cv-workspace">{await _region(request, state, "main")}</div>""", "extra_css": CSS + CM.CSS, "extra_script": CM.SCRIPT + KEEP_OPEN_JS, "toolbars": bars})
 
 @router.post("/upload", response_class=HTMLResponse)
@@ -1003,7 +1052,9 @@ def init_module(env: dict):
     AVP = env["tools"]["aviary"].P
     AV.lib.shipped.append(Path(__file__).parent / "library")
     if hasattr(AV.director, "on_state") and _on_run_state not in AV.director.on_state: AV.director.on_state.append(_on_run_state)
-    if hasattr(AV, "executive"): AV.executive.stream_reply_cb = _exec_reply
+    if hasattr(AV, "executive"):
+        AV.executive.stream_reply_cb = _exec_reply
+        AV.executive.wake_main_cb = _exec_wake_main
     for p in ("now", "runs", "panel", "loading", "machine_age", "machine_section", "machines_grid", "downloads", "install", "offer_status", "res_tests", "voice_pick", "code_updates", "report"): env.get("quiet_log", lambda x: None)(f"{_P}/{p}")
     IM = env["InterfaceManager"](nesting_level=1, db_path=f"""{env["data_dir"]}/im_registry.db""")
     TM = BI.TabManager(namespace="corvid", tab_bar_id="cv-tab-bar", content_id="cv-workspace", render_content_fn=_tab_content, intent_prefix="corvid", IM=IM, scope="user", allow_new=False, closable=False)
