@@ -982,7 +982,7 @@ def _tabs(state: dict) -> dict:
     return state
 
 SLOW_S = 0.5
-INLINE = {"conversation"}
+INLINE = {"conversation", "projects"}
 
 PANEL_TAGS = {
     "models": ("models", "resources"),

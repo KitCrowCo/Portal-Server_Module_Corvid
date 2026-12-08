@@ -33,9 +33,15 @@ def init(c):
 def S() -> dict: return C.ENV["services"]["scope"]
 
 def _PR():
-    """Live Muninn projects tool when installed (None if Muninn is absent: Collab degrades cleanly to standalone pointers)."""
+    """Live Muninn projects module (ENV tool first, then direct import fallback so Collab always sees the same projects as Muninn)."""
     mn = (C.ENV.get("tools") or {}).get("muninn")
-    return getattr(mn, "projects", None) if mn else None
+    pr = getattr(mn, "projects", None) if mn else None
+    if pr is not None: return pr
+    try:
+        from tools.muninn import projects as pr_mod
+        return pr_mod
+    except Exception:
+        return None
 
 # --- The stream ---
 
@@ -94,7 +100,8 @@ def with_project(t: dict, user: str, params: dict, inputs: dict) -> dict:
         extra.append(f"""Your long-term memory knowledge group is "{mem}". Query it on demand (preferably asynchronously via start_task with tool "knowledge_ask") when past context is actually needed; it is not queried synchronously on every message.""")
     if (p := _proj(user, answer_tags(t).get("project", ""), t.get("face", ""))):
         seen = "".join(_seen_chat(user, t["ai"], p, cid) for cid in chats_of(p))
-        mn_line = f"""\nMuninn project ref: {p["muninn_slug"]} (scope: {p.get("scope") or "user"}, your mask: {p.get("tessa") or "none"}). Use project_* tools on this ref.""" if p.get("muninn_slug") else ""
+        eff_perm = "focus read-only (changes require owner grant/proposal)" if (p.get("scope") == "user" and (p.get("tessa") or "none") == "none") else (p.get("tessa") or "none")
+        mn_line = f"""\nFocused project ref: {p["muninn_slug"]} (space: {p.get("scope") or "user"}, your access: {eff_perm}). Use project_* tools on this ref; owner approves all changes.""" if p.get("muninn_slug") else ""
         about_line = f"""\nAbout: {p["about"]}""" if p.get("about") else ""
         ctx_line = f"""\n{p["context"]}""" if p.get("context") else ""
         extra.append(f"""What we are working on now: {p.get("title", "")}{mn_line}{about_line}{ctx_line}{seen}""")
@@ -164,8 +171,8 @@ def _merge_muninn(mp: dict, ov: dict, acct: str, user: str) -> dict:
     pid = (ov or {}).get("id") or _mn_pid(ref)
     lvl = pr.mask_level(ref, acct, user) if (pr and hasattr(pr, "mask_level")) else ((ov or {}).get("tessa") or "none")
     if lvl == "owner": lvl = "organize"
-    folder = (ov or {}).get("folder")
-    if folder is None: folder = "Common" if scope == "common" else ""
+    folder = (ov or {}).get("folder") or ""
+    if scope == "common" and folder == "Common": folder = ""
     return {
         **(ov or {}),
         "id": pid,
@@ -240,9 +247,13 @@ def _asks(user: str, p: dict) -> list:
     return [(f"conversation:{user}/{cid}", chat_act) for cid in chats_of(p) if chat_act] + [(g["on"], g["act"]) for g in p.get("grants") or [] if g.get("on") and g.get("act")]
 
 def load(user: str, face_id: str, p: dict) -> list:
-    sc, acct = S(), _acct(face_id)
+    sc, acct, pr = S(), _acct(face_id), _PR()
     if (old := LOADED.pop((user, face_id), "")) and old in sc["subs"](): sc["end"](acct, old)
-    if not p: return []
+    if not p:
+        if pr and hasattr(pr, "set_collab_focus"): pr.set_collab_focus(user, face_id, acct, "")
+        return []
+    if pr and hasattr(pr, "set_collab_focus"):
+        pr.set_collab_focus(user, face_id, acct, p.get("muninn_slug") or "")
     sid = sc["spawn"](acct, f"""collab-{p["id"]}""", also=[user], note=f"""project {p.get("title", "")}""")
     LOADED[(user, face_id)] = sid
     refused = []
@@ -265,15 +276,30 @@ async def _open(request, imr, face_id: str, pid: str, at: str = ""):
 async def p_projects(c) -> str:
     user, cur, acct = C._user(c.request), c.tab.get("project", ""), _acct(c.host)
     ps = _projects(user, face_id=c.host)
+    personal = [p for p in ps if p.get("muninn_slug") and p.get("scope") == "user" and p.get("owner") == user]
+    shared = [p for p in ps if p not in personal]
+
     def row(p):
-        scope_s = f"""{p["scope"]} | """ if p.get("muninn_slug") else "workspace | "
-        info = C._dim(f"""{scope_s}{acct}: {p.get("tessa") or "none"} | {sum(1 for _ in _walk(p.get("tabs")))} tab(s) | prio {p.get("priority", 5)}""")
-        return f"""<div class="list-row row cv-talk{" cv-on" if p["id"] == cur else ""}" id="cv-proj-row-{p["id"]}" data-find="{C._esc((p.get("title", "") + " " + p.get("folder", "") + " " + p.get("muninn_slug", "")).lower())}"><span class="grow cv-link" {C._act("proj_load", face=c.host, pid=p["id"])}>{C._esc(p.get("title") or p["id"])}{info}</span>{C._btn("&#x22EF;", "proj_meta", "ui-btn cv-small", title="Rename, collaborator access, folder, notes, delete", face=c.host, pid=p["id"])}</div>"""
-    folders = sorted({p["folder"] for p in ps if p.get("folder")}, key=str.lower)
-    fold = lambda name: f"""<details class="cv-folder list-row" id="{C._elid("cv-pfold-" + name)}" {"open" if any(p["id"] == cur and p.get("folder") == name for p in ps) else ""}><summary class="row"><b class="grow">&#x1F4C1; {C._esc(name)}</b><span class="cv-dim">{sum(p.get("folder") == name for p in ps)}</span></summary>{"".join(row(p) for p in ps if p.get("folder") == name)}</details>"""
-    unload = C._btn("Load none", "proj_load", "ui-btn cv-small", title="Nothing in particular loaded", face=c.host, pid="") if cur else ""
-    empty_msg = C._dim("Projects here reflect your Muninn projects (Personal under _users/<you>/projects/ and Common under _common/projects/). Click New project to create one.") if not ps else ""
-    return f"""<div class="cv-talks"><div class="row">{C._btn("New project", "proj_new", face=c.host)}{unload}<input class="module-select grow" placeholder="find by title or folder" oninput="cvTalkFind(this)"></div><div id="cv-proj-new-slot"></div>{"".join(fold(n) for n in folders)}{"".join(row(p) for p in ps if not p.get("folder"))}{empty_msg}{_removed(c, user)}</div>{C._FIND_JS}"""
+        is_loaded = p["id"] == cur
+        perm = p.get("tessa") or "none"
+        if is_loaded and perm == "none" and p.get("scope") == "user":
+            perm_lbl = f"{acct}: focus read"
+        else:
+            perm_lbl = f"{acct}: {perm}"
+        tag = "common" if p.get("scope") == "common" else (f'shared ({p.get("owner")})' if p.get("scope") == "user" and p.get("owner") and p.get("owner") != user else ("legacy" if p.get("scope") == "legacy" else ("personal" if p.get("muninn_slug") else "workspace")))
+        info = C._dim(f"""{tag} | {perm_lbl} | {sum(1 for _ in _walk(p.get("tabs")))} tab(s) | prio {p.get("priority", 5)}""")
+        return f"""<div class="list-row row cv-talk{" cv-on" if is_loaded else ""}" id="cv-proj-row-{p["id"]}" data-find="{C._esc((p.get("title", "") + " " + p.get("folder", "") + " " + p.get("muninn_slug", "")).lower())}"><span class="grow cv-link" {C._act("proj_load", face=c.host, pid=p["id"])}>{C._esc(p.get("title") or p["id"])}{info}</span>{C._btn("&#x22EF;", "proj_meta", "ui-btn cv-small", title="Rename, collaborator access, folder, notes, delete", face=c.host, pid=p["id"])}</div>"""
+
+    def render_group(title: str, sub: str, items: list, empty_txt: str, gid: str) -> str:
+        folders = sorted({p["folder"] for p in items if p.get("folder")}, key=str.lower)
+        fold = lambda name: f"""<details class="cv-folder list-row" id="{C._elid(gid + "-" + name)}" {"open" if any(p["id"] == cur and p.get("folder") == name for p in items) else ""}><summary class="row"><b class="grow">&#x1F4C1; {C._esc(name)}</b><span class="cv-dim">{sum(p.get("folder") == name for p in items)}</span></summary>{"".join(row(p) for p in items if p.get("folder") == name)}</details>"""
+        body = "".join(fold(n) for n in folders) + "".join(row(p) for p in items if not p.get("folder"))
+        return f"""<div style="margin-top:.45rem"><div class="row" style="border-bottom:var(--border-thick) solid var(--border);padding-bottom:.15rem;margin-bottom:.25rem"><b>{C._esc(title)}</b><span class="chip" style="margin-left:.3rem">{len(items)}</span><span class="cv-dim grow" style="text-align:right">{C._esc(sub)}</span></div>{body or C._dim(empty_txt)}</div>"""
+
+    unload = C._btn("Load none", "proj_load", "ui-btn cv-small", title="Clear active project focus", face=c.host, pid="") if cur else ""
+    sec_personal = render_group("Personal", f"_users/{user}/projects/", personal, "No personal projects yet. Click New project above.", "cv-pfold-u")
+    sec_shared = render_group("Common & Shared", "_common/projects/", shared, "No common or shared projects yet.", "cv-pfold-s")
+    return f"""<div class="cv-talks"><div class="row">{C._btn("New project", "proj_new", face=c.host)}{unload}<input class="module-select grow" placeholder="find by title or folder" oninput="cvTalkFind(this)"></div><div id="cv-proj-new-slot"></div>{sec_personal}{sec_shared}{_removed(c, user)}</div>{C._FIND_JS}"""
 
 def _removed(c, user: str) -> str:
     gone = _projects(user, "removed")
@@ -415,7 +441,8 @@ async def _h_meta(request, payload, imr):
     p, fid = _proj(user, payload["pid"], face_id), f"""cv-pm-{payload["pid"]}"""
     if not p: return imr
     is_mn = bool(p.get("muninn_slug"))
-    is_owner = (not is_mn) or (not p.get("owner")) or (p.get("owner") == user)
+    pr = _PR()
+    is_owner = (not is_mn) or (pr._is_governor(p["muninn_slug"], pr._meta(p["muninn_slug"], user), user) if pr else (not p.get("owner") or p.get("owner") == user))
     folders = C._option("", "(no folder)", p.get("folder", "")) + "".join(C._option(f, f, p.get("folder", "")) for f in sorted({x["folder"] for x in _projects(user, face_id=face_id) if x.get("folder")}, key=str.lower))
     lvl_opts = [(k, k) for k in REACH] + ([("custom", "custom (keep _project.json globs)")] if p.get("tessa") == "custom" else [])
     del_lbl = "Delete project" if (is_mn and is_owner) else "Remove"
@@ -430,7 +457,7 @@ async def _h_meta_save(request, payload, imr):
     p = _proj(user, payload["pid"], face_id)
     if not p: return imr
     slug = p.get("muninn_slug") or ""
-    is_owner = (not slug) or (not p.get("owner")) or (p.get("owner") == user)
+    is_owner = (not slug) or (pr._is_governor(slug, pr._meta(slug, user), user) if pr else (not p.get("owner") or p.get("owner") == user))
     if payload.get("drop"):
         if LOADED.get((user, face_id)) == _sid(acct, p["id"]): load(user, face_id, {})
         if slug and pr and is_owner and pr.exists(slug, user):
