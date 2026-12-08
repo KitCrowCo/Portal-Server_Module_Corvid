@@ -516,8 +516,10 @@ def _muninn_review_html(face_id: str, owner: str) -> str:
     out = ""
     for r in pend.get("new_projects") or []:
         fdict = r.get("files") or {}
+        sc = r.get("scope") or ("common" if str(r.get("slug", "")).startswith("common/") else "user")
+        sc_lbl = "Common (_common/projects)" if sc == "common" else f'Personal (_users/{r.get("owner") or "owner"}/projects)'
         f_prev = "".join(f"""<details><summary class="mono cv-dim">{_esc(rel)} ({len(txt)} chars)</summary><pre class="quote-block mono pre-wrap">{_esc(txt[:4000])}</pre></details>""" for rel, txt in sorted(fdict.items()))
-        out += f"""<div class="list-row"><div class="row"><span class="chip cv-mid">New project</span><b class="grow">{_esc(r.get("name") or r["slug"])}</b><span class="mono cv-dim">{_esc(r["slug"])}</span></div>{_dim(f'by {r.get("by", "")} - {r.get("why") or r.get("about") or ""}')}{f_prev}<div class="row" style="gap:.3rem;margin-top:.25rem">{_btn("Accept project", "review_project", "ui-btn cv-small", face=face_id, kind="new", pid=r["id"], accept="1")}{_btn("Decline", "review_project", "ui-btn cv-small cv-danger", face=face_id, kind="new", pid=r["id"], accept="0")}</div></div>"""
+        out += f"""<div class="list-row"><div class="row"><span class="chip cv-mid">New project</span><span class="chip">{_esc(sc_lbl)}</span><b class="grow">{_esc(r.get("name") or r["slug"])}</b><span class="mono cv-dim">{_esc(r["slug"])}</span></div>{_dim(f'by {r.get("by", "")} - {r.get("why") or r.get("about") or ""}')}{f_prev}<div class="row" style="gap:.3rem;margin-top:.25rem">{_btn("Accept project", "review_project", "ui-btn cv-small", face=face_id, kind="new", pid=r["id"], accept="1")}{_btn("Decline", "review_project", "ui-btn cv-small cv-danger", face=face_id, kind="new", pid=r["id"], accept="0")}</div></div>"""
     for r in pend.get("file_proposals") or []:
         out += f"""<div class="list-row"><div class="row"><span class="chip cv-mid">{_esc(r["project_name"])}</span><b class="mono grow">{_esc(r["file"])}</b></div>{_dim(f'by {r.get("by", "")} - {r.get("why") or ""}')}<details><summary class="cv-dim">Preview proposed file ({len(r.get("text") or "")} chars)</summary><pre class="quote-block mono pre-wrap">{_esc((r.get("text") or "")[:4000])}</pre></details><div class="row" style="gap:.3rem;margin-top:.25rem">{_btn("Accept", "review_project", "ui-btn cv-small", face=face_id, kind="file", slug=r["slug"], pid=r["id"], accept="1")}{_btn("Decline", "review_project", "ui-btn cv-small cv-danger", face=face_id, kind="file", slug=r["slug"], pid=r["id"], accept="0")}</div></div>"""
     return out
@@ -553,15 +555,18 @@ async def _h_review_project(request, payload, imr):
             msg = f"""Project {res["slug"]}: {res["done"]}."""
             if accept:
                 slug = res["slug"]
-                meta = PR._meta(slug)
+                scope = res.get("scope") or ("common" if slug.startswith("common/") else "user")
+                meta = PR._meta(slug, user)
+                pid_c = f"mn-{_elid(slug)}"
                 existing = COLLAB._projects(user)
-                if not any(p.get("muninn_slug") == slug or p.get("id") == f"mn-{slug}" for p in existing):
+                if not any(p.get("muninn_slug") == slug or p.get("id") == pid_c for p in existing):
                     COLLAB._dir(user).mkdir(parents=True, exist_ok=True)
                     COLLAB._save(user, {
-                        "id": f"mn-{slug}",
-                        "title": meta.get("name") or slug,
+                        "id": pid_c,
+                        "title": meta.get("name") or slug.split("/")[-1],
+                        "folder": "Common" if scope == "common" else "",
                         "muninn_slug": slug,
-                        "context": f"""Muninn project slug: {slug}. Read OVERVIEW.md / PLAN.md / LOG.md via project_* tools before editing; propose changes for owner approval.""",
+                        "context": f"""Muninn project ref: {slug} ({scope}). Read OVERVIEW.md / PLAN.md / LOG.md via project_* tools before editing; propose changes for owner approval.""",
                         "tessa": "take part",
                         "tessa_reads": 6,
                         "access_mode": "present_focused",
