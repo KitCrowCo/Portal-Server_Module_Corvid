@@ -551,6 +551,23 @@ async def _h_review_project(request, payload, imr):
         if payload.get("kind") == "new":
             res = PR.answer_new(payload["pid"], accept, user)
             msg = f"""Project {res["slug"]}: {res["done"]}."""
+            if accept:
+                slug = res["slug"]
+                meta = PR._meta(slug)
+                existing = COLLAB._projects(user)
+                if not any(p.get("muninn_slug") == slug or p.get("id") == f"mn-{slug}" for p in existing):
+                    COLLAB._dir(user).mkdir(parents=True, exist_ok=True)
+                    COLLAB._save(user, {
+                        "id": f"mn-{slug}",
+                        "title": meta.get("name") or slug,
+                        "muninn_slug": slug,
+                        "context": f"""Muninn project slug: {slug}. Read OVERVIEW.md / PLAN.md / LOG.md via project_* tools before editing; propose changes for owner approval.""",
+                        "tessa": "take part",
+                        "tessa_reads": 6,
+                        "access_mode": "present_focused",
+                        "priority": 5,
+                        "tabs": [],
+                    })
         else:
             res = PR.answer(payload["slug"], payload["pid"], accept, user)
             msg = f"""Project {payload["slug"]} proposal: {res["done"]}."""
@@ -769,7 +786,7 @@ def _take(user: str, t: dict, mine: dict) -> str:
     if len(t["messages"]) == 1: t["title"] = mine["content"][:50]
     _talk_save(user, {**t, "changed": time.time()})
     shown = f"""<span id="cv-talk-title-{cid}" hx-swap-oob="innerHTML">{_esc(t["title"])}</span><div id="cm-msgs-{cid}" hx-swap-oob="innerHTML">{_msgs_html(t, user)}</div>""" if len(t["messages"]) == 1 else cm.append_message_html(cid, mine, viewer_name=user)
-    return shown + ("" if COLLAB.is_stream(cid) else cm.working_html(cid, _stop_vals(cid)))
+    return shown + cm.working_html(cid, None if COLLAB.is_stream(cid) else _stop_vals(cid))
 
 def _chat_note(cid: str, html_: str) -> str: return f"""<div id="cm-msgs-{cid}" hx-swap-oob="beforeend"><div class="cv-note">{html_}</div></div>"""
 async def _shown_everywhere(t: dict, user: str): await WS.send_personal_message(f"""<div id="cm-msgs-{t["id"]}" hx-swap-oob="innerHTML">{_msgs_html(t, user)}</div>""", user)
@@ -783,7 +800,7 @@ async def _again(request, imr, t: dict, i: int):
     _talk_save(user, {**t, "changed": time.time()})
     await _shown_everywhere(t, user)
     imr.oob(_msgs_html(t, user), "cm-msgs-" + cid)
-    if not COLLAB.is_stream(cid): imr.raw(_cm(t["face"]).working_html(cid, _stop_vals(cid)))
+    imr.raw(_cm(t["face"]).working_html(cid, None if COLLAB.is_stream(cid) else _stop_vals(cid)))
     _spawn(_turn(user, t, None, _may(request)))
     return imr
 
@@ -918,7 +935,7 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False):
         if sp: sp.cancel()
         t["messages"].append(note := _msg("system", f"No answer: {e}"))
         _talk_save(user, {**t, "changed": time.time()})
-        return await push(cm.append_message_html(cid, note, viewer_name=user) + ("" if is_stream else cm.working_hide_html(cid)))
+        return await push(cm.append_message_html(cid, note, viewer_name=user) + cm.working_hide_html(cid))
     _talk_save(user, {**t, "pending": rid, "changed": time.time()})
     state, r, mid = await AV.director.wait(rid), AV.director.runs[rid], uuid.uuid4().hex[:8]
     acts = [{"icon": "&#x2699;", "title": "The run behind this", "vals": {"type": "corvid_run_view", "id": rid, "lvl": 1, "branch": IM.branch_id}}, {"icon": "&#x21BA;", "title": "Answer again", "vals": {"type": "corvid_msg_retry", "id": mid, "lvl": 1, "branch": IM.branch_id}}, *([{"icon": "&#x1F4C4;", "title": "Save as a Word file", "vals": {"type": "corvid_msg_docx", "id": mid, "lvl": 1, "branch": IM.branch_id}}] if _office() else [])]
@@ -929,7 +946,7 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False):
         await push(cm.render_message(asked, is_me=True, can_edit=True, can_delete=True).replace("<div ", """<div hx-swap-oob="outerHTML" """, 1))
     t["messages"].append({**out, **COLLAB.answer_tags(t), "id": mid})
     _talk_save(user, {**t, "pending": "", "changed": time.time()})
-    await push(cm.append_message_html(cid, t["messages"][-1], viewer_name=user) + cm.stream_clear_html(cid) + ("" if is_stream else cm.working_hide_html(cid)) + (f"""<div id="cv-run-view" hx-swap-oob="innerHTML">{_run_view(r)}</div>""" if state != "done" else ""))
+    await push(cm.append_message_html(cid, t["messages"][-1], viewer_name=user) + cm.stream_clear_html(cid) + cm.working_hide_html(cid) + (f"""<div id="cv-run-view" hx-swap-oob="innerHTML">{_run_view(r)}</div>""" if state != "done" else ""))
     _spawn(_push_changed(user, "tessa:tasks", "tessa:status", "approvals", "tessa:day"))
     if sp and state == "done": _spawn(MEDIA.spoken(user, t, mid, sp, _shown(r.data.get(spec.get("answer", "text")))))
     elif sp: sp.cancel()

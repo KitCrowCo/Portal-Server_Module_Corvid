@@ -216,7 +216,7 @@ async def _h_prepare(request, payload, imr):
                 else:
                     cur_h, cur_m, st_txt = _core_kv_hash(spec, t, user)
                     inter_txt = f"{st_txt}\n\n{C.AV.router.STATIC_INTERACTIVE_ROLE}".strip()
-                    fres = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "messages": [{"role": "system", "content": inter_txt}], "filename": inter_fn}, timeout=600.0)
+                    fres = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": inter_txt}], "filename": inter_fn}, timeout=600.0)
                     if fres.get("saved"):
                         _core_kv_save_meta(acct, cur_h, cur_m, fres, b["provider"])
                         kv_note = f"Core KV built ({fres.get('n_saved', '?')} tok)"
@@ -229,9 +229,24 @@ async def _h_prepare(request, payload, imr):
                 if sv and sv.get("slots"): live_slots = str(sv["slots"])
             except Exception: pass
             C._recheck(p["id"])
+            # Also pre-warm dedicated decision model (e.g. Kev-9B on N3) if enabled, so ingress routing stays <100 ms instead of timing out while loading
+            dm_note = ""
+            dm_method = str(ins.get("decision_method") or "auto").strip().lower()
+            if dm_method in ("auto", "model"):
+                try:
+                    dm_str = str(ins.get("decision_model") or "").strip()
+                    dm_pin = ({"provider": dm_str.split("|", 1)[0], "asset": dm_str.split("|", 1)[1]} if "|" in dm_str else {"asset": dm_str}) if dm_str else None
+                    dm_cands = [] if dm_pin else (C._cands("judge", face.get("profiles", [])) or C._cands("decide", face.get("profiles", [])))
+                    if dm_pin or dm_cands:
+                        db = await C.ROLES.place(C.AV.lib, "judge", {"needs": ["decide"]}, dm_cands, dm_pin, {}, user)
+                        dp = C.AV.lib.get("provider", db["provider"])
+                        await C.PROV.warm(dp, "decide", db["asset"], {"options": db.get("body", {}).get("options") or {}}, hold=None)
+                        dm_note = f"; decide ready ({db['asset']} on {dp.get('name') or dp['id']})"
+                except Exception as e:
+                    dm_note = f"; decide warm skipped ({e})"
             if hasattr(C.AV, "executive"):
                 C.AV.executive.set_lifecycle("focused", user=user, cid=t["id"])
-            got = {"main": {"provider": p.get("name") or p["id"], "asset": asset, "seconds": round(time.time() - t0, 1), "read_ahead": "restored" in kv_note or "built" in kv_note, "how": f"{live_slots} parallel slot(s); {kv_note or w.get('how', '')}"}}
+            got = {"main": {"provider": p.get("name") or p["id"], "asset": asset, "seconds": round(time.time() - t0, 1), "read_ahead": "restored" in kv_note or "built" in kv_note, "how": f"{live_slots} parallel slot(s); {kv_note or w.get('how', '')}{dm_note}"}}
         else:
             got = await C.AV.warm(C._pipe(spec, t), ins, owner=user, profiles=C._profiles(face), pins=pins, may=C._may(request), case=face.get("case"), hold=True)
         return {**got, **await _speech_warm(face, spec, user, {**pins, "voice": C.MEDIA.voice_pin(user, C.MEDIA.speech(spec, t)["voice"], pins.get("voice"))} if spec.get("speak") else pins)}
@@ -302,7 +317,7 @@ async def _h_finalize(request, payload, imr):
             CORE_KV_JOBS[acct]["stage"] = f"3/3 saving core__{acct}__interactive.bin (reusing prefix) ..."
             await C._push_changed(user, "tessa:core_kv")
             inter_txt = f"{st_txt}\n\n{C.AV.router.STATIC_INTERACTIVE_ROLE}".strip()
-            ires = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "messages": [{"role": "system", "content": inter_txt}], "filename": f"core__{acct}__interactive.bin"}, timeout=900.0)
+            ires = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": inter_txt}], "filename": f"core__{acct}__interactive.bin"}, timeout=900.0)
             if not ires.get("saved"):
                 raise RuntimeError(f"""core__{acct}__interactive.bin not saved: {ires.get("reason") or ires}""")
             _core_kv_save_meta(acct, cur_h, cur_m, ires, b["provider"])
