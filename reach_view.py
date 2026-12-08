@@ -39,15 +39,27 @@ def _section(cat: str, spec: dict, s: dict, eff: dict, all_: list) -> str:
     how = f"""<label class="row"><select name="{pre}_how" class="module-select" {flip}><option value="open"{" selected" if s["how"] == "open" else ""}>open: everything, and what is added later (untick to leave out)</option><option value="closed"{" selected" if s["how"] == "closed" else ""}>closed: only what is ticked (what is added later stays out)</option></select></label>"""
     if all_:
         ticked, groups = set(have or []), {}
-        for i, label, g in all_: groups.setdefault(g, []).append(f"""<label class="row"><input type="checkbox" name="{pre}_in" value="{C._esc(i)}"{" checked" if i in ticked else ""}> {C._esc(label)} <span class="cv-dim mono">{C._esc(i)}</span></label>""")
-        whole = lambda g: f"""<input type="checkbox" title="all of this group" onclick="this.closest('details').querySelectorAll('input[name={pre}_in]').forEach(c => c.checked = this.checked)"{" checked" if all(x[0] in ticked for x in all_ if x[2] == g) else ""}>"""
-        body = "".join(f"""<details{" open" if len(groups) == 1 else ""}><summary>{whole(g)} {C._esc(g or "all")} ({sum(1 for x in all_ if x[2] == g and x[0] in ticked)} of {len(rows)})</summary>{"".join(rows)}</details>""" for g, rows in sorted(groups.items()))
+        proj_native = (cat == "tools" and bool(eff.get("projects")))
+        for i, label, g in all_:
+            is_native_proj = proj_native and i.startswith("project_")
+            if is_native_proj:
+                groups.setdefault(g, []).append(f"""<div class="row cv-dim"><span class="chip cv-ok">via Projects</span> {C._esc(label)} <span class="mono">{C._esc(i)}</span></div>""")
+            else:
+                groups.setdefault(g, []).append(f"""<label class="row"><input type="checkbox" name="{pre}_in" value="{C._esc(i)}"{" checked" if i in ticked else ""}> {C._esc(label)} <span class="cv-dim mono">{C._esc(i)}</span></label>""")
+        def _grp_html(g, rows):
+            if proj_native and all(x[0].startswith("project_") for x in all_ if x[2] == g):
+                return f"""<details><summary><span class="chip cv-ok">native</span> {C._esc(g)} ({len(rows)} provided via Projects reach below)</summary>{C._dim("Provided natively under this account's own user mask when Projects is open (duplicate standalone pipelines are suppressed automatically).")}{"".join(rows)}</details>"""
+            whole = f"""<input type="checkbox" title="all of this group" onclick="this.closest('details').querySelectorAll('input[name={pre}_in]').forEach(c => c.checked = this.checked)"{" checked" if all(x[0] in ticked for x in all_ if x[2] == g) else ""}>"""
+            return f"""<details{" open" if len(groups) == 1 else ""}><summary>{whole} {C._esc(g or "all")} ({sum(1 for x in all_ if x[2] == g and x[0] in ticked)} of {len(rows)})</summary>{"".join(rows)}</details>"""
+        body = "".join(_grp_html(g, rows) for g, rows in sorted(groups.items()))
     elif cat in R().LIMITS:
         body = "".join(_limit_field(pre, k, s.get(k) if s.get(k) is not None else v) for k, v in R().LIMITS[cat].items())
     elif cat == "projects":
         body = f"""<label class="row">only these (slugs, when closed) <input name="{pre}_only" value="{C._esc(", ".join(s.get("only") or []))}" class="grow module-select"></label>"""
     else: body = ""
-    n = f"""{sum(1 for x in all_ if x[0] in (have or []))} of {len(all_)}""" if all_ else "yes" if have else "no"
+    proj_native = (cat == "tools" and bool(eff.get("projects")))
+    shown_all = [x for x in all_ if not (proj_native and x[0].startswith("project_"))] if all_ else []
+    n = f"""{sum(1 for x in shown_all if x[0] in (have or []))} of {len(shown_all)}""" if all_ else "yes" if have else "no"
     return f"""<details class="sec"><summary><b>{C._esc(spec["label"])}</b> <span class="chip {"cv-ok" if have else "cv-bad"}">{n}</span> <span class="cv-dim">{s["how"]}</span></summary>{C._dim(C._esc(spec["about"]))}{how}{body}</details>"""
 
 def _body(request, face: str, acct: str) -> str:
@@ -86,7 +98,9 @@ def _reach_from(payload: dict, all_of, numbers: bool = True) -> dict:
     for cat in r.CATEGORIES:
         how, all_ = payload.get(f"c_{cat}_how", "closed"), all_of(cat)
         s = {"how": how}
-        if all_: s["except" if how == "open" else "only"] = sorted(i for i, _, _ in all_ if (i not in ticked(cat)) == (how == "open"))
+        if all_:
+            skip_proj = (cat == "tools" and (payload.get("c_projects_how") == "open" or bool(str(payload.get("c_projects_only", "")).strip())))
+            s["except" if how == "open" else "only"] = sorted(i for i, _, _ in all_ if not (skip_proj and i.startswith("project_")) and ((i not in ticked(cat)) == (how == "open")))
         if cat in r.LIMITS and numbers: s.update({k: _int_or(payload.get(f"c_{cat}_{k}"), v) for k, v in r.LIMITS[cat].items()})
         if cat == "projects" and how == "closed": s["only"] = [x.strip() for x in str(payload.get(f"c_{cat}_only", "")).split(",") if x.strip()]
         rec[cat] = s
@@ -112,3 +126,4 @@ async def _h_member_save(request, payload, imr):
     pr.update({k: str(payload.get(k, "")).strip() for k in ("name", "about", "system", "account")}, users=[x.strip() for x in str(payload.get("users", "")).split(",") if x.strip()], reach={"*": "closed", **_reach_from(payload, lambda cat: [x for x in r.items(av, cat) if x[0] in (have.get(r.CATEGORIES[cat]["cfg"]) or [])])}, **{k: _int_or(payload.get(f"a_{k}"), d) for k, _, d, _ in ADVANCED})
     av.lib.save("agent", pr)
     return imr.oob(C._note(f"Saved {pr.get('name') or aid}. Its next runs use this.") + _member_body(request, payload["face"], aid), "cv-member")
+

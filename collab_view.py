@@ -1,19 +1,41 @@
-"""collab_view.py - Tessa's Collab: the AI account's one stream (right), the collab projects set before it (left) and the loaded project's workspace (middle).
-Memory/knowledge groups are NOT queried synchronously on every chat turn by default (which stalls replies when a knowledge group is slow or empty): instead the AI is told its memory group name so it can query it asynchronously as a tool (start_task -> knowledge_ask) on demand, unless the conversation explicitly enables auto_recall."""
+"""collab_view.py - Collab workspace: the entity's one stream (right), projects unified with Muninn (left), and the loaded project's workspace tabs (middle).
+
+Architecture (AI as a User + Single Source of Truth):
+- Muninn (`tools/muninn/projects.py`) owns project folders, files, proposals, and per-user collaborator masks (`_project.json`).
+- Collab keeps only a lightweight per-user workspace overlay (`data/corvid/projects/<user>/<id>.json`: open tabs, UI folder, extra context notes, autonomy mode, priority, chat reach).
+- Creating, renaming, deleting, or changing the collaborator's access level in Collab writes straight through Muninn's standard owner API (`PR.new`, `PR.update_meta`, `PR.set_mask`, `PR.delete_project`) — identical to how any user appoints a human secretary/PA or collaborator in Muninn.
+- Memory/knowledge groups are NOT queried synchronously on every chat turn by default: instead the entity is told its memory group name so it can query it asynchronously as a tool (`start_task -> knowledge_ask`) on demand, unless `auto_recall` is enabled."""
 import os, json, time, uuid
 
 C = None
 AI_USER = os.getenv("AI_USER", "aviary")
 REACH = {"none": "", "see": "see", "take part": "use", "organize": "edit"}
-ACCESS_MODES = (("present_focused", "only when I am present & focused"), ("autonomous_propose", "autonomous in background (submit proposals)"), ("autonomous_copy", "autonomous via own-space copy (iterate freely, propose when ready)"))
+ACCESS_MODES = (
+    ("present_focused", "only when I am present & focused"),
+    ("autonomous_propose", "autonomous in background (submit proposals)"),
+    ("autonomous_copy", "autonomous via own-space copy (iterate freely, propose when ready)"),
+)
 LOADED = {}
 
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({f"corvid_proj_{n}": [fn] for n, fn in (("new", _h_new), ("load", _h_load), ("meta", _h_meta), ("meta_save", _h_meta_save), ("add", _h_add), ("untab", _h_untab), ("restore", _h_restore), ("purge", _h_purge))})
+    C.IM.scripts.update({
+        f"corvid_proj_{n}": [fn] for n, fn in (
+            ("new", _h_new), ("create", _h_create), ("load", _h_load),
+            ("meta", _h_meta), ("meta_save", _h_meta_save),
+            ("add", _h_add), ("untab", _h_untab),
+            ("restore", _h_restore), ("purge", _h_purge),
+            ("mfile_open", _h_mfile_open), ("mfile_edit", _h_mfile_edit), ("mfile_save", _h_mfile_save),
+        )
+    })
 
 def S() -> dict: return C.ENV["services"]["scope"]
+
+def _PR():
+    """Live Muninn projects tool when installed (None if Muninn is absent: Collab degrades cleanly to standalone pointers)."""
+    mn = (C.ENV.get("tools") or {}).get("muninn")
+    return getattr(mn, "projects", None) if mn else None
 
 # --- The stream ---
 
@@ -39,7 +61,7 @@ def stream_of(face: dict):
 def _all(t: dict, user: str) -> bool: return not is_stream(t["id"]) or S()["admin"](user)
 
 def shown(t: dict, user: str) -> list:
-    """Messages shown in the active stream window: respects the current day boundary (`day_after` set by Start a new day) so previous days clear off screen while remaining archived in the stream file."""
+    """Messages shown in the active stream window: respects the current day boundary (`day_after`)."""
     if not is_stream(t["id"]): return t["messages"]
     base = today(t)
     ms = base if _all(t, user) else [m for m in base if m.get("with") == user]
@@ -63,16 +85,19 @@ def answer_tags(t: dict) -> dict: return {k: v for k, v in next((m for m in reve
 def cut_refused(t: dict, i: int, user: str) -> str: return "Someone else has spoken in this stream since then: say it again as a new message instead." if is_stream(t["id"]) and any(m.get("with", user) != user for m in t["messages"][i + 1:]) else ""
 
 def with_project(t: dict, user: str, params: dict, inputs: dict) -> dict:
-    """Adds AI account reach, held LoRAs, on-demand memory group hint (so knowledge is queried asynchronously as a tool instead of blocking every turn), and loaded collab project context."""
+    """Adds AI account reach, held LoRAs, on-demand memory group hint, and loaded Muninn/Collab project context."""
     if is_stream(t["id"]) and "reach" in params and not inputs.get("reach"): inputs = {**inputs, "reach": t["ai"]}
     if is_stream(t["id"]) and "loras" in params and not inputs.get("loras") and (have := own(t)["loras"]): inputs = {**inputs, "loras": have}
     if not (is_stream(t["id"]) and "system" in params): return inputs
     extra = ["This is the live interactive main stream (capped at a few quick rounds so conversation is never blocked). Never run multi-step coding, file-editing, or deep-research loops inline here: hand them to `delegate` (runs in background by default; you may pass a specialized `profile`, `skills`, `instructions`, or `model`/`~pool|...`) and reply immediately."]
     if (mem := own(t)["memory"]) and not (t.get("inputs") or {}).get("auto_recall"):
         extra.append(f"""Your long-term memory knowledge group is "{mem}". Query it on demand (preferably asynchronously via start_task with tool "knowledge_ask") when past context is actually needed; it is not queried synchronously on every message.""")
-    if (p := _proj(user, answer_tags(t).get("project", ""))):
+    if (p := _proj(user, answer_tags(t).get("project", ""), t.get("face", ""))):
         seen = "".join(_seen_chat(user, t["ai"], p, cid) for cid in chats_of(p))
-        extra.append(f"""What we are working on now: {p.get("title", "")}\n{p.get("context", "")}{seen}""")
+        mn_line = f"""\nMuninn project ref: {p["muninn_slug"]} (scope: {p.get("scope") or "user"}, your mask: {p.get("tessa") or "none"}). Use project_* tools on this ref.""" if p.get("muninn_slug") else ""
+        about_line = f"""\nAbout: {p["about"]}""" if p.get("about") else ""
+        ctx_line = f"""\n{p["context"]}""" if p.get("context") else ""
+        extra.append(f"""What we are working on now: {p.get("title", "")}{mn_line}{about_line}{ctx_line}{seen}""")
     return {**inputs, "system": "\n\n".join(x for x in (inputs.get("system", ""), *extra) if x).strip()} if extra else inputs
 
 def _offered(cap: str) -> set: return {x["name"] for o in C._offers_now() for x in o["assets"] if cap in (x.get("capabilities") or [])}
@@ -85,7 +110,6 @@ def own(t: dict) -> dict:
     return {"loras": [x for x in got.values() if x], "memory": mem if mem in kn else "", "missing": missing}
 
 def pins(t: dict) -> dict:
-    """Stream identity pins: its model (or pool) for main. Memory (`library`) is only pinned onto the synchronous chat_turn recall step when `auto_recall` is explicitly enabled; otherwise knowledge is used asynchronously as a tool."""
     if not is_stream(t["id"]): return {}
     i, m = ident_of(t), own(t)["memory"]
     auto_recall = bool((t.get("inputs") or {}).get("auto_recall"))
@@ -103,27 +127,117 @@ async def p_stream(c) -> str:
     if not ok: return C._note(f"""You may not talk with {t["title"]} here ({how}). Talking with it is the grant use on ai:{t["ai"]}, given in Settings > Users and scopes.""", True)
     left = "".join(f"""<div class="cv-dim">Left out until it exists: {C._esc(x)}.</div>""" for x in own(t)["missing"])
     lc = C.AV.executive.lifecycle() if hasattr(C.AV, "executive") else "background"
-    head = f"""<div class="row"><b>{C._esc(ident_of(t).get("name") or t["title"])}</b> <span class="chip">{C._esc(lc)}</span><span class="grow"></span><button type="button" class="ui-btn cv-small cv-mob-toggle" onclick="UI_toggleToolbar('cv-rightbar')" title="Hide interaction panel">&#x2715;</button></div><div class="cv-dim" id="cv-stream-on-{c.face["id"]}">{_on(_proj(user, c.tab.get("project", "")))}</div>{left}"""
+    head = f"""<div class="row"><b>{C._esc(ident_of(t).get("name") or t["title"])}</b> <span class="chip">{C._esc(lc)}</span><span class="grow"></span><button type="button" class="ui-btn cv-small cv-mob-toggle" onclick="UI_toggleToolbar('cv-rightbar')" title="Hide interaction panel">&#x2715;</button></div><div class="cv-dim" id="cv-stream-on-{c.face["id"]}">{_on(_proj(user, c.tab.get("project", ""), c.face["id"]))}</div>{left}"""
     spec = C._conv_spec(c.face)
     return f"""<div class="cv-chat" style="height:80vh">{C._cm(c.face["id"]).shell(t["id"], C._acted({**t, "messages": shown(t, user)}), user=c.request.state.user, header_html=head, is_working=C._working(t), stop_intent=None, think=False, think_toggle=False, stop_enabled=False, show_model=False, show_working=False, voice=bool(spec.get("hear") or spec.get("speak")), voice_opts=C.MEDIA.voice_opts(spec, t), extra_footer=C.MEDIA.attach_html(t["id"]))}</div>"""
 
-def _on(p: dict) -> str: return f"""working on: {C._esc(p.get("title") or p["id"])}""" if p else "no project loaded: nothing in particular is set before it"
+def _on(p: dict) -> str:
+    if not p: return "no project loaded: nothing in particular is set before it"
+    tag = f""" ({p["muninn_slug"]})""" if p.get("muninn_slug") else ""
+    return f"""working on: {C._esc(p.get("title") or p["id"])}{C._esc(tag)}"""
 
-# --- Projects (files of pointers) ---
+# --- Unified Projects (Muninn source of truth + per-user Collab overlay) ---
 
 def _dir(user: str): return C.DATA / "projects" / user
-def _proj(user: str, pid: str) -> dict: return json.loads(f.read_text()) if pid and (f := _dir(user) / f"{pid}.json").exists() else {}
-def _save(user: str, p: dict): C.BI.write_json_atomic(_dir(user) / f"""{p["id"]}.json""", {**p, "changed": time.time()})
-def _projects(user: str, where: str = "") -> list: return sorted((json.loads(f.read_text()) for f in (_dir(user) / where).glob("*.json")), key=lambda p: p.get("changed", 0), reverse=True)
 def _aside(user: str): return _dir(user) / "removed"
+def _mn_pid(ref: str) -> str: return f"mn-{C._elid(ref)}"
+def _acct(face_id: str) -> str:
+    if face_id and C.AV.lib.has("face", face_id):
+        return (stream_of(C.AV.lib.get("face", face_id)) or {}).get("ai", AI_USER)
+    return AI_USER
+def _sid(acct: str, pid: str) -> str: return f"{acct}/collab-{pid}"
+
+def _raw_overlays(user: str, where: str = "") -> list:
+    d = _dir(user) / where if where else _dir(user)
+    if not d.is_dir(): return []
+    return sorted((json.loads(f.read_text()) for f in d.glob("*.json")), key=lambda p: p.get("changed", 0), reverse=True)
+
+def _save(user: str, p: dict):
+    _dir(user).mkdir(parents=True, exist_ok=True)
+    keep = {k: v for k, v in p.items() if k not in ("_live",)}
+    C.BI.write_json_atomic(_dir(user) / f"""{p["id"]}.json""", {**keep, "changed": time.time()})
+
+def _merge_muninn(mp: dict, ov: dict, acct: str, user: str) -> dict:
+    """Combines live Muninn project metadata + user mask with the user's personal Collab overlay."""
+    pr = _PR()
+    ref, scope = mp["slug"], mp.get("scope") or "user"
+    pid = (ov or {}).get("id") or _mn_pid(ref)
+    lvl = pr.mask_level(ref, acct, user) if (pr and hasattr(pr, "mask_level")) else ((ov or {}).get("tessa") or "none")
+    if lvl == "owner": lvl = "organize"
+    folder = (ov or {}).get("folder")
+    if folder is None: folder = "Common" if scope == "common" else ""
+    return {
+        **(ov or {}),
+        "id": pid,
+        "muninn_slug": ref,
+        "scope": scope,
+        "owner": mp.get("owner", ""),
+        "title": mp.get("name") or mp.get("leaf") or ref,
+        "about": mp.get("about", ""),
+        "folder": folder,
+        "tessa": lvl,
+        "tessa_reads": int((ov or {}).get("tessa_reads") or 6),
+        "access_mode": (ov or {}).get("access_mode") or "present_focused",
+        "priority": int((ov or {}).get("priority") or 5),
+        "tabs": list((ov or {}).get("tabs") or []),
+        "changed": (ov or {}).get("changed") or 0.0,
+    }
+
+def _projects(user: str, where: str = "", face_id: str = "") -> list:
+    """Unified project list: all Muninn projects visible to `user` merged with Collab overlays, plus standalone non-Muninn overlays."""
+    if where: return _raw_overlays(user, where)
+    overlays = _raw_overlays(user)
+    pr, acct = _PR(), _acct(face_id)
+    if not pr: return overlays
+    by_slug = {o["muninn_slug"]: o for o in overlays if o.get("muninn_slug")}
+    by_id = {o["id"]: o for o in overlays}
+    out, used_ids = [], set()
+    for mp in pr.projects(user):
+        ref = mp["slug"]
+        pid = _mn_pid(ref)
+        ov = by_slug.get(ref) or by_id.get(pid) or by_id.get(f"""mn-{mp.get("leaf", "")}""")
+        merged = _merge_muninn(mp, ov, acct, user)
+        out.append(merged)
+        used_ids.add(merged["id"])
+        if ov: used_ids.add(ov["id"])
+    # Standalone non-Muninn workspace pointers stay available; orphaned overlays whose Muninn project was deleted drop cleanly
+    for o in overlays:
+        if o["id"] in used_ids: continue
+        if o.get("muninn_slug"): continue
+        out.append(o)
+    out.sort(key=lambda p: (p.get("priority", 5), -(p.get("changed") or 0), (p.get("title") or "").lower()))
+    return out
+
+def _proj(user: str, pid: str, face_id: str = "") -> dict:
+    if not pid: return {}
+    for p in _projects(user, face_id=face_id):
+        if p["id"] == pid or p.get("muninn_slug") == pid: return p
+    f = _dir(user) / f"{pid}.json"
+    return json.loads(f.read_text()) if f.exists() else {}
+
+def ensure_overlay(user: str, muninn_slug: str, face_id: str = "") -> dict:
+    """Ensures a Collab workspace overlay exists for an accepted/new Muninn project without duplicating entries."""
+    pr, acct = _PR(), _acct(face_id)
+    if not pr: return {}
+    ref = pr._canon(muninn_slug, user)
+    mp = next((x for x in pr.projects(user) if x["slug"] == ref), None)
+    if not mp: return {}
+    existing = next((o for o in _raw_overlays(user) if o.get("muninn_slug") == ref or o["id"] == _mn_pid(ref)), None)
+    merged = _merge_muninn(mp, existing, acct, user)
+    _save(user, merged)
+    return merged
+
 def _walk(tabs: list):
     for tb in tabs or []:
         yield tb
         yield from _walk(tb.get("tabs"))
+
 def chats_of(p: dict) -> list: return [tb["show"]["chat"] for tb in _walk(p.get("tabs")) if (tb.get("show") or {}).get("chat")]
-def _asks(user: str, p: dict) -> list: return [(f"conversation:{user}/{cid}", REACH[p.get("tessa") or "none"]) for cid in chats_of(p) if REACH.get(p.get("tessa") or "none")] + [(g["on"], g["act"]) for g in p.get("grants") or [] if g.get("on") and g.get("act")]
-def _acct(face_id: str) -> str: return (stream_of(C.AV.lib.get("face", face_id)) or {}).get("ai", AI_USER)
-def _sid(acct: str, pid: str) -> str: return f"{acct}/collab-{pid}"
+
+def _asks(user: str, p: dict) -> list:
+    lvl = p.get("tessa") or "none"
+    chat_act = REACH.get(lvl) or ("use" if lvl == "custom" else "")
+    return [(f"conversation:{user}/{cid}", chat_act) for cid in chats_of(p) if chat_act] + [(g["on"], g["act"]) for g in p.get("grants") or [] if g.get("on") and g.get("act")]
 
 def load(user: str, face_id: str, p: dict) -> list:
     sc, acct = S(), _acct(face_id)
@@ -139,6 +253,7 @@ def load(user: str, face_id: str, p: dict) -> list:
 
 def _ensure(user: str, face_id: str, p: dict):
     if LOADED.get((user, face_id)) != _sid(_acct(face_id), p["id"]) or _sid(_acct(face_id), p["id"]) not in S()["subs"](): load(user, face_id, p)
+
 def _reload(user: str, face_id: str, p: dict):
     if LOADED.get((user, face_id)) == _sid(_acct(face_id), p["id"]): load(user, face_id, p)
 
@@ -148,38 +263,53 @@ async def _open(request, imr, face_id: str, pid: str, at: str = ""):
     return await C.IM.scripts["corvid_open_tab"][0](request, {"id": face_id, "project": pid, "ptab": at, **({"view": vid} if vid else {})}, imr)
 
 async def p_projects(c) -> str:
-    user, cur = C._user(c.request), c.tab.get("project", "")
-    ps = _projects(user)
+    user, cur, acct = C._user(c.request), c.tab.get("project", ""), _acct(c.host)
+    ps = _projects(user, face_id=c.host)
     def row(p):
-        info = C._dim(f"""{sum(1 for _ in _walk(p.get("tabs")))} tab(s) - Tessa: {p.get("tessa") or "none"} | {p.get("access_mode") or "present_focused"} | prio {p.get("priority", 5)}""")
-        return f"""<div class="list-row row cv-talk{" cv-on" if p["id"] == cur else ""}" id="cv-proj-row-{p["id"]}" data-find="{C._esc((p.get("title", "") + " " + p.get("folder", "")).lower())}"><span class="grow cv-link" {C._act("proj_load", face=c.host, pid=p["id"])}>{C._esc(p.get("title") or p["id"])}{info}</span>{C._btn("&#x22EF;", "proj_meta", "ui-btn cv-small", title="Rename, put in a folder, what Tessa is told and may reach, remove", face=c.host, pid=p["id"])}</div>"""
+        scope_s = f"""{p["scope"]} | """ if p.get("muninn_slug") else "workspace | "
+        info = C._dim(f"""{scope_s}{acct}: {p.get("tessa") or "none"} | {sum(1 for _ in _walk(p.get("tabs")))} tab(s) | prio {p.get("priority", 5)}""")
+        return f"""<div class="list-row row cv-talk{" cv-on" if p["id"] == cur else ""}" id="cv-proj-row-{p["id"]}" data-find="{C._esc((p.get("title", "") + " " + p.get("folder", "") + " " + p.get("muninn_slug", "")).lower())}"><span class="grow cv-link" {C._act("proj_load", face=c.host, pid=p["id"])}>{C._esc(p.get("title") or p["id"])}{info}</span>{C._btn("&#x22EF;", "proj_meta", "ui-btn cv-small", title="Rename, collaborator access, folder, notes, delete", face=c.host, pid=p["id"])}</div>"""
     folders = sorted({p["folder"] for p in ps if p.get("folder")}, key=str.lower)
     fold = lambda name: f"""<details class="cv-folder list-row" id="{C._elid("cv-pfold-" + name)}" {"open" if any(p["id"] == cur and p.get("folder") == name for p in ps) else ""}><summary class="row"><b class="grow">&#x1F4C1; {C._esc(name)}</b><span class="cv-dim">{sum(p.get("folder") == name for p in ps)}</span></summary>{"".join(row(p) for p in ps if p.get("folder") == name)}</details>"""
-    unload = C._btn("Load none", "proj_load", "ui-btn cv-small", title="Nothing in particular set before Tessa", face=c.host, pid="") if cur else ""
-    return f"""<div class="cv-talks"><div class="row">{C._btn("New project", "proj_new", face=c.host)}{unload}<input class="module-select grow" placeholder="find by title or folder" oninput="cvTalkFind(this)"></div>{"".join(fold(n) for n in folders)}{"".join(row(p) for p in ps if not p.get("folder"))}{C._dim("A project holds pointers to chats, runs and views and its own notes for Tessa, not copies: removing one leaves what it pointed to.") if not ps else ""}{_removed(c, user)}</div>{C._FIND_JS}"""
+    unload = C._btn("Load none", "proj_load", "ui-btn cv-small", title="Nothing in particular loaded", face=c.host, pid="") if cur else ""
+    empty_msg = C._dim("Projects here reflect your Muninn projects (Personal under _users/<you>/projects/ and Common under _common/projects/). Click New project to create one.") if not ps else ""
+    return f"""<div class="cv-talks"><div class="row">{C._btn("New project", "proj_new", face=c.host)}{unload}<input class="module-select grow" placeholder="find by title or folder" oninput="cvTalkFind(this)"></div><div id="cv-proj-new-slot"></div>{"".join(fold(n) for n in folders)}{"".join(row(p) for p in ps if not p.get("folder"))}{empty_msg}{_removed(c, user)}</div>{C._FIND_JS}"""
 
 def _removed(c, user: str) -> str:
     gone = _projects(user, "removed")
-    row = lambda p: f"""<div class="list-row row"><span class="grow">{C._esc(p.get("title") or p["id"])}{C._dim(f"removed {C._when(p.get('removed'))}")}</span>{C._btn("Bring back", "proj_restore", "ui-btn cv-small", face=c.host, pid=p["id"])}{C._btn("Delete for good", "proj_purge", "ui-btn cv-small cv-danger", face=c.host, pid=p["id"], confirm="Delete this project for good? Its pointers and its own notes for Tessa end here and cannot be brought back. The chats, runs and views it pointed to stay.")}</div>"""
+    row = lambda p: f"""<div class="list-row row"><span class="grow">{C._esc(p.get("title") or p["id"])}{C._dim(f"removed {C._when(p.get('removed'))}")}</span>{C._btn("Bring back", "proj_restore", "ui-btn cv-small", face=c.host, pid=p["id"])}{C._btn("Delete for good", "proj_purge", "ui-btn cv-small cv-danger", face=c.host, pid=p["id"], confirm="Delete this workspace pointer for good?")}</div>"""
     return f"""<details class="cv-folder list-row"><summary class="row"><span class="grow cv-dim">Removed</span><span class="cv-dim">{len(gone)}</span></summary>{"".join(row(p) for p in gone)}</details>""" if gone else ""
 
 def _label(user: str, show: dict) -> str:
+    if show.get("mfile"): return show["mfile"].rsplit("/", 1)[-1]
     if show.get("chat"): return C._talk(user, show["chat"])["title"] if (C._talk_dir(user) / f"""{show["chat"]}.json""").exists() else "Chat"
     if show.get("run"): return (C.AV.director.runs[show["run"]].plan.get("name") or show["run"]) if show["run"] in C.AV.director.runs else "Run"
     f = C.AV.lib.get("face", show["face"]) if C.AV.lib.has("face", show.get("face", "")) else {}
     return " - ".join(x for x in (f.get("name") or show.get("face", ""), next((v.get("name") or v["id"] for v in C._views(f) if v["id"] == show.get("view")), "") if f else "") if x)
 
-def _choices(request, host: str) -> list:
-    user = C._user(request)
+def _choices(request, host: str, p: dict = None) -> list:
+    user, pr = C._user(request), _PR()
+    mfiles = []
+    if pr and p and p.get("muninn_slug") and pr.exists(p["muninn_slug"], user):
+        mfiles = [(f"mfile:{rel}", f"project file: {rel}") for rel in pr.files(p["muninn_slug"], user) if not rel.startswith("data/") and rel != "_project.json"]
     talks = sorted((json.loads(f.read_text()) for f in C._talk_dir(user).glob("*.json")), key=lambda t: t["changed"], reverse=True)
     fname = lambda fid: (C.AV.lib.get("face", fid).get("name") or fid) if C.AV.lib.has("face", fid) else fid
     runs = sorted((r for r in C.AV.director.runs.values() if not r.meta.get("parent") and (C._admin(request) or r.meta.get("owner") == user)), key=lambda r: r.meta["created"], reverse=True)[:30]
     views = [(f"""face:{f["id"]}:{v["id"]}""", f"""view: {f.get("name") or f["id"]}{" - " + (v.get("name") or v["id"]) if v["id"] else ""}""") for f in C._faces() if f["id"] != host for v in (C._views(f) or [{"id": ""}])]
-    return [("chat_new", "a new chat"), *((f"""chat:{t["id"]}""", f"""chat ({fname(t["face"])}): {t["title"]}""") for t in talks), *((f"run:{r.id}", f"""run: {r.plan.get("name") or r.id} - {C._when(r.meta["created"])} {C._about(r)[:60]}""") for r in runs), *views]
+    return [*mfiles, ("chat_new", "a new chat"), *((f"""chat:{t["id"]}""", f"""chat ({fname(t["face"])}): {t["title"]}""") for t in talks), *((f"run:{r.id}", f"""run: {r.plan.get("name") or r.id} - {C._when(r.meta["created"])} {C._about(r)[:60]}""") for r in runs), *views]
+
+def _quick_files_bar(user: str, face_id: str, p: dict) -> str:
+    pr = _PR()
+    if not (pr and p.get("muninn_slug") and pr.exists(p["muninn_slug"], user)): return ""
+    fs = [f for f in pr.files(p["muninn_slug"], user) if not f.startswith("data/") and f != "_project.json"]
+    if not fs: return C._dim("No files in this Muninn project yet (create them in Muninn, Wiki, FMS, or ask your collaborator to propose them).")
+    btns = "".join(C._btn(f, "proj_mfile_open", "ui-btn cv-small mono", face=face_id, pid=p["id"], file=f) for f in fs[:16])
+    return f"""<div class="list-row"><div class="cv-dim" style="margin-bottom:.25rem">Project files ({C._esc(p["muninn_slug"])}) - click to open in a tab:</div><div class="row" style="flex-wrap:wrap;gap:.3rem">{btns}</div></div>"""
 
 async def p_workspace(c) -> str:
-    user, p = C._user(c.request), _proj(C._user(c.request), c.tab.get("project", ""))
-    if not p: return C._dim("Pick a project on the left, or make one. Tessa (right) is here either way: the project loaded here is what it is told you are working on.")
+    user = C._user(c.request)
+    p = _proj(user, c.tab.get("project", ""), c.host)
+    if not p: return C._dim("Pick a project on the left, or make one. Your stream (right) is here either way: loading a project tells your collaborator what you are working on.")
     _ensure(user, c.host, p)
     want, at, level, node, rows = [int(x) for x in str(c.tab.get("ptab", "")).split(".") if x.isdigit()], [], p.get("tabs") or [], None, ""
     for depth in range(len(want) + 1):
@@ -189,12 +319,36 @@ async def p_workspace(c) -> str:
         if on is None: break
         at, node, level = [*at, on], level[on], level[on].get("tabs") or []
     here = ".".join(map(str, at))
-    add = f"""<form id="cv-proj-add" class="row" onsubmit="return false"><select name="what" class="module-select grow" title="What the new tab shows">{C._options(_choices(c.request, c.host), "chat_new")}</select><label title="Inside the tab shown, as a tab of its own row"><input type="checkbox" name="under" value="1"{"" if node else " disabled"}> inside this tab</label>{C._btn("Add a tab", "proj_add", face=c.host, pid=p["id"], at=here, include="#cv-proj-add")}</form>"""
-    body = await _content(c, user, p, node, here) if node else C._dim("No tab is open: pick one above, or add one.")
-    return f"""<div class="row"><b class="grow">{C._esc(p.get("title") or p["id"])}</b></div>{rows}{body}<details class="list-row" id="cv-proj-more"><summary class="cv-dim">Add a tab, and how far Tessa reaches here</summary>{add}{_reach(user, p, c.host)}</details>"""
+    opts = _choices(c.request, c.host, p)
+    default_opt = opts[0][0] if opts else "chat_new"
+    add = f"""<form id="cv-proj-add" class="row" onsubmit="return false"><select name="what" class="module-select grow" title="What the new tab shows">{C._options(opts, default_opt)}</select><label title="Inside the tab shown, as a tab of its own row"><input type="checkbox" name="under" value="1"{"" if node else " disabled"}> inside this tab</label>{C._btn("Add a tab", "proj_add", face=c.host, pid=p["id"], at=here, include="#cv-proj-add")}</form>"""
+    body = await _content(c, user, p, node, here) if node else (_quick_files_bar(user, c.host, p) or C._dim("No tab is open: pick one above, or add one."))
+    acct = _acct(c.host)
+    badges = f"""<span class="chip mono">{C._esc(p["muninn_slug"])}</span><span class="chip">{C._esc(acct)}: {C._esc(p.get("tessa") or "none")}</span>""" if p.get("muninn_slug") else ""
+    return f"""<div class="row" style="flex-wrap:wrap;gap:.35rem"><b class="grow">{C._esc(p.get("title") or p["id"])}</b>{badges}</div>{rows}{body}<details class="list-row" id="cv-proj-more"><summary class="cv-dim">Add a tab, files, and collaborator access</summary>{_quick_files_bar(user, c.host, p) if node else ""}{add}{_reach(user, p, c.host)}</details>"""
+
+def _mfile_view(user: str, face_id: str, p: dict, rel: str, here: str, editing: bool = False, note: str = "") -> str:
+    pr = _PR()
+    slug = p.get("muninn_slug") or ""
+    if not (pr and slug and pr.exists(slug, user)): return C._note("This Muninn project is no longer available.", True)
+    try: text = pr.read(slug, rel, user)
+    except Exception as e: return C._note(f"Cannot read {C._esc(rel)}: {C._esc(e)}", True)
+    can_w = pr._may(slug, user, "write", rel)
+    out_btn = C._btn("Close tab", "proj_untab", "ui-btn cv-small", face=face_id, pid=p["id"], at=here)
+    edit_btn = C._btn("Edit", "proj_mfile_edit", "ui-btn cv-small", face=face_id, pid=p["id"], file=rel, at=here) if can_w and not editing else ""
+    did = f"""cv-mfile-{C._elid(p["id"] + "-" + rel)}"""
+    if editing and can_w:
+        fid = f"{did}-f"
+        body = f"""<form id="{fid}" onsubmit="return false"><textarea name="text" class="cm-input mono" rows="20" style="width:100%">{C._esc(text)}</textarea><div class="row" style="gap:.3rem;margin-top:.3rem">{C._btn("Save", "proj_mfile_save", face=face_id, pid=p["id"], file=rel, at=here, include="#" + fid)}{C._btn("Cancel", "proj_mfile_edit", "ui-btn cv-small", face=face_id, pid=p["id"], file=rel, at=here, cancel="1")}</div></form>"""
+    else:
+        body = f"""<div class="md-body">{C.BI.md_plus_transpiler(text)}</div>""" if rel.endswith(".md") else f"""<pre class="quote-block mono pre-wrap">{C._esc(text)}</pre>"""
+    return f"""<div id="{did}"><div class="row" style="gap:.3rem;margin-bottom:.35rem"><b class="mono grow">{C._esc(rel)}</b>{edit_btn}{out_btn}</div>{C._note(note) if note else ""}{body}</div>"""
 
 async def _content(c, user: str, p: dict, node: dict, here: str) -> str:
-    sh, out = node.get("show") or {}, C._btn("Take this tab out", "proj_untab", "ui-btn cv-small", face=c.host, pid=p["id"], at=here, confirm="Take this tab (and the tabs inside it) out of the project? What it shows stays.")
+    sh = node.get("show") or {}
+    if rel := sh.get("mfile"):
+        return _mfile_view(user, c.host, p, rel, here)
+    out = C._btn("Take this tab out", "proj_untab", "ui-btn cv-small", face=c.host, pid=p["id"], at=here, confirm="Take this tab (and the tabs inside it) out of the project? What it shows stays.")
     if cid := sh.get("chat"):
         if not (C._talk_dir(user) / f"{cid}.json").exists(): return C._note("The chat this tab pointed to is no longer there.", True) + out
         t = C._talk(user, cid)
@@ -208,45 +362,108 @@ async def _content(c, user: str, p: dict, node: dict, here: str) -> str:
     return "".join(C._sec(spec.get("title", ""), C._later(f["id"], vid, "main", n, c.host)) for n, spec in enumerate(lay.get("main", []))) + out
 
 def _reach(user: str, p: dict, host: str) -> str:
-    sid, asks = _sid(_acct(host), p["id"]), _asks(user, p)
-    if not asks: return C._dim(f"""Tessa is told what this project is (its title and what to tell it) and may not reach its chats. It acts here as {sid}. How far it may reach is in the project's &#x22EF;.""")
-    return C._dim(f"Tessa acts here as {sid}:") + "".join(C._dim(f"""{C._esc(act)} {C._esc(on)}: {"yes" if ok else "no"} - {C._esc(how)}""") for on, act in asks for ok, how in [S()["why"](sid, on, act)])
+    acct, sid, asks = _acct(host), _sid(_acct(host), p["id"]), _asks(user, p)
+    mn_note = f"""Muninn mask for {acct} on {p["muninn_slug"]}: {p.get("tessa") or "none"} (owner changes this in &#x22EF; or in Muninn > Who sees what). """ if p.get("muninn_slug") else ""
+    if not asks: return C._dim(f"""{mn_note}Acts here as {sid}; chat access is set in &#x22EF;.""")
+    return C._dim(f"{mn_note}Acts here as {sid}:") + "".join(C._dim(f"""{C._esc(act)} {C._esc(on)}: {"yes" if ok else "no"} - {C._esc(how)}""") for on, act in asks for ok, how in [S()["why"](sid, on, act)])
 
 # --- Intents ---
 
 async def _h_new(request, payload, imr):
-    user, p = C._user(request), {"id": uuid.uuid4().hex[:10], "title": "New project", "tabs": []}
-    _dir(user).mkdir(parents=True, exist_ok=True)
-    _save(user, p)
-    load(user, payload["face"], p)
-    return await _open(request, imr, payload["face"], p["id"])
+    face_id, acct = payload["face"], _acct(payload["face"])
+    fid = "cv-proj-new-f"
+    pr = _PR()
+    if not pr:
+        user, p = C._user(request), {"id": uuid.uuid4().hex[:10], "title": "New project", "tabs": []}
+        _save(user, p)
+        load(user, face_id, p)
+        return await _open(request, imr, face_id, p["id"])
+    form = f"""<form id="{fid}" class="cv-form list-row" onsubmit="return false">
+        <input name="name" class="module-select" style="width:100%" placeholder="Project name (e.g. World Building)" required>
+        <input name="about" class="module-select" style="width:100%" placeholder="One-line description (optional)">
+        <div class="row"><span class="cv-dim">Space</span><select name="scope" class="module-select grow"><option value="user" selected>Personal (_users/&lt;you&gt;/projects/)</option><option value="common">Common (_common/projects/)</option></select></div>
+        <div class="row"><span class="cv-dim">{C._esc(acct)} access</span><select name="access" class="module-select grow">{C._options([(k, k) for k in REACH], "take part")}</select></div>
+        <div class="row">{C._btn("Create project", "proj_create", face=face_id, include="#" + fid)}{C._btn("Cancel", "proj_create", "ui-btn cv-small", face=face_id, cancel="1")}</div>
+    </form>"""
+    return imr.oob(form, "cv-proj-new-slot")
+
+async def _h_create(request, payload, imr):
+    if payload.get("cancel"): return imr.oob("", "cv-proj-new-slot")
+    user, face_id, acct, pr = C._user(request), payload["face"], _acct(payload["face"]), _PR()
+    name = str(payload.get("name") or "").strip()
+    if not name: return imr.oob(C._note("Project name is required.", True), "cv-msg")
+    about = str(payload.get("about") or "").strip()
+    scope = "common" if payload.get("scope") == "common" else "user"
+    level = payload.get("access") if payload.get("access") in REACH else "take part"
+    masks = {acct: dict(pr.MASK_PRESETS[level])} if pr.MASK_PRESETS.get(level) else {}
+    try:
+        ref = pr.new(name, name, about, user, masks=masks, scope=scope)
+    except Exception as e:
+        return imr.oob(C._note(f"Could not create project: {e}", True), "cv-msg")
+    p = ensure_overlay(user, ref, face_id)
+    load(user, face_id, p)
+    return await _open(request, imr, face_id, p["id"])
 
 async def _h_load(request, payload, imr):
-    user = C._user(request)
-    refused = load(user, payload["face"], _proj(user, payload.get("pid", "")))
-    imr = await _open(request, imr, payload["face"], payload.get("pid", ""))
+    user, face_id = C._user(request), payload["face"]
+    refused = load(user, face_id, _proj(user, payload.get("pid", ""), face_id))
+    imr = await _open(request, imr, face_id, payload.get("pid", ""))
     return imr.oob(C._note("; ".join(f"{act} {on}: {why}" for on, act, why in refused), True), "cv-msg") if refused else imr
 
 async def _h_meta(request, payload, imr):
-    user = C._user(request)
-    p, fid = _proj(user, payload["pid"]), f"""cv-pm-{payload["pid"]}"""
-    folders = C._option("", "(no folder)", p.get("folder", "")) + "".join(C._option(f, f, p.get("folder", "")) for f in sorted({x["folder"] for x in _projects(user) if x.get("folder")}, key=str.lower))
-    form = f"""<form id="{fid}" class="cv-form" style="width:100%" onsubmit="return false"><input name="title" class="module-select" style="width:100%" value="{C._esc(p.get("title", ""))}" title="Its title"><div class="row"><select name="folder" class="module-select grow" title="The folder it is in">{folders}</select><input name="new_folder" class="module-select grow" placeholder="or a new folder"></div><textarea name="context" class="cm-input" rows="4" style="width:100%" placeholder="What Tessa is told about this project while it is loaded (with its title)">{C._esc(p.get("context", ""))}</textarea><div class="row"><span title="How far Tessa may reach this project's chats">Tessa and its chats</span><select name="tessa" class="module-select grow">{C._options([(k, k) for k in REACH], p.get("tessa") or "none")}</select><input name="tessa_reads" type="number" min="1" style="width:5em" value="{C._esc(p.get("tessa_reads") or 6)}" title="How many of each chat's latest messages Tessa is given"></div><div class="row"><span title="When and how Tessa may work on this project">Autonomy</span><select name="access_mode" class="module-select grow">{C._options(ACCESS_MODES, p.get("access_mode") or "present_focused")}</select><span title="Project priority (1 = highest, 10 = lowest)">Prio</span><input name="priority" type="number" min="1" max="10" style="width:4em" value="{C._esc(p.get("priority") or 5)}"></div><div class="row">{C._btn("Save", "proj_meta_save", face=payload["face"], pid=p["id"], include="#" + fid)}<span class="grow"></span>{C._btn("Remove", "proj_meta_save", "ui-btn cv-small cv-danger", face=payload["face"], pid=p["id"], drop="1", confirm="Remove this project?")}{C._btn("Cancel", "proj_meta_save", "ui-btn cv-small", face=payload["face"], pid=p["id"], cancel="1")}</div></form>"""
+    user, face_id, acct = C._user(request), payload["face"], _acct(payload["face"])
+    p, fid = _proj(user, payload["pid"], face_id), f"""cv-pm-{payload["pid"]}"""
+    if not p: return imr
+    is_mn = bool(p.get("muninn_slug"))
+    is_owner = (not is_mn) or (not p.get("owner")) or (p.get("owner") == user)
+    folders = C._option("", "(no folder)", p.get("folder", "")) + "".join(C._option(f, f, p.get("folder", "")) for f in sorted({x["folder"] for x in _projects(user, face_id=face_id) if x.get("folder")}, key=str.lower))
+    lvl_opts = [(k, k) for k in REACH] + ([("custom", "custom (keep _project.json globs)")] if p.get("tessa") == "custom" else [])
+    del_lbl = "Delete project" if (is_mn and is_owner) else "Remove"
+    del_cfm = f"""Permanently delete Muninn project {p.get("title") or p["id"]} ({p["muninn_slug"]}) and all of its files?""" if (is_mn and is_owner) else "Remove this project from Collab?"
+    title_inp = f"""<input name="title" class="module-select" style="width:100%" value="{C._esc(p.get("title", ""))}" title="Project title"{" readonly" if not is_owner else ""}>"""
+    about_inp = f"""<input name="about" class="module-select" style="width:100%" value="{C._esc(p.get("about", ""))}" placeholder="One-line description (stored in Muninn _project.json)"{" readonly" if not is_owner else ""}>""" if is_mn else ""
+    form = f"""<form id="{fid}" class="cv-form" style="width:100%" onsubmit="return false">{title_inp}{about_inp}<div class="row"><select name="folder" class="module-select grow" title="Collab sidebar folder">{folders}</select><input name="new_folder" class="module-select grow" placeholder="or a new folder"></div><textarea name="context" class="cm-input" rows="3" style="width:100%" placeholder="Extra notes for {C._esc(acct)} while this project is loaded">{C._esc(p.get("context", ""))}</textarea><div class="row"><span title="Updates BOTH the Muninn user mask (if owner) and Collab chat scope">{C._esc(acct)} access</span><select name="tessa" class="module-select grow">{C._options(lvl_opts, p.get("tessa") or "none")}</select><input name="tessa_reads" type="number" min="1" style="width:5em" value="{C._esc(p.get("tessa_reads") or 6)}" title="Latest chat messages included"></div><div class="row"><span title="When and how {C._esc(acct)} may work on this project">Autonomy</span><select name="access_mode" class="module-select grow">{C._options(ACCESS_MODES, p.get("access_mode") or "present_focused")}</select><span title="Project priority (1 = highest, 10 = lowest)">Prio</span><input name="priority" type="number" min="1" max="10" style="width:4em" value="{C._esc(p.get("priority") or 5)}"></div><div class="row">{C._btn("Save", "proj_meta_save", face=face_id, pid=p["id"], include="#" + fid)}<span class="grow"></span>{C._btn(del_lbl, "proj_meta_save", "ui-btn cv-small cv-danger", face=face_id, pid=p["id"], drop="1", confirm=del_cfm)}{C._btn("Cancel", "proj_meta_save", "ui-btn cv-small", face=face_id, pid=p["id"], cancel="1")}</div></form>"""
     return imr.oob(form, f"""cv-proj-row-{p["id"]}""")
 
 async def _h_meta_save(request, payload, imr):
-    user, face_id = C._user(request), payload["face"]
-    p = _proj(user, payload["pid"])
+    user, face_id, acct, pr = C._user(request), payload["face"], _acct(payload["face"]), _PR()
+    p = _proj(user, payload["pid"], face_id)
+    if not p: return imr
+    slug = p.get("muninn_slug") or ""
+    is_owner = (not slug) or (not p.get("owner")) or (p.get("owner") == user)
     if payload.get("drop"):
-        if LOADED.get((user, face_id)) == _sid(_acct(face_id), p["id"]): load(user, face_id, {})
-        _aside(user).mkdir(exist_ok=True)
-        C.BI.write_json_atomic(_aside(user) / f"""{p["id"]}.json""", {**p, "removed": time.time()})
-        (_dir(user) / f"""{p["id"]}.json""").unlink()
+        if LOADED.get((user, face_id)) == _sid(acct, p["id"]): load(user, face_id, {})
+        if slug and pr and is_owner and pr.exists(slug, user):
+            pr.delete_project(slug, user)
+            (_dir(user) / f"""{p["id"]}.json""").unlink(missing_ok=True)
+        elif not slug:
+            _aside(user).mkdir(parents=True, exist_ok=True)
+            C.BI.write_json_atomic(_aside(user) / f"""{p["id"]}.json""", {**p, "removed": time.time()})
+            (_dir(user) / f"""{p["id"]}.json""").unlink(missing_ok=True)
+        else:
+            (_dir(user) / f"""{p["id"]}.json""").unlink(missing_ok=True)
         return await _open(request, imr, face_id, "")
     if not payload.get("cancel"):
-        _save(user, p := {**p, "title": (payload.get("title") or "").strip() or p.get("title", ""), "folder": (payload.get("new_folder") or "").strip() or payload.get("folder") or "", "context": payload.get("context", ""), "tessa": payload.get("tessa") if payload.get("tessa") in REACH else "none", "tessa_reads": int(payload.get("tessa_reads") or 6), "access_mode": payload.get("access_mode") or "present_focused", "priority": int(payload.get("priority") or 5)})
-        _reload(user, face_id, p)
-        if LOADED.get((user, face_id)) == _sid(_acct(face_id), p["id"]): imr.oob(_on(p), f"cv-stream-on-{face_id}")
+        new_title = (payload.get("title") or "").strip() or p.get("title", "")
+        new_about = payload.get("about") if "about" in payload else p.get("about", "")
+        new_lvl = payload.get("tessa") if (payload.get("tessa") in REACH or payload.get("tessa") == "custom") else "none"
+        if slug and pr and is_owner and pr.exists(slug, user):
+            pr.update_meta(slug, user, name=new_title, about=new_about)
+            if new_lvl != "custom": pr.set_mask(slug, acct, new_lvl, user)
+        updated = {
+            **p,
+            "title": new_title,
+            "about": new_about,
+            "folder": (payload.get("new_folder") or "").strip() or payload.get("folder") or "",
+            "context": payload.get("context", ""),
+            "tessa": new_lvl,
+            "tessa_reads": int(payload.get("tessa_reads") or 6),
+            "access_mode": payload.get("access_mode") or "present_focused",
+            "priority": int(payload.get("priority") or 5),
+        }
+        _save(user, updated)
+        _reload(user, face_id, updated)
+        if LOADED.get((user, face_id)) == _sid(acct, updated["id"]): imr.oob(_on(updated), f"cv-stream-on-{face_id}")
     return await C._refresh(request, imr, face_id, regions=("left", "main"))
 
 async def _h_restore(request, payload, imr):
@@ -261,9 +478,13 @@ async def _h_purge(request, payload, imr):
 
 async def _h_add(request, payload, imr):
     user, face_id = C._user(request), payload["face"]
-    p, (kind, _, ref) = _proj(user, payload["pid"]), payload.get("what", "chat_new").partition(":")
+    p = _proj(user, payload["pid"], face_id)
+    kind, _, ref = payload.get("what", "chat_new").partition(":")
     if kind == "chat_new": kind, ref = "chat", C._talk_new(user, "chat")["id"]
-    show = {"chat": ref} if kind == "chat" else {"run": ref} if kind == "run" else {"face": ref.partition(":")[0], "view": ref.partition(":")[2]}
+    if kind == "mfile": show = {"mfile": ref}
+    elif kind == "chat": show = {"chat": ref}
+    elif kind == "run": show = {"run": ref}
+    else: show = {"face": ref.partition(":")[0], "view": ref.partition(":")[2]}
     at = [int(x) for x in str(payload.get("at", "")).split(".") if x.isdigit()]
     base, level = at if payload.get("under") else at[:-1], p.setdefault("tabs", [])
     for n in base: level = level[n].setdefault("tabs", [])
@@ -272,9 +493,36 @@ async def _h_add(request, payload, imr):
     _reload(user, face_id, p)
     return await _open(request, imr, face_id, p["id"], ".".join(map(str, [*base, len(level) - 1])))
 
+async def _h_mfile_open(request, payload, imr):
+    """Opens a Muninn project file as a tab (reusing existing tab if already open)."""
+    user, face_id, rel = C._user(request), payload["face"], payload["file"]
+    p = _proj(user, payload["pid"], face_id)
+    tabs = p.setdefault("tabs", [])
+    idx = next((i for i, tb in enumerate(tabs) if (tb.get("show") or {}).get("mfile") == rel), None)
+    if idx is None:
+        tabs.append({"name": rel.rsplit("/", 1)[-1], "show": {"mfile": rel}})
+        idx = len(tabs) - 1
+        _save(user, p)
+    return await _open(request, imr, face_id, p["id"], str(idx))
+
+async def _h_mfile_edit(request, payload, imr):
+    user, face_id, rel = C._user(request), payload["face"], payload["file"]
+    p = _proj(user, payload["pid"], face_id)
+    did = f"""cv-mfile-{C._elid(p["id"] + "-" + rel)}"""
+    return imr.oob(_mfile_view(user, face_id, p, rel, payload.get("at", ""), editing=not payload.get("cancel")), did, swap="outerHTML")
+
+async def _h_mfile_save(request, payload, imr):
+    user, face_id, rel = C._user(request), payload["face"], payload["file"]
+    p, pr = _proj(user, payload["pid"], face_id), _PR()
+    res = pr.save(p["muninn_slug"], rel, str(payload.get("text") or "").replace("\r\n", "\n"), user)
+    note = "Saved." if res.get("done") == "written" else "Proposed for owner approval."
+    did = f"""cv-mfile-{C._elid(p["id"] + "-" + rel)}"""
+    return imr.oob(_mfile_view(user, face_id, p, rel, payload.get("at", ""), editing=False, note=note), did, swap="outerHTML")
+
 async def _h_untab(request, payload, imr):
     user, face_id = C._user(request), payload["face"]
-    p, at = _proj(user, payload["pid"]), [int(x) for x in str(payload.get("at", "")).split(".") if x.isdigit()]
+    p = _proj(user, payload["pid"], face_id)
+    at = [int(x) for x in str(payload.get("at", "")).split(".") if x.isdigit()]
     level = p.get("tabs") or []
     for n in at[:-1]: level = level[n].get("tabs") or []
     if at and at[-1] < len(level): level.pop(at[-1])

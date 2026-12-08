@@ -554,25 +554,7 @@ async def _h_review_project(request, payload, imr):
             res = PR.answer_new(payload["pid"], accept, user)
             msg = f"""Project {res["slug"]}: {res["done"]}."""
             if accept:
-                slug = res["slug"]
-                scope = res.get("scope") or ("common" if slug.startswith("common/") else "user")
-                meta = PR._meta(slug, user)
-                pid_c = f"mn-{_elid(slug)}"
-                existing = COLLAB._projects(user)
-                if not any(p.get("muninn_slug") == slug or p.get("id") == pid_c for p in existing):
-                    COLLAB._dir(user).mkdir(parents=True, exist_ok=True)
-                    COLLAB._save(user, {
-                        "id": pid_c,
-                        "title": meta.get("name") or slug.split("/")[-1],
-                        "folder": "Common" if scope == "common" else "",
-                        "muninn_slug": slug,
-                        "context": f"""Muninn project ref: {slug} ({scope}). Read OVERVIEW.md / PLAN.md / LOG.md via project_* tools before editing; propose changes for owner approval.""",
-                        "tessa": "take part",
-                        "tessa_reads": 6,
-                        "access_mode": "present_focused",
-                        "priority": 5,
-                        "tabs": [],
-                    })
+                COLLAB.ensure_overlay(user, res["slug"], payload.get("face") or "")
         else:
             res = PR.answer(payload["slug"], payload["pid"], accept, user)
             msg = f"""Project {payload["slug"]} proposal: {res["done"]}."""
