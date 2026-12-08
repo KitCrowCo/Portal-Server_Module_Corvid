@@ -178,13 +178,24 @@ def _unreached(offers: list) -> str:
     return (_dim(f"""Still being asked: {_esc(", ".join(asked))}""") if asked else "") + (_dim(f"""Not answering now: {_esc(", ".join(down))}""") if down else "") + "".join(_note(o["error"], True) for o in offers if o["error"] and not o.get("down"))
 
 def _all_roles() -> dict:
-    out = {}
+    out = {
+        "judge": {
+            "needs": ["decide"],
+            "facts": {},
+            "abouts": ["Decision / System One router (ingress pre-router & voice awareness)"],
+            "builtin": True,
+        }
+    }
     for pl in AV.lib.list("pipeline"):
+        is_shipped = AV.lib.origin("pipeline", pl["id"]) == "shipped"
         for r, need in (pl.get("roles") or {}).items():
-            o = out.setdefault(r, {"needs": [], "facts": {}, "abouts": []})
+            o = out.setdefault(r, {"needs": [], "facts": {}, "abouts": [], "builtin": False})
+            if is_shipped:
+                o["builtin"] = True
             o["needs"] += [c for c in need.get("needs") or [] if c not in o["needs"]]
             o["facts"].update(need.get("facts") or {})
-            if need.get("about") and need["about"] not in o["abouts"]: o["abouts"].append(need["about"])
+            if need.get("about") and need["about"] not in o["abouts"]:
+                o["abouts"].append(need["about"])
     return {r: {**o, "about": " / ".join(o["abouts"])} for r, o in out.items()}
 def _profile(pid: str) -> dict: return AV.lib.get("bindings", pid) if AV.lib.has("bindings", pid) else {"id": pid, "roles": {}}
 def _no_pipelines() -> str: return _note(f"""The library holds no pipelines. The shipped ones belong in {AV.lib.shipped[0] / "pipeline"}.""", True)

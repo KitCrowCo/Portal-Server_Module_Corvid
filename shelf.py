@@ -110,7 +110,14 @@ async def p_bindings(c) -> str:
     one = lambda r, need: role_form(r, need, offers, c.spec["profile"])
     about = C._dim(f"""Nothing has to be set here. A role is only the name a pipeline gives one of its needs ("main" is whoever answers in a conversation). A role with no lines is placed when work starts, over everything that can do it: what fits as things stand, one already running first, then the faster as measured. Lines here (profile {C._esc(c.spec["profile"])}) are optional defaults that narrow that choice, in order of preference: the first whose case holds and which fits is used. "Used" says in which case a line applies: always, or when one of the role's facts (listed beside the role) compares with a value.""")
     none = "" if any(o["assets"] for o in offers) else C._note("No connection answers yet, so there is nothing to choose from. Add one under Machines, or see why it does not answer.", True)
-    return f"""{about}{C._unreached(offers)}{none}<form id="cv-bind-f" onsubmit="return false">{"".join(one(r, need) for r, need in roles.items())}<div class="row"><span class="grow"></span>{C._btn("Save", "bindings_save", face=c.face["id"], profile=c.spec["profile"], include="#cv-bind-f")}</div></form>"""
+    core_order = ("main", "judge", "eyes", "helper", "library", "voice", "ear")
+    builtins = [(r, need) for r, need in sorted(roles.items(), key=lambda kv: (core_order.index(kv[0]) if kv[0] in core_order else 99, kv[0])) if need.get("builtin")]
+    custom = [(r, need) for r, need in sorted(roles.items()) if not need.get("builtin")]
+    sections = ""
+    if builtins: sections += '<div class="cv-sec"><b>Built-in system roles</b>' + "".join(one(r, need) for r, need in builtins) + "</div>"
+    if custom: sections += '<div class="cv-sec" style="margin-top:1.25rem; border-top:0.125rem solid var(--border); padding-top:0.75rem;"><b>Custom pipeline roles</b>' + "".join(one(r, need) for r, need in custom) + "</div>"
+    return f"""{about}{C._unreached(offers)}{none}<form id="cv-bind-f" onsubmit="return false">{sections}<div class="row"><span class="grow"></span>{C._btn("Save", "bindings_save", face=c.face["id"], profile=c.spec["profile"], include="#cv-bind-f")}</div></form>"""
+
 
 async def _h_bindings_save(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin changes this profile.", True), "cv-msg")

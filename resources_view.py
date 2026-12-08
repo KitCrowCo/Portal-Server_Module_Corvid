@@ -164,7 +164,9 @@ def _p(gid: str) -> dict: return C.AV.lib.get("provider", gid)
 async def p_models(c) -> str:
     R, admin = C.AV.resources, C._admin(c.request)
     if not R.groups(): await R.sync()
-    machines, ms, names = [g for g in R.groups() if g["kind"] in ("machine", "server")], R.models(), {g["id"]: g["name"] for g in R.groups()}
+    machines = [g for g in R.groups() if g["kind"] in ("machine", "server")]
+    ms = [m for m in R.models() if not any(str(cp.get("name", "")).startswith("pool~") for cp in m.get("copies") or [])]
+    names = {g["id"]: g["name"] for g in R.groups()}
     does, kinds_of = {}, {g["id"]: g["kind"] for g in R.groups()}
     for o in C._offers_now():
         for a in o["assets"]: does.setdefault(a["name"], set()).update(a.get("capabilities") or [])
