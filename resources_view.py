@@ -112,7 +112,7 @@ async def p_resources(c) -> str:
         clear = C._btn("&#x2715; results", "res_forget", "ui-btn cv-small", face=c.face["id"], grp=gid, confirm=f"""Clear the test results of {g["name"]}?""") if admin else ""
         return f"""<tr><td><b>{C._esc(g["name"])}</b></td><td>{_fig(cpu.get("threads"))}</td><td>{_fig(cpu.get("cpu_mb_s_all"), "MB/s")}</td><td>{_fig(ram.get("total_gb"), "GB")}{_gpus(parts)}</td><td>{_busy(ram, "mem_gb_s", "GB/s")}</td><td>{_fig(figs.get(f"{gid}/storage/models", {}).get("disk_read_gb_s"), "GB/s")}</td><td>{_fig(link.get("to_mb_s"), "MB/s")} / {_fig(link.get("from_mb_s"), "MB/s")}{" | " + _fig(link.get("rtt_ms"), "ms") if link.get("rtt_ms") else ""}</td><td class="cv-dim">{store}</td><td>{test}{clear}</td></tr>{_reached(g["name"], parts)}"""
     head = """<tr><th>machine</th><th>threads</th><th>processor (hashing)</th><th>memory</th><th>memory rate (copy)</th><th>disk read (models)</th><th>path from / to this portal | round trip</th><th>storage free / total</th><th></th></tr>"""
-    ms = R.models()
+    ms = [m for m in R.models() if not any(str(cp.get("name", "")).startswith("pool~") for cp in m.get("copies") or [])]
     def speed(m, g):
         here = figs.get(f"""{m["id"]}@{g["id"]}""", {})
         f, mem = here.get("decode_tps"), here.get("ram_gb_loaded")
@@ -214,7 +214,8 @@ async def _h_copy(request, payload, imr):
         except C.PROV.ProviderError as e: t["notes"].append(f"stopped: {e}")
         t["running"] = False
     _spawn(go())
-    return await C._refresh(request, imr, payload["face"], C._note(f"""{"Moving" if payload.get("move") else "Copying"} {C._esc(name)}: this page follows it."""))
+    C._changed(imr, "models", "resources")
+    return imr.oob("", "cv-modal").oob(C._note(f"""{"Moving" if payload.get("move") else "Copying"} {C._esc(name)}: this section follows it."""), "cv-msg")
 
 async def _h_bring(request, payload, imr):
     R, names = C.AV.resources, {g["id"]: g["name"] for g in C.AV.resources.groups()}
@@ -333,7 +334,9 @@ async def _h_remove(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin removes models.", True), "cv-msg")
     try: got = await C.AV.resources.remove(payload["mid"], _p(payload["grp"]), payload["name"], bool(payload.get("last")))
     except C.PROV.ProviderError as e: got = {"removed": False, "why": str(e)}
-    return await C._refresh(request, imr, payload["face"], C._note(f"""Removed: {got["freed_gb"]} GB freed.""" if got["removed"] else f"""Not removed: {got["why"]}""", not got["removed"]))
+    C._recheck()
+    C._changed(imr, "models", "resources", "fits", "needs", "settings")
+    return imr.oob(C._note(f"""Removed: {got["freed_gb"]} GB freed.""" if got["removed"] else f"""Not removed: {got["why"]}""", not got["removed"]), "cv-msg")
 
 async def _h_pull(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin brings models onto a server.", True), "cv-msg")
@@ -345,13 +348,16 @@ async def _h_pull(request, payload, imr):
         except C.PROV.ProviderError as e: t["notes"].append(f"stopped: {e}")
         t["running"] = False
     _spawn(go())
-    return await C._refresh(request, imr, payload["face"], C._note(f"Pulling {C._esc(name)}: this page follows it."))
+    C._changed(imr, "models", "resources")
+    return imr.oob(C._note(f"Pulling {C._esc(name)}: this section follows it."), "cv-msg")
 
 async def _h_sync(request, payload, imr):
     C.PROV.forget()
+    C._recheck()
     got = await C.AV.resources.sync()
     bad = [f"""{r["group"]}: {r["error"]}""" for r in got if r.get("error")]
-    return await C._refresh(request, imr, payload["face"], C._note("Read again." + (" Not reached: " + "; ".join(bad) if bad else ""), bool(bad)))
+    C._changed(imr, "models", "resources", "fits", "needs", "settings")
+    return imr.oob(C._note("Read again." + (" Not reached: " + "; ".join(bad) if bad else ""), bool(bad)), "cv-msg")
 
 def _models_on(p: dict) -> list:
     return [(cp["name"], m["id"]) for m in C.AV.resources.models() for cp in m["copies"] if cp["grp"] == p["id"] and "chat" in m["facts"].get("capabilities", []) and not cp["location"]]
@@ -366,18 +372,20 @@ async def _run(p: dict, among: list = None, models: bool = True, system: bool = 
 
 async def _h_tests_clear(request, payload, imr):
     for k in [k for k, t in TESTS.items() if not t["running"]]: TESTS.pop(k)
-    return await C._refresh(request, imr, payload["face"])
+    return C._changed(imr, "models", "resources")
 
 async def _h_forget(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin clears test results.", True), "cv-msg")
     n = C.AV.resources.forget(payload.get("grp") or "")
-    return await C._refresh(request, imr, payload["face"], C._note(f"""Cleared {n} test figure(s){" of " + C._esc(payload["grp"]) if payload.get("grp") else ""}."""))
+    C._changed(imr, "resources")
+    return imr.oob(C._note(f"""Cleared {n} test figure(s){" of " + C._esc(payload["grp"]) if payload.get("grp") else ""}."""), "cv-msg")
 
 async def _h_test(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin starts tests.", True), "cv-msg")
     p = C.AV.lib.get("provider", payload["pid"])
     _spawn(_run(p, models=payload.get("part") != "system", system=payload.get("part") != "models"))
-    return await C._refresh(request, imr, payload["face"], C._note(f"""Testing {C._esc(p.get("name") or p["id"])}: this page follows it."""))
+    C._changed(imr, "resources")
+    return imr.oob(C._note(f"""Testing {C._esc(p.get("name") or p["id"])}: this section follows it."""), "cv-msg")
 
 async def _h_test_all(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin starts tests.", True), "cv-msg")
@@ -390,7 +398,8 @@ async def _h_test_all(request, payload, imr):
         await C.AV.resources.sync()
         for p in ps: await (_run(p, [q["id"] for q in ps], bool(payload.get("models"))) if ids else _run(p, models=payload.get("part") != "system", system=payload.get("part") != "models"))
     _spawn(go())
-    return await C._refresh(request, imr, payload["face"], C._note(f"""Testing {len(ps)} machine(s) one after another: this page follows it."""))
+    C._changed(imr, "resources")
+    return imr.oob(C._note(f"""Testing {len(ps)} machine(s) one after another: this section follows it."""), "cv-msg")
 
 # --- Downloads ---
 
@@ -460,4 +469,6 @@ async def _h_naming(request, payload, imr):
     if not isinstance(rules, dict): return imr.oob(C._note("Not saved: expected JSON object.", True), "cv-msg")
     if bad := [k for k in rules if k not in C.AV.resources.naming()]: return imr.oob(C._note(f"""Not saved: unknown keys {", ".join(bad)}.""", True), "cv-msg")
     C.AV.resources.set_naming(rules)
-    return await C._refresh(request, imr, payload["face"], C._note("Naming rules saved."))
+    C._changed(imr, "models")
+    return imr.oob(C._note("Naming rules saved."), "cv-msg")
+

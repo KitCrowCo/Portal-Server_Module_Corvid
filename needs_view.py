@@ -48,12 +48,12 @@ def default_chip(got: dict, key: str = "") -> str:
 
 # --- Panel ---
 
-SECTIONS = ["Yours", "Yours, in place of a built-in", "Built in"]   # the order the table shows them in: what the owner made first
-SECTION_ABOUT = {"Yours": "pipelines made on this portal (your data folder)", "Yours, in place of a built-in": "a copy in your data folder with a built-in's id: it is used instead of the built-in, which may have changed since; Use the built-in brings it back (yours is kept as an earlier version)", "Built in": "shipped with Aviary and the modules"}
+SECTIONS = ["Built in", "Yours, in place of a built-in", "Yours"]   # built-in system pipelines first, then overrides, then custom
+SECTION_ABOUT = {"Built in": "shipped with Aviary and the modules (system defaults)", "Yours, in place of a built-in": "a copy in your data folder with a built-in's id: it is used instead of the built-in, which may have changed since; Use the built-in brings it back (yours is kept as an earlier version)", "Yours": "custom pipelines made on this portal (your data folder)"}
 
 def _section(pl: dict) -> str:
-    if C.AV.lib.origin("pipeline", pl["id"]) != "mine": return SECTIONS[2]
-    return SECTIONS[1] if any((root / "pipeline" / f"""{pl["id"]}.json""").exists() for root in C.AV.lib.shipped) else SECTIONS[0]
+    if C.AV.lib.origin("pipeline", pl["id"]) != "mine": return SECTIONS[0]
+    return SECTIONS[1] if any((root / "pipeline" / f"""{pl["id"]}.json""").exists() for root in C.AV.lib.shipped) else SECTIONS[2]
 
 async def p_needs(c) -> str:
     """Every pipeline's needs and what would do each now, grouped as the library groups pipelines."""
@@ -72,7 +72,7 @@ async def p_needs(c) -> str:
     for (pl, r, need), g in zip(rows, got):
         if _section(pl) != section:
             section, group = _section(pl), None
-            body += f"""<tr><td colspan="5" style="padding-top:0.9em;border-bottom:var(--border-thick) solid var(--accent);font-size:1.05em"><b>{C._esc(section)}</b> <span class="cv-dim">{C._esc(SECTION_ABOUT[section])}</span></td></tr>"""
+            body += f"""<tr><td colspan="5" style="padding:0.75rem 0.5rem 0.45rem;border-top:0.18rem solid var(--accent);border-bottom:var(--border-thick) solid var(--border);background:var(--bg_panel);font-size:1.05rem"><b>{C._esc(section)}</b> <span class="cv-dim">{C._esc(SECTION_ABOUT[section])}</span></td></tr>"""
         if pl.get("group", "") != group:
             group = pl.get("group", "")
             body += f"""<tr><th colspan="5">{C._esc(group or "other")}</th></tr>"""
@@ -94,4 +94,6 @@ async def _h_edit(request, payload, imr):
 async def _h_again(request, payload, imr):
     C.PROV.forget()
     C._recheck()   # what every machine offers, and every placement ("place:"), asked again now
-    return await C._refresh(request, imr, payload["face"])
+    C._changed(imr, "needs", "bindings")
+    return imr.oob(C._note("Checking placement again..."), "cv-msg")
+

@@ -61,13 +61,15 @@ async def _h_provider_save(request, payload, imr):
     if not isinstance(mb, dict) or not all(isinstance(v, dict) for v in mb.values()): return imr.oob(C._note('Request defaults per model: a JSON object of model name or pattern -> request fields, e.g. {"qwen3.5": {"options": {"num_gpu": 0}}}', True), "cv-msg")
     C.AV.lib.save("provider", {**{k: v for k, v in old.items() if k not in ("modified", "by", "speaks", "model_body", "read_timeout_s")}, "id": old.get("id") or C._slug(payload["name"]), "name": payload["name"].strip(), "url": C.PROV.address(payload["url"]), "key": key, **({"speaks": payload["speaks"]} if payload.get("speaks") else {}), **({"model_body": mb} if mb else {}), **({"read_timeout_s": float(wait)} if wait not in (None, "") else {})}, by=C._user(request))
     C._recheck()
-    return await C._refresh(request, imr, payload["face"], C._note(f"""Saved {payload["name"]}."""))
+    C._changed(imr, "providers", "machines", "models", "needs", "guide")
+    return imr.oob("", "cv-prov-form").oob(C._note(f"""Saved {payload["name"]}."""), "cv-msg")
 
 async def _h_provider_del(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin changes providers.", True), "cv-msg")
     C.AV.lib.remove("provider", payload["id"])
     C.AV.seen.drop(payload["id"] + ":")
-    return await C._refresh(request, imr, payload["face"], C._note("Removed."))
+    C._changed(imr, "providers", "machines", "models", "needs", "guide")
+    return imr.oob(C._note("Removed."), "cv-msg")
 
 def _cand_value(choices: list, cand: dict) -> str:
     """The option that is this candidate: its provider and asset, or the asset alone when it names no provider."""
@@ -131,7 +133,8 @@ async def _h_bindings_save(request, payload, imr):
             i += 1
     C.AV.lib.save("bindings", {**{k: v for k, v in old.items() if k not in ("modified", "by")}, "roles": {r: cs for r, cs in new.items() if cs}}, by=C._user(request))
     C._recheck()   # every need placed again with the new defaults
-    return await C._refresh(request, imr, payload["face"], C._note("Saved. Work started from now on uses it; the version before is kept."))
+    C._changed(imr, "needs", "bindings")
+    return imr.oob("", "cv-need-edit").oob(C._note("Saved. Work started from now on uses it; the version before is kept."), "cv-msg")
 
 _WHO = [("nobody", "nobody"), ("admins", "portal admins only"), ("everyone", "everyone who can open Corvid")]
 
@@ -145,7 +148,8 @@ async def _h_limits_save(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin sets the limits.", True), "cv-msg")
     pol = C.AV.policy()
     C.AV.lib.save("policy", {**{k: v for k, v in pol.items() if k not in ("modified", "by", "id")}, "id": "aviary", **{k: json.loads(payload[k]) if payload[k].startswith("[") else payload[k] for k in C._LIMITS if payload.get(k)}}, by=C._user(request))
-    return await C._refresh(request, imr, payload["face"], C._note("Saved. It holds for runs started from now on."))
+    C._changed(imr, "limits")
+    return imr.oob(C._note("Saved. It holds for runs started from now on."), "cv-msg")
 
 async def p_guide(c) -> str:
     """What is still missing before anything can run, in the order to do it."""
@@ -213,7 +217,11 @@ def _kind_fields(k: dict, obj: dict = None) -> list:
 
 async def p_library(c) -> str:
     def info(kind, o): return " | ".join(x for x in (o["id"], C.AV.status(kind, o["id"]), f"""{len(C.AV.lib.versions(kind, o["id"]))} earlier versions""" if C.AV.lib.versions(kind, o["id"]) else "", str(o.get("objective") or o.get("about") or "")[:120]) if x)
-    def rows(kind): return "".join(f"""<div class="list-row row"><b>{C._esc(o.get("name") or o["id"])}</b><span class="chip">{C.AV.lib.origin(kind, o["id"])}</span><span class="cv-dim grow">{C._esc(info(kind, o))}</span>{C._btn("Open", "lib_open", face=c.face["id"], kind=kind, id=o["id"])}</div>""" for o in C.AV.lib.list(kind))
+    def _rm_btn(kind, o):
+        if not (C._admin(c.request) and C.AV.lib.origin(kind, o["id"]) == "mine"): return ""
+        shipped = any((r / kind / f"""{o["id"]}.json""").exists() for r in C.AV.lib.shipped)
+        return C._btn("Reset" if shipped else "Delete", "lib_remove", "ui-btn cv-small cv-danger", face=c.face["id"], kind=kind, id=o["id"], confirm=f"""Remove your copy of {o["id"]}? (Kept in history; {"shipped version returns" if shipped else "removed from library"}.)""")
+    def rows(kind): return "".join(f"""<div class="list-row row"><b>{C._esc(o.get("name") or o["id"])}</b><span class="chip">{C.AV.lib.origin(kind, o["id"])}</span><span class="cv-dim grow">{C._esc(info(kind, o))}</span>{C._btn("Open", "lib_open", "ui-btn cv-small", face=c.face["id"], kind=kind, id=o["id"])}{_rm_btn(kind, o)}</div>""" for o in C.AV.lib.list(kind))
     kinds = "".join(f"""<details{" open" if len(c.spec["kinds"]) <= 3 else ""}><summary class="cv-dim"><b>{C._esc(_kind(k).get("name") or k)}</b> ({len(C.AV.lib.list(k))})</summary>{C._dim(C._esc(_kind(k).get("about", "")))}{rows(k) or C._dim("none yet")}<div class="row"><span class="grow"></span>{C._btn("New", "lib_open", face=c.face["id"], kind=k, id="")}</div></details>""" for k in c.spec["kinds"])
     return f"""{C._dim("What Corvid and Aviary keep, one object each. Shipped objects come with the software and are never changed; saving one makes it yours, and removing yours brings the shipped one back. Every save keeps the version before it.")}{kinds}<div id="cv-lib-edit"></div>"""
 
@@ -248,14 +256,18 @@ async def _h_lib_save(request, payload, imr):
     if _kind(payload["kind"]).get("owned"): obj = {**obj, "owner": C._user(request), "may": C._may(request)}   # a kind that acts by itself (a schedule) acts as whoever saved it last, with the limits that person has
     C.AV.lib.save(payload["kind"], obj, by=C._user(request))
     C._recheck()
-    return await C._refresh(request, imr, payload["face"], C._note(f"""Saved {payload["kind"]} {obj["id"]}."""))
+    C._changed(imr, "library", "needs", "bindings", "settings", "tessa:core_kv")
+    return imr.oob("", "cv-lib-edit").oob(C._note(f"""Saved {payload["kind"]} {obj["id"]}."""), "cv-msg")
 
 async def _h_lib_remove(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin changes the library.", True), "cv-msg")
     C.AV.lib.remove(payload["kind"], payload["id"])
-    return await C._refresh(request, imr, payload["face"], C._note("Removed (kept as an earlier version)."))
+    C._recheck()
+    C._changed(imr, "library", "needs", "bindings", "settings", "tessa:core_kv")
+    return imr.oob("", "cv-lib-edit").oob(C._note("Removed (kept as an earlier version)."), "cv-msg")
 
 def init(c):
     global C
     C = c
     C.IM.scripts.update({"corvid_" + fn.__name__[3:]: [fn] for fn in (_h_bindings_save, _h_help, _h_lib_open, _h_lib_remove, _h_lib_save, _h_limits_save, _h_provider_check, _h_provider_del, _h_provider_form, _h_provider_save)})
+

@@ -9,12 +9,23 @@ _HIDDEN_HISTORY: dict = {}   # cid -> cutoff timestamp (Clear history hides fini
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({"corvid_collab_clear_history": [_h_clear_history]})
+    C.IM.scripts.update({"corvid_collab_clear_history": [_h_clear_history], "corvid_collab_purge_history": [_h_purge_history]})
 
 async def _h_clear_history(request, payload, imr):
     cid = str(payload.get("cid") or "")
     if cid: _HIDDEN_HISTORY[cid] = time.time()
-    return await C._refresh(request, imr, payload["face"], C._note("Cleared finished task history from this view."))
+    C._changed(imr, "tessa:tasks")
+    return imr.oob(C._note("Cleared finished task history from this view."), "cv-msg")
+
+async def _h_purge_history(request, payload, imr):
+    cid, user, n = str(payload.get("cid") or ""), C._user(request), 0
+    for r in list(C.AV.director.runs.values()):
+        if r.meta.get("state") not in C.LIVE and r.meta.get("started_by") and (r.meta.get("notify_cid") == cid or (C._admin(request) and r.meta.get("owner") == user)) and r.plan.get("id") != "executive_tick":
+            try: C.AV.director.remove(r.id); n += 1
+            except Exception: pass
+    if cid: _HIDDEN_HISTORY.pop(cid, None)
+    C._changed(imr, "tessa:tasks", "runs")
+    return imr.oob(C._note(f"Deleted {n} finished task run(s) from disk."), "cv-msg")
 
 # --- Reading ---
 
@@ -140,6 +151,8 @@ async def p_collab_tasks(c) -> str:
     live_body = "".join(row(r) for r in live) or C._dim("No active background tasks.")
     live_box = f"""<details id="cv-collab-live"{" open" if live else ""}><summary class="row">{live_head}<span class="grow cv-dim">{" - " + C._esc(", ".join((r.meta.get("label") or r.meta.get("tool") or r.id)[:28] for r in live[:3])) if live else " - idle"}</span></summary>{exec_line}{live_body}</details>"""
 
-    clear_btn = C._btn("Clear history", "collab_clear_history", "ui-btn cv-small", face=c.face["id"], cid=cid) if recent else ""
-    hist_box = f"""<details id="cv-collab-hist" style="margin-top:.3rem"><summary class="row"><span class="cv-dim grow">History ({len(recent)})</span>{clear_btn}</summary>{"".join(row(r) for r in recent) or C._dim("History is empty.")}</details>"""
+    clear_btn = C._btn("Hide", "collab_clear_history", "ui-btn cv-small", face=c.face["id"], cid=cid, title="Hide finished tasks from this list (keeps run folders)") if recent else ""
+    del_btn = C._btn("Delete finished", "collab_purge_history", "ui-btn cv-small cv-danger", face=c.face["id"], cid=cid, confirm="Permanently delete all finished task run folders for this stream from disk?") if recent else ""
+    hist_box = f"""<details id="cv-collab-hist" style="margin-top:.3rem"><summary class="row"><span class="cv-dim grow">History ({len(recent)})</span>{clear_btn}{del_btn}</summary>{"".join(row(r) for r in recent) or C._dim("History is empty.")}</details>"""
     return f"""<div {C.BESIDE["status_view"]._again(c, 3 if live else 15)}>{live_box}{hist_box}</div>"""
+

@@ -1,17 +1,12 @@
 {
  "name": "How its turns run (operations)",
- "about": "Not who it is: how each turn is run on the machines. Values are starting points and bounds; the rest is decided when each turn runs. They hold for its stream.",
+ "about": "Not who it is: how each turn is run on the machines. Values are starting points and bounds; the rest is decided by the optimizer when each turn runs. They hold for its stream.",
  "purpose": "AI operations",
  "areas": [
   {
    "id": "run",
    "title": "Each turn",
    "items": [
-    {
-     "key": "think",
-     "at": "input.think",
-     "from_param": true
-    },
     {
      "key": "effort",
      "at": "input.effort",
@@ -21,9 +16,30 @@
      "key": "num_ctx",
      "at": "input.num_ctx",
      "from_param": true
+    },
+    {
+     "key": "decision_method",
+     "at": "input.decision_method",
+     "from_param": true
+    },
+    {
+     "key": "decision_model",
+     "label": "Decision / Pre-Router model",
+     "at": "input.decision_model",
+     "type": "pick",
+     "source": "decide",
+     "empty": "Auto (cluster default judge binding if set)",
+     "about": "Fast System One / decide model (e.g. Kev-9B on N3) used to route incoming turns without stalling Tessa's main model."
     }
    ],
    "tuning": [
+    {
+     "key": "think",
+     "label": "Thinking on primary Interaction stream",
+     "at": "input.think",
+     "from_param": true,
+     "about": "Default off for fast conversational replies on Slot 1. Parallel task & reasoning branches always run with thinking on."
+    },
     {
      "key": "at_once",
      "at": "input.at_once",

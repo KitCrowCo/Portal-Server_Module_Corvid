@@ -9,7 +9,7 @@ LEVEL = "system"   # where a morning note is placed until another level is picke
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({f"corvid_day_{n}": [fn] for n, fn in (("new", _h_new), ("undo", _h_undo))})
+    C.IM.scripts.update({f"corvid_day_{n}": [fn] for n, fn in (("new", _h_new), ("undo", _h_undo), ("reset", _h_reset))})
 
 # --- Stream ---
 def _path(acct: str): return C.BESIDE["collab_view"].path(f"stream-{acct}")
@@ -58,7 +58,7 @@ def _body(request, acct: str, note: str = "", bad: bool = False) -> str:
     days, now = t.get("days") or [], len(C.BESIDE["collab_view"].today(t))
     rows = "".join(f"""<tr><td class="mono">{C._esc(d["at"])}</td><td>{d.get("count", "")}</td><td class="mono">{C._esc(d.get("morning") or "")}</td><td>{C._esc(d.get("by") or "")}</td></tr>""" for d in reversed(days[-10:])) or """<tr><td colspan="4" class="cv-dim">no new day yet: a turn is given the whole stream (up to the identity's recall)</td></tr>"""
     lvs = "".join(f"""<option value="{C._esc(k)}"{" selected" if k == LEVEL else ""}>{C._esc(k)}</option>""" for k in C.ENV["tools"]["aviary"].steps.LEVELS)
-    ctl = f"""<form id="cv-day-f" onsubmit="return false"><textarea name="note" rows="4" class="module-select" style="width:100%" placeholder="morning note (optional): what the day before leaves for today. Saved to the library and placed in the stream's blocks in place of the last one"></textarea><div class="row"><label>placed at <select name="level" class="module-select">{lvs}</select></label><span class="grow"></span>{C._btn("Start a new day", "day_new", acct=acct, include="#cv-day-f", confirm="Start a new day? Learning examples are gathered first; nothing is deleted.")}{C._btn("Undo the last new day", "day_undo", acct=acct) if days else ""}</div></form>""" if C._admin(request) else ""
+    ctl = f"""<form id="cv-day-f" onsubmit="return false"><textarea name="note" rows="4" class="module-select" style="width:100%" placeholder="morning note (optional): what the day before leaves for today. Saved to the library and placed in the stream's blocks in place of the last one"></textarea><div class="row"><label>placed at <select name="level" class="module-select">{lvs}</select></label><span class="grow"></span>{C._btn("Start a new day", "day_new", acct=acct, include="#cv-day-f", confirm="Start a new day? Learning examples are gathered first; nothing is deleted.")}{C._btn("Undo the last new day", "day_undo", acct=acct) if days else ""}{C._btn("Reset stream (delete all)", "day_reset", "ui-btn cv-danger", acct=acct, confirm="Permanently delete ALL messages and day markers in this stream? This cannot be undone.") if t.get("messages") else ""}</div></form>""" if C._admin(request) else ""
     head = f"""Since the day began: {now} of {len(t["messages"])} messages in the stream. A turn is given only these (and of these, the latest as many as the stream panel's recall_last says, when it says); the rest stay in the stream."""
     return f"""{C._dim(head)}{C._note(note, bad) if note else ""}{ctl}<table class="cv-tbl"><tr><th>new day at</th><th>messages the day before</th><th>morning note</th><th>by</th></tr>{rows}</table>{C._dim("Start a new day when no answer is being written: a turn under way saves the stream as it read it, and the new day would be lost (start it again). Not built yet: the night step that distils the day into memory and trains the adapter before calling this (service corvid.stream_new_day).")}"""
 
@@ -69,8 +69,23 @@ async def _h_new(request, payload, imr):
     g = r.get("gathered") or {}
     learned = g.get("note") or f"""{g.get("added", 0)} example(s) added"""
     said = r["note"] or f"""A new day: {r["before"]} message(s) are now the day before. Learning: {learned}."""
+    C._changed(imr, "tessa:core_kv", "tessa:status")
     return imr.oob(_body(request, payload["acct"], said, bool(r["note"])), "cv-day")
 
 async def _h_undo(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin undoes a new day.", True), "cv-msg")
+    C._changed(imr, "tessa:core_kv", "tessa:status")
     return imr.oob(_body(request, payload["acct"], undo(payload["acct"])), "cv-day")
+
+async def _h_reset(request, payload, imr):
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin resets a stream.", True), "cv-msg")
+    acct = payload["acct"]
+    t = _load(acct)
+    n = len(t.get("messages") or [])
+    cleaned = {k: v for k, v in t.items() if k not in ("day_after", "days")}
+    cleaned["messages"] = []
+    _save(acct, cleaned)
+    if cleaned.get("id"): await C._shown_everywhere(cleaned, C._user(request))
+    C._changed(imr, "tessa:core_kv", "tessa:status")
+    return imr.oob(_body(request, acct, f"Stream reset: deleted {n} message(s)."), "cv-day")
+

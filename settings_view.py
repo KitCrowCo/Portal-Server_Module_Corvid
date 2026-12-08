@@ -26,7 +26,9 @@ def _get(ctx, at: str):
     store, _, k = at.partition(".")
     if store == "speech": return M().speech(ctx.conv, ctx.t).get(k)
     if store == "pin": return C._cand_v(p) if (p := (ctx.t.get("pins") or {}).get(k)) else ""
-    if store == "input": return (ctx.t.get("inputs") or {}).get(k, (_param(ctx, k) or {}).get("default", ""))
+    if store == "input":
+        default_v = False if (k == "think" and C.COLLAB.is_stream(ctx.t["id"])) else (_param(ctx, k) or {}).get("default", "")
+        return (ctx.t.get("inputs") or {}).get(k, default_v)
     if store == "window": return C.COLLAB.window(ctx.t, ctx.user).get(k)
     if store == "identity": return C._identity(ctx.conv).get(k)
     return C._pipe(ctx.conv, ctx.t)
@@ -86,13 +88,15 @@ async def cat_voice_places(ctx, it) -> list:
     v = ctx.vals.get("voice") or ""
     return [{"value": f"""{r["pid"]}|{r["asset"]}""", "label": r["where"], "says": r["fresh"]} for r in M().voice_rows(ctx.request) if r["id"] == v]
 
-def _role_cat(ctx, needs: list, pools: bool = True) -> list:
-    return [{"value": v, "label": label} for v, label in C._choices(C._mine(ctx.request, C._offers_now()), {"needs": needs}, "", pools)[1:]]
+def _role_cat(ctx, needs: list, pools: bool = True, all_offers: bool = False) -> list:
+    offs = C._offers_now() if (all_offers and C._admin(ctx.request)) else C._mine(ctx.request, C._offers_now())
+    return [{"value": v, "label": label} for v, label in C._choices(offs, {"needs": needs}, "", pools)[1:]]
 
 async def cat_recognizers(ctx, it) -> list: return _role_cat(ctx, ["speech_to_text"])
 async def cat_models(ctx, it) -> list:
     pl = C.AV.lib.get("pipeline", C._pipe(ctx.conv, ctx.t))
-    return _role_cat(ctx, ((pl.get("roles") or {}).get(it.get("role", "main")) or {}).get("needs") or ["chat"])
+    is_ident = str(it.get("at") or "").startswith("identity.")
+    return _role_cat(ctx, ((pl.get("roles") or {}).get(it.get("role", "main")) or {}).get("needs") or ["chat"], all_offers=is_ident)
 async def cat_pipelines(ctx, it) -> list: return [{"value": p, "label": C.AV.lib.get("pipeline", p).get("name") or p, "says": C.AV.lib.get("pipeline", p).get("about", "")[:160]} for p in ctx.conv.get("pipelines") or [ctx.conv["pipeline"]] if C.AV.lib.has("pipeline", p)]
 async def cat_languages(ctx, it) -> list:
     got = (await M()._heard_info(ctx.face, ctx.user, ctx.conv["hear"], "ears", "stt_languages", C._pins(ctx.conv, ctx.t))).get("languages", []) if ctx.conv.get("hear") else []
@@ -109,12 +113,13 @@ def _offered(cap: str) -> list: return sorted({x["name"] for o in C._offers_now(
 async def cat_knowledge(ctx, it) -> list: return [{"value": n, "label": n} for n in _offered("knowledge_query")]
 async def cat_loras(ctx, it) -> list: return [{"value": n, "label": n} for n in _offered("lora")]
 async def cat_eyes(ctx, it) -> list: return _role_cat(ctx, ["vision"])
+async def cat_decide(ctx, it) -> list: return _role_cat(ctx, ["decide"])
 async def cat_users(ctx, it) -> list:
     sc = C.ENV["services"]["scope"]
     return [{"value": a, "label": a, "says": "the engine's own AI user" if a == C.BESIDE["reach_view"].R().PRIMARY else ""} for a in sorted(sc["accounts"]()) if "/" not in a and not sc["admin"](a)]   # an AI acts through an account of its own, never a primary user's
 async def cat_modes(ctx, it) -> list: return [{"value": m["id"], "label": m.get("name") or m["id"], "says": m.get("about", "")[:200]} for m in C.AV.lib.list("mode")]
 
-CATALOGUES = {"knowledge": cat_knowledge, "loras": cat_loras, "eyes": cat_eyes, "users": cat_users, "modes": cat_modes, "voices": cat_voices, "voice_places": cat_voice_places, "recognizers": cat_recognizers, "models": cat_models, "pipelines": cat_pipelines, "languages": cat_languages, "wake_words": cat_wake_words, "wake_recognizers": cat_wake_recognizers, "attend": cat_attend, "accounts": cat_accounts}
+CATALOGUES = {"knowledge": cat_knowledge, "loras": cat_loras, "eyes": cat_eyes, "decide": cat_decide, "users": cat_users, "modes": cat_modes, "voices": cat_voices, "voice_places": cat_voice_places, "recognizers": cat_recognizers, "models": cat_models, "pipelines": cat_pipelines, "languages": cat_languages, "wake_words": cat_wake_words, "wake_recognizers": cat_wake_recognizers, "attend": cat_attend, "accounts": cat_accounts}
 
 def _ids(entries: list) -> set: return {x["value"] for e in entries for x in [e, *(e.get("variants") or [])]}
 
@@ -250,6 +255,7 @@ async def _h_set(request, payload, imr):
         ctx = await _ctx(request, C.AV.lib.get("face", payload["face"]), C._talk(C._user(request), payload["cid"]), payload.get("set", ""))
         raw = {k: v for k, v in {**dict(ctx.vals.get(key) or {}), str(payload["lang"]).strip().lower(): raw}.items() if v}
     said, refused = await _apply(request, payload, [(key, raw)])
+    if not refused: C._changed(imr, "tessa:core_kv", "tessa:status")
     return await _redraw(request, payload, imr, "; ".join(refused or said), bool(refused))
 
 async def _h_filter(request, payload, imr):
@@ -261,4 +267,6 @@ async def _h_json(request, payload, imr):
     except json.JSONDecodeError as e: return await _redraw(request, payload, imr, f"Not JSON: {e}", True)
     if not isinstance(got, dict): return await _redraw(request, payload, imr, "Expected one object of key: value.", True)
     said, refused = await _apply(request, payload, list(got.items()))
+    C._changed(imr, "tessa:core_kv", "tessa:status")
     return await _redraw(request, payload, imr, " ".join(x for x in ("Applied." if not refused else f"""Applied except: {"; ".join(refused)}""", "; ".join(said)) if x), bool(refused))
+

@@ -38,7 +38,8 @@ async def p_usage(c) -> str:
 async def _h_measure_rebuild(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin reads the store again.", True), "cv-msg")
     n = C.AV.measure.rebuild()
-    return await C._refresh(request, imr, payload["face"], C._note(f"Read {n} runs again from their folders."))
+    C._changed(imr, "chart", "usage")
+    return imr.oob(C._note(f"Read {n} runs again from their folders."), "cv-msg")
 
 NOW_EVERY_S = 3
 
@@ -60,7 +61,7 @@ async def now_html(request, face_id: str) -> str:
     got, total = await asyncio.gather(*(one(p) for p in provs if not p.get("speaks"))), {"n": 0, "tps": 0.0}
     for p, st, err in got:
         for j in (st or {}).get("requests") or []:
-            if j.get("adapter") != "remote" and j["capability"] != "warm": total["n"], total["tps"] = total["n"] + 1, total["tps"] + float(j.get("live_tps") or (j.get("timings") or {}).get("tps") or 0)
+            if j.get("adapter") != "remote": total["n"], total["tps"] = total["n"] + 1, total["tps"] + float(j.get("live_tps") or (j.get("timings") or {}).get("tps") or 0)
     out += C._dim(f"""All machines together: {total["n"]} request(s) working here and there, about {round(total["tps"])} t/s (requests a machine sent on to another are counted where they run).""")
     for p, st, err in got:
         name = C._esc(p.get("name") or p["id"])
@@ -68,7 +69,7 @@ async def now_html(request, face_id: str) -> str:
             out += f"""<div class="cv-machine"><b>{name}</b> {C._note(err, True)}</div>"""
             continue
         m = st.get("memory") or {}
-        mine = [j for j in st.get("requests") or [] if j["capability"] != "warm" and j.get("adapter") != "remote"]
+        mine = [j for j in st.get("requests") or [] if j.get("adapter") != "remote"]
         held = ", ".join(f"""{C._esc(s["name"])} {s.get("rss_gb") or 0:.1f} GB""" for s in st.get("services") or [] if s.get("pid"))
         recent = " | ".join(f"""{C._esc(str(d.get("model") or d.get("kind")))} {d.get("seconds")} s {C._esc(d.get("outcome") or "")}""" for d in list(st.get("recent") or [])[-4:])
         mem = f"""{m.get("ram_avail_gb", "?")} of {m.get("ram_total_gb", "?")} GB free""" + (f""" | GPU {m["gpu_used_gb"]} GB used""" if m.get("gpu_used_gb") else "") + (f""" | load {m["load1"]}""" if m.get("load1") is not None else "") + (f""" | {m["temp_c"]} C""" if m.get("temp_c") else "") if m else ""
@@ -131,9 +132,10 @@ async def p_fits(c) -> str:
         if p.get("speaks") and (C.PROV.translator(p["speaks"]).get("assets") or {}).get("models") is False:
             out += f"""<div class="cv-machine"><b>{C._esc(pname)}</b> <span class="cv-dim">{len(o["assets"])} file(s) of its own - not models</span></div>"""
             continue
-        rows = "".join(f"""<tr><td class="mono">{C._esc(a["name"])}{f' <span class="chip cv-mid" title="its program is installed and off">{C._esc(a["standby"])} off</span>' if a.get("standby") else ""}</td><td class="cv-dim">{C._esc(", ".join(a.get("capabilities") or [])[:90])}</td><td>{_size(a.get("size"))}</td><td class="cv-dim">{C._esc(", ".join(q.get("name") or q["id"] for q in pools if C.AV.access.holds(q, p["id"], a["name"])))}</td></tr>""" for a in o["assets"])
+        own_assets = [a for a in o["assets"] if a.get("format") != "pool" and not str(a.get("name", "")).startswith("pool~")]
+        rows = "".join(f"""<tr><td class="mono">{C._esc(a["name"])}{f' <span class="chip cv-mid" title="its program is installed and off">{C._esc(a["standby"])} off</span>' if a.get("standby") else ""}</td><td class="cv-dim">{C._esc(", ".join(a.get("capabilities") or [])[:90])}</td><td>{_size(a.get("size"))}</td><td class="cv-dim">{C._esc(", ".join(q.get("name") or q["id"] for q in pools if C.AV.access.holds(q, p["id"], a["name"])))}</td></tr>""" for a in own_assets)
         ask = "" if p.get("speaks") else C._btn("What fits here", "fits_ask", face=c.face["id"], pid=p["id"], title="Calculates on the portal how each model fits this machine from one live /node snapshot (VRAM/RAM split, Colibri NVMe streaming, active holders). Nothing is started.")
-        out += f"""<details class="cv-machine"{" open" if len(o["assets"]) <= 12 else ""}><summary><b>{C._esc(pname)}</b> <span class="cv-dim">{len(o["assets"])} offered</span></summary><div class="row"><span class="grow"></span>{ask}</div><div id="cv-fits-{C._esc(p["id"])}"></div><table class="cv-tbl"><tr><th>asset</th><th>does</th><th>size</th><th>in pools</th></tr>{rows}</table></details>"""
+        out += f"""<details class="cv-machine"{" open" if len(own_assets) <= 12 else ""}><summary><b>{C._esc(pname)}</b> <span class="cv-dim">{len(own_assets)} offered</span></summary><div class="row"><span class="grow"></span>{ask}</div><div id="cv-fits-{C._esc(p["id"])}"></div><table class="cv-tbl"><tr><th>asset</th><th>does</th><th>size</th><th>in pools</th></tr>{rows}</table></details>"""
     return f"""{C._dim("Everything the machines offer that is open to you: the pool work is placed from. Fit is calculated on the portal from each machine's live /node facts and model headers.")}{out or C._dim("no provider yet")}"""
 
 def _weighed(need: dict) -> str:
@@ -171,3 +173,4 @@ def init(c):
     global C
     C = c
     C.IM.scripts.update({"corvid_measure_rebuild": [_h_measure_rebuild], "corvid_fits_ask": [_h_fits_ask], "corvid_fits_apply": [_h_fits_apply]})
+

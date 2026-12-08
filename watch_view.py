@@ -110,7 +110,7 @@ async def p_watch(c) -> str:
     top = next((r for r in runs if r.id == SEL.get(me)), runs[0])
     live = any(r.meta["state"] in C.LIVE for r in _tree(top))
     view, region, n = c.key.split(":")[0], c.key.split(":")[1].split(".")[0], c.key.split(".")[1]
-    poll = f"""hx-get="{C._P}/panel?face={quote(c.face["id"])}&amp;view={quote(view)}&amp;region={region}&amp;n={n}&amp;host={quote(c.host)}" hx-trigger="every {POLL_S}s" hx-swap="outerHTML" """ if live else ""
+    poll = f"""hx-get="{C._P}/panel?face={quote(c.face["id"])}&amp;view={quote(view)}&amp;region={region}&amp;n={n}&amp;host={quote(c.host)}&amp;bare=1" hx-trigger="every {POLL_S}s" hx-swap="outerHTML" """ if live else ""
     opts = "".join(_run_option(r, r is top) for r in runs)
     pick = f"""<select class="module-select grow" name="rid" hx-post="/im/in" hx-vals='{json.dumps({"type": "corvid_watch_run", "face": c.face["id"], "key": c.key})}' hx-trigger="change" hx-swap="none">{opts}</select>"""
     err = f"""<div class="cv-bad pre-wrap">{C._esc(top.meta["error"])}</div>""" if top.meta.get("error") else ""
@@ -120,8 +120,9 @@ async def p_watch(c) -> str:
 
 async def _h_run(request, payload, imr):
     SEL[(C._user(request), payload["face"], payload["key"])] = payload.get("rid", "")
-    return await C._refresh(request, imr, payload["face"])
+    return C._changed(imr, "watch")
 
 async def _h_pick(request, payload, imr):
     PICK[(C._user(request), payload["face"], payload["key"], int(payload["n"]))] = payload.get("pick", "")
-    return await C._refresh(request, imr, payload["face"])
+    return C._changed(imr, "watch")
+

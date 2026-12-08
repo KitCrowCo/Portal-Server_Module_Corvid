@@ -45,6 +45,8 @@ def _btn(label: str, t: str, cls: str = "ui-btn", title: str = "", **kw) -> str:
 def _dim(text: str) -> str: return f"""<div class="cv-dim">{text}</div>""" if text else ""
 def _tags(*tags, get: str) -> str: return f"""data-tags="{_esc(" ".join(tags))}" hx-get="{get}" hx-trigger="cv-refresh" hx-swap="outerHTML" """
 def _changed(imr, *tags): return imr.oob(f"""<script>window.cvChanged && cvChanged({json.dumps(list(tags))})</script>""", "cv-sig")
+async def _push_changed(user: str, *tags):
+    if user and tags and ENV.get("push_to_client"): await ENV["push_to_client"](user, {"t": "trigger", "event": "cv-changed", "detail": {"tags": list(tags)}})
 def _note_oob(text: str, bad: bool = True) -> str: return f"""<div id="cv-msg" hx-swap-oob="innerHTML">{_note(text, bad)}</div>"""
 def _note(text: str, bad: bool = False) -> str: return f"""<div class="{"cv-err" if bad else "cv-note"}">{_esc(text)}</div>"""
 def _shown(v) -> str: return "" if v is None else v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
@@ -117,7 +119,8 @@ def _cm(face_id: str):
 def _guest(host: dict, tab: dict) -> tuple:
     fid, _, vid = (tab.get("embed") or "").partition(":")
     return (AV.lib.get("face", fid), vid) if fid in [f["id"] for f in _embeds(host)] else (None, "")
-def _cands(role: str, profiles: list) -> list: return ROLES.candidates(AV.lib, role, [x for x in profiles if AV.lib.has("bindings", x)])
+def _profiles(src) -> list: return [x for x in (src.get("profiles", []) if isinstance(src, dict) else (src or [])) if AV.lib.has("bindings", x)]
+def _cands(role: str, profiles: list) -> list: return ROLES.candidates(AV.lib, role, _profiles(profiles))
 
 def _group(fields: list):
     g = BI.SettingsGroup("form", "", fields, "")
@@ -146,7 +149,17 @@ def _choices(offers: list, need: dict, empty: str, pools: bool = True) -> list:
     fits = lambda a: all(c in a.get("capabilities", []) for c in need.get("needs") or [])
     routed = {re.sub(r"[^A-Za-z0-9_-]", "_", q["id"])[:40] for q in AV.lib.list("provider")}
     have = [(o["p"], a["name"], a.get("standby", ""), a.get("fits", "yes")) for o in offers for a in o["assets"] if fits(a) and a.get("format") != "pool" and not str(a["name"]).startswith("pool~") and not (a.get("adapter") == "remote" and a["name"].split("/", 1)[0] in routed)]
-    sets = ([(_POOL + "|*", "anything that fits now (any machine, any model that can)")] if have else []) + [(_POOL + "|" + p["id"], f"""any of the pool {p.get("name") or p["id"]}""") for p in AV.lib.list("pool") if any(AV.access.holds(p, q["id"], n) for q, n, *_ in have)] if pools else []
+    def _pool_holds(p, pid, name):
+        if AV.access.holds(p, pid, name): return True
+        return any(m.split("|", 1)[0] in ("*", pid) and m.split("|", 1)[-1] == name for m in (p.get("members") or []))
+    pool_opts = []
+    if pools:
+        if have: pool_opts.append((_POOL + "|*", "anything that fits now (any machine, any model that can)"))
+        for p in sorted(AV.lib.list("pool"), key=lambda x: (x.get("name") or x["id"]).lower()):
+            matched = sum(1 for q, n, *_ in have if _pool_holds(p, q["id"], n))
+            suffix = f" ({matched} ready)" if matched else " (no matching member answering now)"
+            pool_opts.append((_POOL + "|" + p["id"], f"""pool: {p.get("name") or p["id"]}{suffix}"""))
+    sets = pool_opts
     empty += "" if have else f"""  -  no machine offers {" + ".join(need.get("needs") or ["it"])} now (its program off or not installed, or no model files where it looks)"""
     lab = lambda n: (lambda v: f"""{v["base"]}{" " + v["variant"] if v.get("variant") else ""}""" if v.get("base") else n)((AV.resources.naming().get("names") or {}).get(n) or {})
     return [("", empty)] + [(p["id"] + "|" + n, lab(n) + "  -  " + (p.get("name") or p["id"]) + (f"  (its program {off} is off: turned on when used)" if off else "") + ({"owner": "  (offered by the owner's choice)", "unknown": "  (fit not known)", "no": "  (does not fit by its header)"}.get(ok, ""))) for p, n, off, ok in have] + sets
@@ -402,10 +415,11 @@ async def _h_run_start(request, payload, imr):
     if _free_code(pl) and not payload.get("sure"): return _refused(imr, "Not started: confirm you have looked at the code.")
     try:
         given, pins = await _run_given(request, payload, pl, face)
-        rid = await AV.start(pl, given, owner=_user(request), profiles=face.get("profiles", []), pins=pins, priority=1 if payload.get("first") else 0, may=_may(request))
+        rid = await AV.start(pl, given, owner=_user(request), profiles=_profiles(face), pins=pins, priority=1 if payload.get("first") else 0, may=_may(request))
     except ValueError as e: return _refused(imr, f"Not started: {e}")
     DRAFTS.pop((_user(request), face["id"], pl["id"]), None)
-    return await _refresh(request, imr, face["id"], _note(f"Started as {rid}."))
+    _changed(imr, "runs", "tessa:tasks", "tessa:status")
+    return imr.oob(_note(f"Started as {rid}."), "cv-msg")
 
 DRAFTS: dict = {}
 
@@ -435,29 +449,32 @@ async def _h_run_amend(request, payload, imr):
         redo = AV.director.amend(old.id, {k: v for k, v in given.items() if k in (pl.get("params") or {})}, pl)
     except (ValueError, BI.SettingsError) as e: return _refused(imr, f"Not changed: {e}")
     await AV.go(old.id)
-    return await _refresh(request, imr, payload["face"], _note(f"""{old.id} goes on; done again: {", ".join(redo) or "nothing"}."""))
+    _changed(imr, "runs", "tessa:tasks", "tessa:status")
+    return imr.oob("", "cv-modal").oob(_note(f"""{old.id} goes on; done again: {", ".join(redo) or "nothing"}."""), "cv-msg")
 
 async def _h_run_again(request, payload, imr):
     old = _run(request, payload["id"])
     pl = AV.lib.get("pipeline", old.plan["id"]) if old.plan.get("id") and AV.lib.has("pipeline", old.plan["id"]) else old.plan
     if _free_code(pl) and "python" not in _may(request): return imr.oob(_note("Not started: Python code not allowed.", True), "cv-msg")
-    try: rid = await AV.start(pl, {k: old.data[k] for k in (pl.get("params") or {}) if k in old.data}, owner=_user(request), profiles=old.meta.get("profiles", []), pins=old.meta.get("pins", {}), may=_may(request), case=old.meta.get("case"))
+    try: rid = await AV.start(pl, {k: old.data[k] for k in (pl.get("params") or {}) if k in old.data}, owner=_user(request), profiles=_profiles(old.meta.get("profiles", [])), pins=old.meta.get("pins", {}), may=_may(request), case=old.meta.get("case"))
     except ValueError as e: return imr.oob(_note(f"Not started: {e}", True), "cv-msg")
-    return await _refresh(request, imr, payload["face"], _note(f"Started again as {rid}."))
+    _changed(imr, "runs", "tessa:tasks", "tessa:status")
+    return imr.oob(_note(f"Started again as {rid}."), "cv-msg")
 
 async def _h_run_go(request, payload, imr):
     await AV.go(_run(request, payload["id"]).id)
-    return await _refresh(request, imr, payload["face"])
+    return _changed(imr, "runs", "tessa:tasks", "tessa:status")
 
 async def _h_run_stop(request, payload, imr):
     AV.director.stop(_run(request, payload["id"]).id, now=bool(payload.get("now")))
-    return await _refresh(request, imr, payload["face"], _note("Stopping now." if payload.get("now") else "Stopping."))
+    _changed(imr, "runs", "tessa:tasks", "tessa:status")
+    return imr.oob(_note("Stopping now." if payload.get("now") else "Stopping."), "cv-msg")
 
 async def _h_run_remove(request, payload, imr):
     for rid in (payload.get("ids") or payload["id"]).split(","):
         try: AV.director.remove(_run(request, rid).id)
         except (ValueError, KeyError) as e: return imr.oob(_note(str(e), True), "cv-msg")
-    return await _refresh(request, imr, payload["face"])
+    return _changed(imr, "runs", "tessa:tasks", "tessa:status")
 
 def _step_states(r) -> dict:
     v, have = r.view(), set(r.data)
@@ -524,7 +541,8 @@ async def _h_review(request, payload, imr):
     shadow = AV.space(payload["space"])[1]
     if payload["action"] == "diff": return imr.oob(_esc(shadow.diff(payload["path"])), payload["diff_target"])
     shadow.accept(payload["path"], force=bool(payload.get("force"))) if payload["action"] == "accept" else shadow.reject(payload["path"])
-    return await _refresh(request, imr, payload["face"], _note(f"""{payload["path"]}: {payload["action"]}ed."""))
+    _changed(imr, "review", "approvals")
+    return imr.oob(_note(f"""{payload["path"]}: {payload["action"]}ed."""), "cv-msg")
 
 async def _h_review_project(request, payload, imr):
     from tools.muninn import projects as PR
@@ -536,7 +554,8 @@ async def _h_review_project(request, payload, imr):
         else:
             res = PR.answer(payload["slug"], payload["pid"], accept, user)
             msg = f"""Project {payload["slug"]} proposal: {res["done"]}."""
-        return await _refresh(request, imr, payload["face"], _note(msg))
+        _changed(imr, "review", "approvals", "projects")
+        return imr.oob(_note(msg), "cv-msg")
     except Exception as e:
         return imr.oob(_note(str(e), True), "cv-msg")
 
@@ -750,7 +769,7 @@ def _take(user: str, t: dict, mine: dict) -> str:
     if len(t["messages"]) == 1: t["title"] = mine["content"][:50]
     _talk_save(user, {**t, "changed": time.time()})
     shown = f"""<span id="cv-talk-title-{cid}" hx-swap-oob="innerHTML">{_esc(t["title"])}</span><div id="cm-msgs-{cid}" hx-swap-oob="innerHTML">{_msgs_html(t, user)}</div>""" if len(t["messages"]) == 1 else cm.append_message_html(cid, mine, viewer_name=user)
-    return shown + cm.working_html(cid, _stop_vals(cid))
+    return shown + ("" if COLLAB.is_stream(cid) else cm.working_html(cid, _stop_vals(cid)))
 
 def _chat_note(cid: str, html_: str) -> str: return f"""<div id="cm-msgs-{cid}" hx-swap-oob="beforeend"><div class="cv-note">{html_}</div></div>"""
 async def _shown_everywhere(t: dict, user: str): await WS.send_personal_message(f"""<div id="cm-msgs-{t["id"]}" hx-swap-oob="innerHTML">{_msgs_html(t, user)}</div>""", user)
@@ -764,7 +783,7 @@ async def _again(request, imr, t: dict, i: int):
     _talk_save(user, {**t, "changed": time.time()})
     await _shown_everywhere(t, user)
     imr.oob(_msgs_html(t, user), "cm-msgs-" + cid)
-    imr.raw(_cm(t["face"]).working_html(cid, _stop_vals(cid)))
+    if not COLLAB.is_stream(cid): imr.raw(_cm(t["face"]).working_html(cid, _stop_vals(cid)))
     _spawn(_turn(user, t, None, _may(request)))
     return imr
 
@@ -795,7 +814,8 @@ def _think_sent(v):
 
 def _think_now(spec: dict, t: dict):
     params = AV.lib.get("pipeline", _pipe(spec, t)).get("params") or {} if AV.lib.has("pipeline", _pipe(spec, t)) else {}
-    return bool(t.get("inputs", {}).get("think", _base(spec, t).get("think", params["think"].get("default")))) if "think" in params else None
+    default_t = False if COLLAB.is_stream(t["id"]) else params.get("think", {}).get("default")
+    return bool(t.get("inputs", {}).get("think", _base(spec, t).get("think", default_t))) if "think" in params else None
 
 def _turn_inputs(spec: dict, t: dict, user: str, think: bool = None) -> dict:
     params, last = AV.lib.get("pipeline", _pipe(spec, t)).get("params") or {}, t["messages"][-1] if t["messages"] else {}
@@ -841,6 +861,7 @@ def _on_run_state(r, state: str):
     key = (user, cid)
     if (old := _NOTIFY_TIMERS.get(key)) and not old.done(): old.cancel()
     _NOTIFY_TIMERS[key] = _spawn(_flush_notify(user, cid))
+    _spawn(_push_changed(user, "tessa:tasks", "tessa:status", "approvals", "runs"))
 
 async def _flush_notify(user: str, cid: str):
     """Debounces for NOTIFY_DEBOUNCE_S, waits for any active stream turn (unless a higher-priority task interrupts), drains all stacked completions into one update, and starts a response turn."""
@@ -890,13 +911,14 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False):
         seen[ev["type"]] += ev["text"]
         if sp and ev["type"] == "text": sp.feed(ev["text"])
         if time.time() - seen["sent"] > 0.12: seen["sent"] = time.time(); asyncio.ensure_future(push(cm.stream_content_html(cid, MEDIA.plain(seen["text"]), "" if is_stream else seen["thinking"][-2000:])))
+    if is_stream and think is None and "think" not in (t.get("inputs") or {}): think = False
     inputs = _turn_inputs(spec, t, user, think)
-    try: rid = await AV.start(_pipe(spec, t), inputs, owner=user, profiles=face.get("profiles", []), pins=_pins(spec, t), priority=2 if t.get("focus") else 0, watch=watch, may=may, case=face.get("case"), notify_cid=cid)
+    try: rid = await AV.start(_pipe(spec, t), inputs, owner=user, profiles=_profiles(face), pins=_pins(spec, t), priority=2 if t.get("focus") else 0, watch=watch, may=may, case=face.get("case"), notify_cid=cid)
     except (ValueError, KeyError) as e:
         if sp: sp.cancel()
         t["messages"].append(note := _msg("system", f"No answer: {e}"))
         _talk_save(user, {**t, "changed": time.time()})
-        return await push(cm.append_message_html(cid, note, viewer_name=user) + cm.working_hide_html(cid))
+        return await push(cm.append_message_html(cid, note, viewer_name=user) + ("" if is_stream else cm.working_hide_html(cid)))
     _talk_save(user, {**t, "pending": rid, "changed": time.time()})
     state, r, mid = await AV.director.wait(rid), AV.director.runs[rid], uuid.uuid4().hex[:8]
     acts = [{"icon": "&#x2699;", "title": "The run behind this", "vals": {"type": "corvid_run_view", "id": rid, "lvl": 1, "branch": IM.branch_id}}, {"icon": "&#x21BA;", "title": "Answer again", "vals": {"type": "corvid_msg_retry", "id": mid, "lvl": 1, "branch": IM.branch_id}}, *([{"icon": "&#x1F4C4;", "title": "Save as a Word file", "vals": {"type": "corvid_msg_docx", "id": mid, "lvl": 1, "branch": IM.branch_id}}] if _office() else [])]
@@ -907,7 +929,8 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False):
         await push(cm.render_message(asked, is_me=True, can_edit=True, can_delete=True).replace("<div ", """<div hx-swap-oob="outerHTML" """, 1))
     t["messages"].append({**out, **COLLAB.answer_tags(t), "id": mid})
     _talk_save(user, {**t, "pending": "", "changed": time.time()})
-    await push(cm.append_message_html(cid, t["messages"][-1], viewer_name=user) + cm.stream_clear_html(cid) + cm.working_hide_html(cid) + (f"""<div id="cv-run-view" hx-swap-oob="innerHTML">{_run_view(r)}</div>""" if state != "done" else ""))
+    await push(cm.append_message_html(cid, t["messages"][-1], viewer_name=user) + cm.stream_clear_html(cid) + ("" if is_stream else cm.working_hide_html(cid)) + (f"""<div id="cv-run-view" hx-swap-oob="innerHTML">{_run_view(r)}</div>""" if state != "done" else ""))
+    _spawn(_push_changed(user, "tessa:tasks", "tessa:status", "approvals", "tessa:day"))
     if sp and state == "done": _spawn(MEDIA.spoken(user, t, mid, sp, _shown(r.data.get(spec.get("answer", "text")))))
     elif sp: sp.cancel()
 
@@ -957,8 +980,54 @@ def _tabs(state: dict) -> dict:
 SLOW_S = 0.5
 INLINE = {"conversation"}
 
+PANEL_TAGS = {
+    "models": ("models", "resources"),
+    "resources": ("resources", "models"),
+    "fits": ("fits", "models"),
+    "needs": ("needs", "bindings"),
+    "bindings": ("bindings", "needs"),
+    "guide": ("guide", "needs", "providers"),
+    "providers": ("providers", "machines", "models"),
+    "machines": ("machines", "providers"),
+    "loading": ("machines", "loading"),
+    "limits": ("limits",),
+    "library": ("library", "needs", "bindings"),
+    "runs": ("runs", "tessa:tasks"),
+    "progress": ("runs",),
+    "review": ("review", "approvals"),
+    "tessa_controls": ("tessa:status", "tessa:tasks"),
+    "tessa_identity_build": ("tessa:core_kv", "tessa:status", "tessa:day"),
+    "collab_tasks": ("tessa:tasks", "tessa:status"),
+    "trace": ("tessa:tasks",),
+    "day": ("tessa:day", "tessa:status", "tessa:core_kv"),
+    "settings": ("settings",),
+    "spread": ("pools",),
+    "watch": ("watch", "runs"),
+    "chart": ("chart",),
+    "usage": ("usage",),
+    "prompts": ("prompts",),
+    "prompt": ("prompts",),
+    "make": ("prompts",),
+    "projects": ("projects",),
+    "report": ("report",),
+}
+
+def _panel_url(face_id: str, vid: str, region: str, n: int, host: str) -> str:
+    return f"""{_P}/panel?face={quote(face_id)}&amp;view={quote(vid)}&amp;region={region}&amp;n={n}&amp;host={quote(host)}&amp;bare=1"""
+
+def _panel_tags(spec: dict) -> list:
+    p = spec.get("panel", "")
+    tags = [f"panel:{p}", *PANEL_TAGS.get(p, ())]
+    if p == "settings" and spec.get("set"): tags.append(f"""settings:{spec["set"]}""")
+    return list(dict.fromkeys(tags))
+
+def _panel_box(face_id: str, vid: str, region: str, n: int, host: str, spec: dict, inner: str) -> str:
+    if spec.get("panel") in ("conversation", "stream", "workspace"): return inner
+    url = _panel_url(face_id, vid, region, n, host)
+    return f"""<div class="cv-panel" data-tags="{_esc(" ".join(_panel_tags(spec)))}" hx-get="{url}" hx-trigger="cv-refresh" hx-swap="innerHTML">{inner}</div>"""
+
 def _later(face_id: str, vid: str, region: str, n: int, host: str) -> str:
-    return f"""<div hx-get="{_P}/panel?face={quote(face_id)}&amp;view={quote(vid)}&amp;region={region}&amp;n={n}&amp;host={quote(host)}" hx-trigger="load" hx-swap="outerHTML"><span class="cv-dim">&#x23F3; being asked ...</span></div>"""
+    return f"""<div hx-get="{_panel_url(face_id, vid, region, n, host)}" hx-trigger="load" hx-swap="outerHTML"><span class="cv-dim">&#x23F3; being asked ...</span></div>"""
 
 async def _panel(c) -> str:
     t0 = time.perf_counter()
@@ -980,7 +1049,7 @@ async def _region(request, state: dict, region: str, msg: str = "") -> str:
     face = guest if guest and (region == "main" or guest.get("under")) else host
     lay = _layout(face, {"view": gview} if face is guest else tab)
     vid = lay["id"] if _views(face) else ""
-    parts = [(spec, await _panel(SimpleNamespace(request=request, face=face, spec=spec, key=f"{vid}:{region}.{n}", tab=tab, host=host["id"])) if spec["panel"] in INLINE or spec.get("inline") else _later(face["id"], vid, region, n, host["id"])) for n, spec in enumerate(lay.get(region, []))]
+    parts = [(spec, _panel_box(face["id"], vid, region, n, host["id"], spec, await _panel(SimpleNamespace(request=request, face=face, spec=spec, key=f"{vid}:{region}.{n}", tab=tab, host=host["id"])) if spec["panel"] in INLINE or spec.get("inline") else _later(face["id"], vid, region, n, host["id"]))) for n, spec in enumerate(lay.get(region, []))]
     bar = ""
     if region == "main":
         hosted = [(host.get("name") or host["id"], not guest, {"embed": ""})] + [(f.get("name") or f["id"], bool(guest) and guest["id"] == f["id"], {"embed": f["id"] + ":"}) for f in _embeds(host)]
@@ -1053,9 +1122,11 @@ async def install(pid: str, name: str): return HTMLResponse(MACHINES.install_vie
 @router.get("/now", response_class=HTMLResponse)
 async def now(request: Request, face: str): return HTMLResponse(await FIGURES.now_html(request, face))
 @router.get("/panel", response_class=HTMLResponse)
-async def panel(request: Request, face: str, view: str, region: str, n: int, host: str):
+async def panel(request: Request, face: str, view: str, region: str, n: int, host: str, bare: int = 0):
     f, state = AV.lib.get("face", face), _tabs(await TM._load(request))
-    return HTMLResponse(await _panel(SimpleNamespace(request=request, face=f, spec=_layout(f, {"view": view})[region][n], key=f"{view}:{region}.{n}", tab=state["tabs"].get(host, {}), host=host)))
+    spec = _layout(f, {"view": view})[region][n]
+    inner = await _panel(SimpleNamespace(request=request, face=f, spec=spec, key=f"{view}:{region}.{n}", tab=state["tabs"].get(host, {}), host=host))
+    return HTMLResponse(inner if bare else _panel_box(face, view, region, n, host, spec, inner))
 @router.get("/offer_status", response_class=HTMLResponse)
 async def offer_status(request: Request, pid: str): return HTMLResponse(BESIDE["shelf"].offer_status(next(o for o in _offers_now() if o["p"]["id"] == pid)))
 @router.get("/machines_grid", response_class=HTMLResponse)
@@ -1136,7 +1207,9 @@ window.cvChanged = window.cvChanged || function (tags) {
 };
 if (!window.cvChangedHeard) {
     window.cvChangedHeard = 1;
-    document.addEventListener('cv-changed', function (e) { cvChanged((e.detail || {}).tags || []); });
+    var _onCvCh = function (e) { if (e._cvDone) return; e._cvDone = 1; cvChanged((e.detail || {}).tags || []); };
+    document.addEventListener('cv-changed', _onCvCh);
+    document.body.addEventListener('cv-changed', _onCvCh);
     document.body.addEventListener('htmx:afterSettle', function () { document.querySelectorAll('.cv-stale').forEach(function (el) { if (el.querySelector('.cv-form')) return; el.classList.remove('cv-stale'); htmx.trigger(el, 'cv-refresh'); }); });
 }
 """
@@ -1149,3 +1222,4 @@ CSS = """
 .cv-note{border-left:3px solid var(--accent);padding:.3rem .5rem;margin:.3rem 0}.cv-err{border-left:.2em solid #ff6b6b;padding:.3rem .5rem;margin:.3rem 0}
 .cv-tbl{border-collapse:collapse;font-size:.72rem;margin:.2rem 0 .5rem}.cv-tbl td,.cv-tbl th{border:var(--border-thick) solid var(--border);padding:.12rem .4rem;text-align:left;vertical-align:top;word-break:normal;overflow-wrap:anywhere}.cv-tbl td:first-child{min-width:7em}.cv-tbl tr.cv-group td{border-top:calc(var(--border-thick) * 3) solid var(--border)}.cv-tbl.cv-roomy td,.cv-tbl.cv-roomy th{padding:.25rem .7rem}
 """
+
