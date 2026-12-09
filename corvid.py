@@ -509,7 +509,7 @@ async def _h_run_decide(request, payload, imr):
 # --- Panel: review ---
 
 def _muninn_review_html(face_id: str, owner: str) -> str:
-    """Renders pending Muninn project creation proposals and project file proposals for the unified Approvals panel."""
+    """Renders pending Muninn new-project bundles and grouped per-project file proposals (with Accept all / Decline all + per-file actions)."""
     try: from tools.muninn import projects as PR
     except ImportError: return ""
     pend = PR.all_pending(owner)
@@ -519,42 +519,94 @@ def _muninn_review_html(face_id: str, owner: str) -> str:
         sc = r.get("scope") or ("common" if str(r.get("slug", "")).startswith("common/") else "user")
         sc_lbl = "Common (_common/projects)" if sc == "common" else f'Personal (_users/{r.get("owner") or "owner"}/projects)'
         f_prev = "".join(f"""<details><summary class="mono cv-dim">{_esc(rel)} ({len(txt)} chars)</summary><pre class="quote-block mono pre-wrap">{_esc(txt[:4000])}</pre></details>""" for rel, txt in sorted(fdict.items()))
-        out += f"""<div class="list-row"><div class="row"><span class="chip cv-mid">New project</span><span class="chip">{_esc(sc_lbl)}</span><b class="grow">{_esc(r.get("name") or r["slug"])}</b><span class="mono cv-dim">{_esc(r["slug"])}</span></div>{_dim(f'by {r.get("by", "")} - {r.get("why") or r.get("about") or ""}')}{f_prev}<div class="row" style="gap:.3rem;margin-top:.25rem">{_btn("Accept project", "review_project", "ui-btn cv-small", face=face_id, kind="new", pid=r["id"], accept="1")}{_btn("Decline", "review_project", "ui-btn cv-small cv-danger", face=face_id, kind="new", pid=r["id"], accept="0")}</div></div>"""
+        out += f"""<div class="list-row"><div class="row"><span class="chip cv-mid">New project ({len(fdict)} file(s))</span><span class="chip">{_esc(sc_lbl)}</span><b class="grow">{_esc(r.get("name") or r["slug"])}</b><span class="mono cv-dim">{_esc(r["slug"])}</span></div>{_dim(f'by {r.get("by", "")} - {r.get("why") or r.get("about") or ""}')}{f_prev}<div class="row" style="gap:.3rem;margin-top:.25rem">{_btn("Accept project & files", "review_project", "ui-btn cv-small", face=face_id, kind="new", pid=r["id"], accept="1")}{_btn("Decline", "review_project", "ui-btn cv-small cv-danger", face=face_id, kind="new", pid=r["id"], accept="0")}</div></div>"""
+    # Group pending Muninn file proposals by project so whole sub-agent batches can be approved in one click or file-by-file
+    by_proj = {}
     for r in pend.get("file_proposals") or []:
-        out += f"""<div class="list-row"><div class="row"><span class="chip cv-mid">{_esc(r["project_name"])}</span><b class="mono grow">{_esc(r["file"])}</b></div>{_dim(f'by {r.get("by", "")} - {r.get("why") or ""}')}<details><summary class="cv-dim">Preview proposed file ({len(r.get("text") or "")} chars)</summary><pre class="quote-block mono pre-wrap">{_esc((r.get("text") or "")[:4000])}</pre></details><div class="row" style="gap:.3rem;margin-top:.25rem">{_btn("Accept", "review_project", "ui-btn cv-small", face=face_id, kind="file", slug=r["slug"], pid=r["id"], accept="1")}{_btn("Decline", "review_project", "ui-btn cv-small cv-danger", face=face_id, kind="file", slug=r["slug"], pid=r["id"], accept="0")}</div></div>"""
+        by_proj.setdefault(r["slug"], []).append(r)
+    for slug, items in by_proj.items():
+        pname = items[0].get("project_name") or slug
+        grp_btns = f"""{_btn(f"Accept all ({len(items)})", "review_project", "ui-btn cv-small", face=face_id, kind="group", slug=slug, accept="1")}{_btn("Decline all", "review_project", "ui-btn cv-small cv-danger", face=face_id, kind="group", slug=slug, accept="0")}""" if len(items) > 1 else ""
+        rows = ""
+        for r in items:
+            rows += f"""<div class="list-row" style="margin-left:.3rem"><div class="row"><b class="mono grow">{_esc(r["file"])}</b><span class="chip">{_esc(r.get("by") or "collaborator")}</span></div>{_dim(r.get("why") or "")}<details><summary class="cv-dim">Preview proposed file ({len(r.get("text") or "")} chars)</summary><pre class="quote-block mono pre-wrap">{_esc((r.get("text") or "")[:4000])}</pre></details><div class="row" style="gap:.3rem;margin-top:.2rem">{_btn("Accept", "review_project", "ui-btn cv-small", face=face_id, kind="file", slug=slug, pid=r["id"], accept="1")}{_btn("Decline", "review_project", "ui-btn cv-small cv-danger", face=face_id, kind="file", slug=slug, pid=r["id"], accept="0")}</div></div>"""
+        out += f"""<details class="list-row" open><summary class="row"><span class="chip cv-mid">Project: {_esc(pname)}</span><span class="mono cv-dim grow">{_esc(slug)} ({len(items)} file(s))</span>{grp_btns}</summary>{rows}</details>"""
     return out
 
+def _space_owners_for_review(sp: dict, user: str, is_admin: bool) -> list:
+    """Resolves owner list for a library space: [""] for shared spaces; [user] (or all pending owners for admin) for {owner}-templated spaces like `mine`."""
+    if "{owner}" not in str(sp.get("root") or ""): return [""]
+    owners = [user] if user else []
+    if is_admin:
+        base = AV.data / "proposals" / sp["id"]
+        if base.is_dir():
+            for d in sorted(x for x in base.iterdir() if x.is_dir() and not x.name.startswith(".")):
+                if d.name not in owners: owners.append(d.name)
+    return owners
+
 async def p_review(c) -> str:
-    out, compact = "", bool(c.spec.get("compact"))
+    user, is_adm, compact = _user(c.request), _admin(c.request), bool(c.spec.get("compact"))
+    out = ""
     if not c.spec.get("spaces"):
-        out += _muninn_review_html(c.face["id"], "" if _admin(c.request) else _user(c.request))
+        out += _muninn_review_html(c.face["id"], "" if is_adm else user)
     for sp in AV.lib.list("space"):
         if c.spec.get("spaces") and sp["id"] not in c.spec["spaces"]: continue
-        if not Path(sp["root"]).is_dir():
-            if not compact: out += _dim(f"""{_esc(sp.get("name") or sp["id"])}: its folder {_esc(sp["root"])} does not exist on this portal""")
-            continue
-        shadow = AV.space(sp["id"])[1]
-        if compact and not shadow.pending(): continue
-        out += f"""<div class="cv-dim"><b>{_esc(sp.get("name") or sp["id"])}</b> <span class="mono">{_esc(sp["root"])}</span></div>{BI.shadow_review_html(shadow, "corvid_review", {"space": sp["id"], "face": c.face["id"], "branch": IM.branch_id, "lvl": 1})}"""
+        for ow in _space_owners_for_review(sp, user, is_adm):
+            root_str = str(sp["root"]).replace("{owner}", ow) if ow else str(sp["root"])
+            if not Path(root_str).is_dir():
+                if not compact: out += _dim(f"""{_esc(sp.get("name") or sp["id"])}: its folder {_esc(root_str)} does not exist on this portal""")
+                continue
+            try: shadow = AV.space(sp["id"], ow)[1]
+            except Exception: continue
+            pend = shadow.pending()
+            if compact and not pend: continue
+            lbl = f"""{sp.get("name") or sp["id"]}{f" ({ow})" if ow else ""}"""
+            grp_btns = f"""{_btn(f"Accept all ({len(pend)})", "review_batch", "ui-btn cv-small", face=c.face["id"], space=sp["id"], owner=ow, action="accept")}{_btn("Decline all", "review_batch", "ui-btn cv-small cv-danger", face=c.face["id"], space=sp["id"], owner=ow, action="reject")}""" if len(pend) > 1 else ""
+            extra = {"space": sp["id"], "owner": ow, "face": c.face["id"], "branch": IM.branch_id, "lvl": 1}
+            out += f"""<details class="list-row" open><summary class="row"><span class="chip cv-mid">{_esc(lbl)}</span><span class="mono cv-dim grow">{_esc(root_str)} ({len(pend)} pending)</span>{grp_btns}</summary>{BI.shadow_review_html(shadow, "corvid_review", extra)}</details>"""
     return out or _dim("No pending proposals." if compact else "no spaces in the library")
 
+def _may_review_space(request, space_id: str, ow: str) -> bool:
+    if _admin(request): return True
+    return bool(ow and ow == _user(request))
+
 async def _h_review(request, payload, imr):
-    if not _admin(request): return imr.oob(_note("Only a portal admin accepts or rejects changes for now.", True), "cv-msg")
-    shadow = AV.space(payload["space"])[1]
+    ow = str(payload.get("owner") or "")
+    if not _may_review_space(request, payload["space"], ow): return imr.oob(_note("Only the space owner or a portal admin accepts or rejects changes here.", True), "cv-msg")
+    shadow = AV.space(payload["space"], ow)[1]
     if payload["action"] == "diff": return imr.oob(_esc(shadow.diff(payload["path"])), payload["diff_target"])
     shadow.accept(payload["path"], force=bool(payload.get("force"))) if payload["action"] == "accept" else shadow.reject(payload["path"])
     _changed(imr, "review", "approvals")
     return imr.oob(_note(f"""{payload["path"]}: {payload["action"]}ed."""), "cv-msg")
 
+async def _h_review_batch(request, payload, imr):
+    ow, act = str(payload.get("owner") or ""), payload.get("action")
+    if not _may_review_space(request, payload["space"], ow): return imr.oob(_note("Only the space owner or a portal admin accepts or rejects changes here.", True), "cv-msg")
+    shadow = AV.space(payload["space"], ow)[1]
+    ok_n = skip_n = 0
+    for e in list(shadow.pending()):
+        done = shadow.accept(e["path"], force=False) if act == "accept" else shadow.reject(e["path"])
+        if done: ok_n += 1
+        else: skip_n += 1
+    _changed(imr, "review", "approvals")
+    tail = f" ({skip_n} skipped - file changed since proposed, review individually)" if skip_n else ""
+    return imr.oob(_note(f"""{payload["space"]}: {ok_n} file(s) {act}ed{tail}."""), "cv-msg")
+
 async def _h_review_project(request, payload, imr):
     from tools.muninn import projects as PR
     user, accept = _user(request), str(payload.get("accept", "1")) in ("1", "true", "True")
     try:
-        if payload.get("kind") == "new":
+        kind = payload.get("kind")
+        if kind == "new":
             res = PR.answer_new(payload["pid"], accept, user)
             msg = f"""Project {res["slug"]}: {res["done"]}."""
             if accept:
                 COLLAB.ensure_overlay(user, res["slug"], payload.get("face") or "")
+        elif kind == "group":
+            slug = payload["slug"]
+            items = PR.proposals(slug, "pending", who=user)
+            for r in items: PR.answer(slug, r["id"], accept, user)
+            msg = f"""Project {slug}: {len(items)} proposal(s) {"accepted" if accept else "declined"}."""
         else:
             res = PR.answer(payload["slug"], payload["pid"], accept, user)
             msg = f"""Project {payload["slug"]} proposal: {res["done"]}."""
@@ -1063,7 +1115,7 @@ async def _region(request, state: dict, region: str, msg: str = "") -> str:
     help_ = f"""{_btn("?", "help", cls="ui-btn cv-small", title="Guide", open=face.get("name", ""))}<div id="cv-help-slot"></div>"""
     if region == "main" and len(parts) == 1 and parts[0][0]["panel"] == "conversation": return f"""<div class="row"><div class="grow">{bar}</div>{help_}</div>{parts[0][1]}"""
     body = "".join(_sec(spec.get("title", ""), html_) for spec, html_ in parts)
-    mob_bar = """<button type="button" class="ui-btn cv-small cv-mob-toggle" onclick="UI_toggleToolbar('cv-leftbar')" title="Toggle Projects / Approvals">&#x2630; Projects</button><button type="button" class="ui-btn cv-small cv-mob-toggle" onclick="UI_toggleToolbar('cv-rightbar')" title="Toggle Tessa Interaction">&#x1F4AC; Tessa</button>"""
+    mob_bar = """<button type="button" class="ui-btn cv-small cv-mob-toggle" onclick="UI_toggleToolbar('cv-leftbar')" title="Toggle Projects / Approvals">&#x2630; Projects</button><button type="button" class="ui-btn cv-small cv-mob-toggle" onclick="UI_toggleToolbar('cv-rightbar')" title="Toggle Tessa Interaction">&#x1F4AC; Tessa</button>""" if (face["id"] == "tessa" and vid == "collab") else ""
     top = f"""<div class="row" style="flex-wrap:wrap">{mob_bar}{_dim(_esc(face.get("about", "")))}<span class="grow"></span>{help_}<button type="button" class="ui-btn cv-small" onpointerdown="cvChanged(['*'])">&#x21BB;</button></div><div id="cv-msg">{msg}</div><div id="cv-modal"></div><div id="cv-sig" style="display:none"></div>""" if region == "main" else ""
     view_here = region == lay.get("run_view", "right")
     return f"""{bar}<div class="scroll-pane cv">{top}{"<div id='cv-run-view'></div>" if view_here and region == "main" else ""}{body}{"<div id='cv-run-view'></div>" if view_here and region != "main" else ""}</div>"""
@@ -1179,7 +1231,7 @@ def init_module(env: dict):
     for intent in ("open", "focus"): IM.scripts[f"corvid_{intent}_tab"] = [_with_sides(getattr(TM, f"_{intent}"))]
     CM_OPTS.update(namespace="corvid", view_style="bubble", stream_toggle=False, think_toggle=True, stop_enabled=True, pin_enabled=True, allow_edit=True, allow_delete=True, allow_copy=True, show_info=True, show_model=True, markdown_mode="standard", action_intent_prefix="corvid", branch_id=IM.branch_id, nesting_level=1, IM=IM, intent_name="corvid_say", on_submit=_h_say, placeholder="Say something… (Ctrl+Enter to send)")
     CM = BI.ChatManager(**CM_OPTS)
-    IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"run_form": _h_run_form, "run_edit": _h_run_edit, "run_amend": _h_run_amend, "run_draft": _h_run_draft, "run_setup": _h_run_setup, "run_start": _h_run_start, "run_go": _h_run_go, "run_stop": _h_run_stop, "run_view": _h_run_view, "run_decide": _h_run_decide, "review": _h_review, "review_project": _h_review_project, "pin": _h_pin, "talk_new": _h_talk_new, "talk_del": _h_talk_del, "talk_meta": _h_talk_meta, "talk_meta_save": _h_talk_meta_save, "talk_branch": _h_talk_branch, "stop": _h_stop, "msg_delete": _h_msg_delete, "msg_retry": _h_msg_retry, "msg_edit_form": _h_msg_edit_form, "msg_edit_save": _h_msg_edit_save, "msg_docx": _h_msg_docx, "param_save": _h_param_save, "talk_pipe": _h_talk_pipe, "talk_mode": _h_talk_mode, "mode_save": _h_mode_save, "run_remove": _h_run_remove, "run_again": _h_run_again}.items()})
+    IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"run_form": _h_run_form, "run_edit": _h_run_edit, "run_amend": _h_run_amend, "run_draft": _h_run_draft, "run_setup": _h_run_setup, "run_start": _h_run_start, "run_go": _h_run_go, "run_stop": _h_run_stop, "run_view": _h_run_view, "run_decide": _h_run_decide, "review": _h_review, "review_batch": _h_review_batch, "review_project": _h_review_project, "pin": _h_pin, "talk_new": _h_talk_new, "talk_del": _h_talk_del, "talk_meta": _h_talk_meta, "talk_meta_save": _h_talk_meta_save, "talk_branch": _h_talk_branch, "stop": _h_stop, "msg_delete": _h_msg_delete, "msg_retry": _h_msg_retry, "msg_edit_form": _h_msg_edit_form, "msg_edit_save": _h_msg_edit_save, "msg_docx": _h_msg_docx, "param_save": _h_param_save, "talk_pipe": _h_talk_pipe, "talk_mode": _h_talk_mode, "mode_save": _h_mode_save, "run_remove": _h_run_remove, "run_again": _h_run_again}.items()})
     for mod in BESIDE.values(): mod.init(_Live())
     env["register_service"]("corvid", {"run_setup": run_setup, "learning_gather": BESIDE["learn_view"].gather, "stream_new_day": BESIDE["night_view"].new_day})
     print(f"""[corvid] ready | faces: {[f["id"] for f in _faces()]}""")
