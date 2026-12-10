@@ -146,15 +146,30 @@ def _seen_chat(user: str, acct: str, p: dict, cid: str) -> str:
     return f"""\n\nThe project's chat "{t["title"]}", its latest messages:\n{lines}"""
 
 async def p_stream(c) -> str:
+    """Locked full-height Interaction Frame: static top controls + active Slots 2+ strip ABOVE a locked scrollable middle chat with native ChatManager Mic (STT) & Speaker (TTS) hooks."""
     t, user = stream_of(c.face), C._user(c.request)
     ok, how = may_use(user, t["ai"])
     if not ok: return C._note(f"""You may not talk with {t["title"]} here ({how}). Talking with it is the grant use on ai:{t["ai"]}, given in Settings > Users and scopes.""", True)
     left = "".join(f"""<div class="cv-dim">Left out until it exists: {C._esc(x)}.</div>""" for x in own(t)["missing"])
-    lc = C.AV.executive.lifecycle() if hasattr(C.AV, "executive") else "background"
-    busy_chip = """ <span class="chip cv-mid" title="A turn is currently running; new messages interject until it finishes or you click Stop all">answering ...</span>""" if C._working(t) else ""
-    head = f"""<div class="row"><b>{C._esc(ident_of(t).get("name") or t["title"])}</b> <span class="chip">{C._esc(lc)}</span>{busy_chip}<span class="grow"></span><button type="button" class="ui-btn cv-small cv-mob-toggle" onclick="UI_toggleToolbar('cv-rightbar')" title="Hide interaction panel">&#x2715;</button></div><div class="cv-dim" id="cv-stream-on-{c.face["id"]}">{_on(_proj(user, c.tab.get("project", ""), c.face["id"]))}</div>{left}"""
+    ctl_html = await C.BESIDE["status_view"].p_tessa_controls(c)
+    proj_bar = f"""<div class="cv-dim" id="cv-stream-on-{c.face["id"]}" style="font-size:.68rem;padding:.15rem .4rem;border-bottom:1px solid var(--border)">{_on(_proj(user, c.tab.get("project", ""), c.face["id"]))}{left}</div>"""
     spec = C._conv_spec(c.face)
-    return f"""<div class="cv-chat" style="height:80vh">{C._cm(c.face["id"]).shell(t["id"], C._acted({**t, "messages": shown(t, user)}), user=c.request.state.user, viewer_name=user, owns_conversation=C._admin(c.request), header_html=head, is_working=C._working(t), stop_intent=None, think=False, think_toggle=False, stop_enabled=False, show_model=False, show_working=True, voice=bool(spec.get("hear") or spec.get("speak")), voice_opts=C.MEDIA.voice_opts(spec, t), extra_footer=C.MEDIA.attach_html(t["id"]))}</div>"""
+    sp_cfg = t.get("speech") or {}
+    mic_on = bool(sp_cfg.get("hear_on", False))
+    spk_on = bool(sp_cfg.get("speak_on", False))
+    mic_intent = {"type": "corvid_tessa_audio", "face": c.face["id"], "cid": t["id"], "ch": "mic", "lvl": 1, "branch": C.IM.branch_id}
+    spk_intent = {"type": "corvid_tessa_audio", "face": c.face["id"], "cid": t["id"], "ch": "speaker", "lvl": 1, "branch": C.IM.branch_id}
+    chat_html = C._cm(c.face["id"]).shell(
+        t["id"], C._acted({**t, "messages": shown(t, user)}),
+        user=c.request.state.user, viewer_name=user, owns_conversation=C._admin(c.request),
+        header_html="", is_working=C._working(t), stop_intent=None,
+        think=False, think_toggle=False, stop_enabled=False, show_model=False, show_working=True,
+        mic=bool(spec.get("hear") or True), speaker=bool(spec.get("speak") or True),
+        mic_on=mic_on, speaker_on=spk_on,
+        mic_toggle_intent=mic_intent, speaker_toggle_intent=spk_intent,
+        voice_opts=C.MEDIA.voice_opts(spec, t), extra_footer=C.MEDIA.attach_html(t["id"]),
+    )
+    return f"""<div class="cv-interaction-frame"><div class="cv-interaction-top">{ctl_html}{proj_bar}</div><div class="cv-chat cv-interaction-chat">{chat_html}</div></div>"""
 
 def _on(p: dict) -> str:
     if not p: return "no project loaded: nothing in particular is set before it"

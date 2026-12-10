@@ -47,56 +47,51 @@
      "recall_last": 0,
      "hear": "auto",
      "speak": "auto"
-    },
-    {
-     "panel": "tessa_controls",
-     "title": "Your AI focus, priority & streams"
-    },
-    {
-     "panel": "collab_tasks",
-     "title": "Running tasks & executive loop"
-    },
-    {
-     "panel": "trace",
-     "title": "Latest turn trace"
     }
-   ]
+   ],
+   "bottom": [
+    {
+     "panel": "collab_bottom",
+     "inline": true,
+     "title": "Collab Bottom Toolbar"
+    }
+   ],
+   "run_view": "bottom"
   },
   {
    "id": "self",
-   "name": "Your AI",
+   "name": "AI User",
    "main": [
     {
      "panel": "settings",
      "set": "tessa_identity",
-     "title": "Who Your AI is"
+     "title": "Who this AI User is (Identity)"
     },
     {
      "panel": "tessa_identity_build",
-     "title": "Build Your AI's Core KV Cache"
+     "title": "Build Core Identity KV Cache"
     },
     {
      "panel": "settings",
      "set": "tessa_user",
-     "title": "Your AI as a user: what it may reach"
+     "title": "AI User Reach & Permissions"
     },
     {
      "panel": "settings",
      "set": "tessa_operations",
-     "title": "How Your AI's turns run"
+     "title": "How Turns Run (Operations & Routing)"
     },
     {
-     "panel": "settings",
-     "set": "tessa_space",
-     "title": "Collab window settings"
+     "panel": "speech",
+     "title": "Audio & Speech Pipeline Settings (STT / TTS)"
     },
     {
      "panel": "day",
-     "title": "Your AI's day: where recall begins, and starting a new day"
+     "title": "Day Rollover & Recall Boundary"
     },
     {
      "panel": "learning",
-     "title": "What Your AI learns from: examples for its own adapter"
+     "title": "Adapter Learning Examples"
     }
    ],
    "right": [
@@ -117,6 +112,17 @@
       "identity",
       "mode"
      ]
+    }
+   ]
+  },
+  {
+   "id": "collab_settings",
+   "name": "Collab Settings",
+   "main": [
+    {
+     "panel": "settings",
+     "set": "tessa_space",
+     "title": "Collab Environment Settings (Identity-Agnostic)"
     }
    ]
   },

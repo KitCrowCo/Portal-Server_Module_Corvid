@@ -11,7 +11,7 @@ MODULE_META = {"label": "Corvid", "icon": "&#x1F426;", "description": "Faces of 
 router = APIRouter(redirect_slashes=False)
 ENV, UI, BI, WS, IM, TM, CM, AV, PROV, ROLES, SEEN, STEPS, DATA, _P = {}, None, None, None, None, None, None, None, None, None, None, None, None, "/module/corvid"
 LIVE, _STATE = ("running", "stopping"), {"done": "cv-ok", "running": "cv-mid", "stopping": "cv-mid", "interrupted": "cv-mid", "next": "cv-mid", "held": "cv-bad", "failed": "cv-bad", "unplaced": "cv-bad"}
-REGIONS = {"main": "cv-workspace", "left": "cv-left", "right": "cv-right"}
+REGIONS = {"main": "cv-workspace", "left": "cv-left", "right": "cv-right", "bottom": "cv-bottom"}
 CM_OPTS, CMS = {}, {}
 _BG_TASKS = set()
 NOTIFY_DEBOUNCE_S = 3.0
@@ -519,7 +519,12 @@ def _run_view(r, request=None) -> str:
     pipe_sec = f"""<details id="cv-rv-pipe-{_elid(r.id)}"{"" if trace else " open"}><summary class="cv-dim">Pipeline breakdown &amp; results ({len(r.plan["steps"])} pipeline step(s))</summary><b>Roles</b>{bound or _dim("none placed yet")}{BESIDE["flow_view"].run_picture(request, r) if request else ""}<b>Pipeline steps</b><table class="cv-tbl"><tr><th>step</th><th>type</th><th>state</th><th></th></tr>{steps}</table>{"<b>Runs its steps made</b>" if subs else ""}{subs}<b>Results</b><table class="cv-tbl">{keys}</table><b>Journal</b><div class="quote-block mono cv-log">{_esc(chr(10).join(journal[-12:]))}</div></details>"""
     return f"""<div class="cv-sec"><div class="row"><b class="grow">{_esc(r.plan.get("name") or r.id)}</b><span class="chip {_STATE.get(r.meta["state"], "")}">{_esc(r.meta["state"])}</span></div><div class="row">{again}{up}{_btn("Refresh", "run_view", id=r.id)}{_btn("Close", "run_view", id=r.id, close="1")}</div>{_dim(_esc(r.id) + " | " + _esc(r.meta.get("owner", "")))}{_note(r.meta["error"], True) if r.meta.get("error") else ""}{trace_sec}{pipe_sec}</div>"""
 
-async def _h_run_view(request, payload, imr): return imr.oob("" if payload.get("close") else _run_view(_run(request, payload["id"]), request), "cv-run-view")
+async def _h_run_view(request, payload, imr):
+    h = "" if payload.get("close") else _run_view(_run(request, payload["id"]), request)
+    imr.oob(h, "cv-run-view")
+    if h and payload.get("bottom"):
+        imr.oob("""<script>window.UI_toggleToolbar && UI_toggleToolbar('cv-bottombar', true);</script>""", "cv-sig")
+    return imr
 
 async def _h_run_decide(request, payload, imr):
     r = _run(request, payload["id"])
@@ -839,8 +844,12 @@ async def _h_say(request, payload, imr):
     t_tags = await COLLAB.tags(request, t)
     csig, cnote = COLLAB.project_state_note(t, user, t_tags.get("project", "")) if COLLAB.is_stream(cid) else ("", "")
     mine = _msg("user", content, user_name=user, **({"files": files} if files else {}), **t_tags, **({"ctx_sig": csig} if csig else {}), **({"ctx_note": cnote} if cnote else {}))
+    ov_once = str(t.get("next_route_override") or "")
+    if ov_once:
+        t["next_route_override"] = ""
     imr.raw(_take(user, t, mine))
-    _spawn(_turn(user, _talk(user, cid), _think_sent(payload.get("think")), _may(request)))
+    if ov_once: _changed(imr, "tessa:status")
+    _spawn(_turn(user, _talk(user, cid), _think_sent(payload.get("think")), _may(request), route_override=ov_once))
     return imr
 def _take(user: str, t: dict, mine: dict) -> str:
     cid, cm = t["id"], _cm(t["face"])
@@ -896,7 +905,7 @@ def _think_now(spec: dict, t: dict):
     default_t = False if COLLAB.is_stream(t["id"]) else params.get("think", {}).get("default")
     return bool(t.get("inputs", {}).get("think", _base(spec, t).get("think", default_t))) if "think" in params else None
 
-def _turn_inputs(spec: dict, t: dict, user: str, think: bool = None) -> dict:
+def _turn_inputs(spec: dict, t: dict, user: str, think: bool = None, route_override: str = "") -> dict:
     params, last = AV.lib.get("pipeline", _pipe(spec, t)).get("params") or {}, t["messages"][-1] if t["messages"] else {}
     unread = [f for f in last.get("files") or [] if f.get("image")] if not last.get("seen") else []
     def _msg_for_model(m: dict) -> str:
@@ -908,7 +917,7 @@ def _turn_inputs(spec: dict, t: dict, user: str, think: bool = None) -> dict:
         return "\n\n".join(x for x in parts if x)
     msgs = [{"role": m["role"], "content": _msg_for_model(m)} for m in COLLAB.recalled(t, user) if m["role"] in ("user", "assistant")]
     talk_only = {"reach": "none"} if "reach" in params and not _beyond(spec, t, "tools") else {}
-    return {**BESIDE["blocks_view"].for_turn(spec, params, COLLAB.with_project(t, user, params, {**{k: v for k, v in {**_base(spec, t), **t.get("inputs", {})}.items() if not (v == "" and k in params and "default" not in params[k])}, "messages": msgs, **({"pictures": MEDIA.pictures(user, t["id"], last)} if unread and "pictures" in params and _beyond(spec, t, "see") else {}), **({"think": think} if think is not None else {}), **({"session": f"""{user}-{t["id"]}"""} if "session" in params else {})})), **talk_only}
+    return {**BESIDE["blocks_view"].for_turn(spec, params, COLLAB.with_project(t, user, params, {**{k: v for k, v in {**_base(spec, t), **t.get("inputs", {})}.items() if not (v == "" and k in params and "default" not in params[k])}, "messages": msgs, **({"pictures": MEDIA.pictures(user, t["id"], last)} if unread and "pictures" in params and _beyond(spec, t, "see") else {}), **({"think": think} if think is not None else {}), **({"session": f"""{user}-{t["id"]}"""} if "session" in params else {}), **({"route_override": route_override} if route_override and "route_override" in params else {})})), **talk_only}
 
 # --- Async background task completion -> debounced, stacked auto-turn ---
 
@@ -985,11 +994,13 @@ async def _flush_notify(user: str, cid: str):
     finally:
         if _NOTIFY_TIMERS.get(key) is asyncio.current_task(): _NOTIFY_TIMERS.pop(key, None)
 
-async def _turn(user: str, t: dict, think, may: list, spoken: bool = False):
+async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, route_override: str = ""):
     face, cid, seen = AV.lib.get("face", t["face"]), t["id"], {"text": "", "thinking": "", "sent": 0.0}
     spec, cm = _conv_spec(face), _cm(t["face"])
     async def push(html_): await WS.send_personal_message(html_, user)
-    sp = MEDIA.Speaker(user, t, face, spec, uuid.uuid4().hex[:8], may) if MEDIA.speaks(spec, t, spoken) else None
+    sp_on = (t.get("speech") or {}).get("speak_on")
+    want_speak = MEDIA.speaks(spec, t, spoken) if sp_on is None else bool(sp_on)
+    sp = MEDIA.Speaker(user, t, face, spec, uuid.uuid4().hex[:8], may) if want_speak else None
     is_stream = COLLAB.is_stream(cid)
     def watch(step, ev):
         if ev.get("type") not in ("text", "thinking"): return
@@ -999,7 +1010,7 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False):
         if time.time() - seen["sent"] > 0.12: seen["sent"] = time.time(); asyncio.ensure_future(push(cm.stream_content_html(cid, MEDIA.plain(seen["text"]), "" if is_stream else seen["thinking"][-2000:])))
     if is_stream and think is None and "think" not in (t.get("inputs") or {}): think = False
     try:
-        inputs = _turn_inputs(spec, t, user, think)
+        inputs = _turn_inputs(spec, t, user, think, route_override=route_override)
         rid = await AV.start(_pipe(spec, t), inputs, owner=user, profiles=_profiles(face), pins=_pins(spec, t), priority=2 if t.get("focus") else 0, watch=watch, may=may, case=face.get("case"), notify_cid=cid)
     except Exception as e:
         traceback.print_exc()
@@ -1013,6 +1024,9 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False):
     acts = [{"icon": "&#x2699;", "title": "The run behind this", "vals": {"type": "corvid_run_view", "id": rid, "lvl": 1, "branch": IM.branch_id}}, {"icon": "&#x21BA;", "title": "Answer again", "vals": {"type": "corvid_msg_retry", "id": mid, "lvl": 1, "branch": IM.branch_id}}, *([{"icon": "&#x1F4C4;", "title": "Save as a Word file", "vals": {"type": "corvid_msg_docx", "id": mid, "lvl": 1, "branch": IM.branch_id}}] if _office() else [])]
     out = _msg("assistant", MEDIA.plain(_shown(r.data.get(spec.get("answer", "text")))), persona_name=face.get("name") or face["id"], thinking=_shown(r.data.get(spec.get("thinking", ""))), model=(next(iter((r.meta.get("bound") or {}).values()), {}) or {}).get("asset", ""), actions=acts) if state == "done" else _msg("system", f"""No answer: the run is {state}. {r.meta.get("error", "")}""", actions=acts[:1] + _short_of_memory(r, cid))
     t = _talk(user, cid)
+    if isinstance(r.data.get("route"), dict):
+        rt_d = r.data["route"]
+        BESIDE["status_view"].LAST_ROUTE[cid] = {"decision": "Tool Loop" if rt_d.get("needs_task") else ("Reason" if rt_d.get("needs_reasoning") else "Chat"), "reason": str(rt_d.get("reason") or ""), "ms": float(rt_d.get("ms") or 0)}
     if state == "done" and (asked := next((m for m in reversed(t["messages"]) if m["role"] == "user"), None)):
         if r.data.get("turn_note") and not asked.get("turn_note"):
             asked["turn_note"] = str(r.data["turn_note"])
@@ -1069,7 +1083,7 @@ async def _h_msg_delete(request, payload, imr):
         await _shown_everywhere(upd, user)
     return imr.oob("", f"""cm-msg-{mid}""", swap="delete")
 
-PANELS = {"voice_lab": BESIDE["voice_lab"].p_lab, "needs": BESIDE["needs_view"].p_needs, "status": BESIDE["status_view"].p_status, "tessa_controls": BESIDE["status_view"].p_tessa_controls, "tessa_identity_build": BESIDE["status_view"].p_tessa_identity_build, "loading": BESIDE["loading_view"].p_loading, "prompts": BESIDE["prompts_view"].p_prompts, "prompt": BESIDE["prompts_view"].p_prompt, "make": BESIDE["prompts_view"].p_make, "latest": BESIDE["prompts_view"].p_latest, "progress": BESIDE["prompts_view"].p_progress, "providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "speech": MEDIA.p_speech, "models": BESIDE["resources_view"].p_models, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources, "flow": BESIDE["flow_view"].p_flow, "report": BESIDE["report_view"].p_report, "watch": BESIDE["watch_view"].p_watch, "member": BESIDE["members_view"].p_member, "trace": BESIDE["trace_view"].p_trace, "collab_tasks": BESIDE["trace_view"].p_collab_tasks, "catalog": BESIDE["catalog_view"].p_catalog, "spread": BESIDE["spread_view"].p_spread, "scopes": BESIDE["scopes_view"].p_scopes, "reach": BESIDE["reach_view"].p_reach, "blocks": BESIDE["blocks_view"].p_blocks, "stream": COLLAB.p_stream, "projects": COLLAB.p_projects, "workspace": COLLAB.p_workspace, "learning": BESIDE["learn_view"].p_learning, "day": BESIDE["night_view"].p_day, "settings": BESIDE["settings_view"].p_settings, "verify": BESIDE["verify_view"].p_verify}
+PANELS = {"voice_lab": BESIDE["voice_lab"].p_lab, "needs": BESIDE["needs_view"].p_needs, "status": BESIDE["status_view"].p_status, "tessa_controls": BESIDE["status_view"].p_tessa_controls, "collab_bottom": BESIDE["status_view"].p_collab_bottom, "tessa_identity_build": BESIDE["status_view"].p_tessa_identity_build, "loading": BESIDE["loading_view"].p_loading, "prompts": BESIDE["prompts_view"].p_prompts, "prompt": BESIDE["prompts_view"].p_prompt, "make": BESIDE["prompts_view"].p_make, "latest": BESIDE["prompts_view"].p_latest, "progress": BESIDE["prompts_view"].p_progress, "providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "speech": MEDIA.p_speech, "models": BESIDE["resources_view"].p_models, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources, "flow": BESIDE["flow_view"].p_flow, "report": BESIDE["report_view"].p_report, "watch": BESIDE["watch_view"].p_watch, "member": BESIDE["members_view"].p_member, "trace": BESIDE["trace_view"].p_trace, "collab_tasks": BESIDE["trace_view"].p_collab_tasks, "catalog": BESIDE["catalog_view"].p_catalog, "spread": BESIDE["spread_view"].p_spread, "scopes": BESIDE["scopes_view"].p_scopes, "reach": BESIDE["reach_view"].p_reach, "blocks": BESIDE["blocks_view"].p_blocks, "stream": COLLAB.p_stream, "projects": COLLAB.p_projects, "workspace": COLLAB.p_workspace, "learning": BESIDE["learn_view"].p_learning, "day": BESIDE["night_view"].p_day, "settings": BESIDE["settings_view"].p_settings, "verify": BESIDE["verify_view"].p_verify}
 
 # --- The face shell ---
 
@@ -1100,6 +1114,7 @@ PANEL_TAGS = {
     "tessa_controls": ("tessa:status", "tessa:tasks"),
     "tessa_identity_build": ("tessa:core_kv", "tessa:status", "tessa:day"),
     "collab_tasks": ("tessa:tasks", "tessa:status"),
+    "collab_bottom": ("tessa:tasks", "tessa:status"),
     "trace": ("tessa:tasks",),
     "day": ("tessa:day", "tessa:status", "tessa:core_kv"),
     "settings": ("settings",),
@@ -1146,26 +1161,63 @@ def _folded(host: dict, tab: dict, guest, face: dict, vid: str) -> str:
     shown = " - ".join(x for x in ((guest or host).get("name") or (guest or host)["id"], next((v.get("name") or v["id"] for v in _views(face) if v["id"] == vid), "")) if x)
     return f"""<div class="row cv-rows"><span class="chip cv-link" title="Show the rows of faces and views" {_act("open_tab", id=host["id"], rows="shown")}>&#x25BE; {_esc(shown)}</span></div>"""
 
-async def _region(request, state: dict, region: str, msg: str = "") -> str:
+async def _region_inner(request, state: dict, region: str, msg: str = "") -> str:
+    """Renders the inner content of one region (`main`, `left`, `right`, `bottom`) for the active face/view."""
     host, tab = AV.lib.get("face", state["active"]), state["tabs"][state["active"]]
     guest, gview = _guest(host, tab)
     face = guest if guest and (region == "main" or guest.get("under")) else host
     lay = _layout(face, {"view": gview} if face is guest else tab)
     vid = lay["id"] if _views(face) else ""
-    parts = [(spec, _panel_box(face["id"], vid, region, n, host["id"], spec, await _panel(SimpleNamespace(request=request, face=face, spec=spec, key=f"{vid}:{region}.{n}", tab=tab, host=host["id"])) if spec["panel"] in INLINE or spec.get("inline") else _later(face["id"], vid, region, n, host["id"]))) for n, spec in enumerate(lay.get(region, []))]
-    bar = ""
-    if region == "main":
-        hosted = [(host.get("name") or host["id"], not guest, {"embed": ""})] + [(f.get("name") or f["id"], bool(guest) and guest["id"] == f["id"], {"embed": f["id"] + ":"}) for f in _embeds(host)]
-        views = [(v.get("name") or v["id"], v["id"] == vid, {"embed": f"""{guest["id"]}:{v["id"]}"""} if guest else {"view": v["id"]}) for v in _views(face)]
-        bar = (_tab_row("cv-host-tabs", host["id"], hosted) if _embeds(host) else "") + (_tab_row("cv-view-tabs", host["id"], views) if views else "")
-        if _embeds(host): bar = _folded(host, tab, guest, face, vid) if tab.get("rows") == "folded" else f"""<div class="row cv-rows"><div class="grow">{bar}</div><span class="chip cv-link" {_act("open_tab", id=host["id"], rows="folded")}>&#x25B4;</span></div>"""
+    specs = lay.get(region, [])
+    parts = [(spec, _panel_box(face["id"], vid, region, n, host["id"], spec, await _panel(SimpleNamespace(request=request, face=face, spec=spec, key=f"{vid}:{region}.{n}", tab=tab, host=host["id"])) if spec["panel"] in INLINE or spec.get("inline") else _later(face["id"], vid, region, n, host["id"]))) for n, spec in enumerate(specs)]
+    if region == "right" and len(parts) == 1 and parts[0][0]["panel"] == "stream":
+        return parts[0][1]
+    if region == "bottom" and len(parts) == 1 and parts[0][0]["panel"] == "collab_bottom":
+        return parts[0][1]
     help_ = f"""{_btn("?", "help", cls="ui-btn cv-small", title="Guide", open=face.get("name", ""))}<div id="cv-help-slot"></div>"""
-    if region == "main" and len(parts) == 1 and parts[0][0]["panel"] == "conversation": return f"""<div class="row"><div class="grow">{bar}</div>{help_}</div>{parts[0][1]}"""
+    if region == "main" and len(parts) == 1 and parts[0][0]["panel"] == "conversation":
+        return f"""<div class="row" style="padding:.2rem .4rem"><span class="grow"></span>{help_}</div>{parts[0][1]}"""
     body = "".join(_sec(spec.get("title", ""), html_) for spec, html_ in parts)
-    mob_bar = """<button type="button" class="ui-btn cv-small cv-mob-toggle" onclick="UI_toggleToolbar('cv-leftbar')" title="Toggle Projects / Approvals">&#x2630; Projects</button><button type="button" class="ui-btn cv-small cv-mob-toggle" onclick="UI_toggleToolbar('cv-rightbar')" title="Toggle Tessa Interaction">&#x1F4AC; Tessa</button>""" if (face["id"] == "tessa" and vid == "collab") else ""
-    top = f"""<div class="row" style="flex-wrap:wrap">{mob_bar}{_dim(_esc(face.get("about", "")))}<span class="grow"></span>{help_}<button type="button" class="ui-btn cv-small" onpointerdown="cvChanged(['*'])">&#x21BB;</button></div><div id="cv-msg">{msg}</div><div id="cv-modal"></div><div id="cv-sig" style="display:none"></div>""" if region == "main" else ""
+    is_collab = (face["id"] == "tessa" and vid == "collab")
+    mob_bar = """<button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-leftbar')" title="Toggle Projects / Approvals">&#x2630; Projects</button><button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-rightbar')" title="Toggle Interaction">&#x1F4AC; Interaction</button><button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-bottombar')" title="Toggle Bottom Drawer">&#x25BC; Drawer</button>""" if is_collab else ""
+    top = f"""<div class="row" style="flex-wrap:wrap;gap:.25rem">{mob_bar}{_dim(_esc(face.get("about", "")))}<span class="grow"></span>{help_}<button type="button" class="ui-btn cv-small" onpointerdown="cvChanged(['*'])">&#x21BB;</button></div><div id="cv-msg">{msg}</div><div id="cv-modal"></div><div id="cv-sig" style="display:none"></div>""" if region == "main" else ""
     view_here = region == lay.get("run_view", "right")
-    return f"""{bar}<div class="scroll-pane cv">{top}{"<div id='cv-run-view'></div>" if view_here and region == "main" else ""}{body}{"<div id='cv-run-view'></div>" if view_here and region != "main" else ""}</div>"""
+    return f"""<div class="scroll-pane cv">{top}{"<div id='cv-run-view'></div>" if view_here and region == "main" else ""}{body}{"<div id='cv-run-view'></div>" if view_here and region != "main" else ""}</div>"""
+
+async def _region(request, state: dict, region: str, msg: str = "") -> str:
+    """Matryoshka Doll Frame Renderer:
+    - For `region == "main"`: renders the Face Frame (collapsible view bar) wrapping a Level-2 `UI.frame()`
+      whose `left`, `right`, and `bottom` toolbars belong strictly to the active view (zero cross-tab bleed!).
+    - For targeted OOB refreshes of `left` / `right` / `bottom`: returns just that toolbar's inner HTML."""
+    if region != "main":
+        return await _region_inner(request, state, region, msg)
+    host, tab = AV.lib.get("face", state["active"]), state["tabs"][state["active"]]
+    guest, gview = _guest(host, tab)
+    face = guest if guest else host
+    lay = _layout(face, {"view": gview} if face is guest else tab)
+    vid = lay["id"] if _views(face) else ""
+    hosted = [(host.get("name") or host["id"], not guest, {"embed": ""})] + [(f.get("name") or f["id"], bool(guest) and guest["id"] == f["id"], {"embed": f["id"] + ":"}) for f in _embeds(host)]
+    views = [(v.get("name") or v["id"], v["id"] == vid, {"embed": f"""{guest["id"]}:{v["id"]}"""} if guest else {"view": v["id"]}) for v in _views(face)]
+    bar = (_tab_row("cv-host-tabs", host["id"], hosted) if _embeds(host) else "") + (_tab_row("cv-view-tabs", host["id"], views) if views else "")
+    if _embeds(host) or len(views) > 1:
+        bar = _folded(host, tab, guest, face, vid) if tab.get("rows") == "folded" else f"""<div class="row cv-rows"><div class="grow">{bar}</div><span class="chip cv-link" title="Collapse view bar" {_act("open_tab", id=host["id"], rows="folded")}>&#x25B4;</span></div>"""
+
+    # Build Level-2 scoped toolbars ONLY for regions defined by THIS view!
+    is_collab = (face["id"] == "tessa" and vid == "collab")
+    l2_bars = {}
+    if lay.get("left"):
+        left_h = await _region_inner(request, state, "left")
+        l2_bars["left"] = UI.toolbar(side="left", content=f"""<div id="cv-left">{left_h}</div>""", size="min(22rem, 85vw)" if is_collab else "min(20rem, 85vw)", id="cv-leftbar", nesting_level=2, phone_closed=True, close_on_select=False, start_open=True, resizable=True)
+    if lay.get("right"):
+        right_h = await _region_inner(request, state, "right")
+        l2_bars["right"] = UI.toolbar(side="right", content=f"""<div id="cv-right">{right_h}</div>""", size="min(26rem, 90vw)" if is_collab else "20rem", id="cv-rightbar", nesting_level=2, phone_closed=True, phone_full=is_collab, start_open=True, resizable=True)
+    if lay.get("bottom"):
+        bot_h = await _region_inner(request, state, "bottom")
+        l2_bars["bottom"] = UI.toolbar(side="bottom", content=f"""<div id="cv-bottom">{bot_h}</div>""", size="16rem", id="cv-bottombar", nesting_level=2, phone_closed=True, start_open=False, resizable=True)
+
+    main_h = await _region_inner(request, state, "main", msg)
+    frame_h = UI.frame(main_h, toolbars=l2_bars, nesting_level=2, shell_id=f"""cv-l2-{face["id"]}-{vid or "main"}""") if l2_bars else main_h
+    return f"""{bar}<div class="cv-l2-host">{frame_h}</div>"""
 
 async def _tab_content(request, state: dict):
     state = _tabs(state)
@@ -1176,18 +1228,19 @@ def _with_sides(base_fn):
         state = _tabs(await TM._load(request))
         await TM._save(request, state)
         tab = state["tabs"].get(payload.get("id"), {})
-        imr = await base_fn(request, {**payload, "label": tab.get("label", "Tab"), "icon": tab.get("icon", "")}, imr)
-        state = _tabs(await TM._load(request))
-        for region in ("left", "right"): imr.oob(await _region(request, state, region), REGIONS[region])
-        return imr
+        return await base_fn(request, {**payload, "label": tab.get("label", "Tab"), "icon": tab.get("icon", "")}, imr)
     return _h
 
 async def _refresh(request, imr, face_id: str, msg: str = "", regions: tuple = ()):
     state = _tabs(await TM._load(request))
     if _guest(AV.lib.get("face", state["active"]), state["tabs"][state["active"]])[0] is None or state["tabs"][state["active"]]["embed"].split(":")[0] != face_id: state["active"] = _host(face_id)
-    for region, el in REGIONS.items():
-        if not regions or region in regions: imr.oob(await _region(request, state, region, msg), el)
-    if regions and "main" not in regions and msg: imr.oob(msg, "cv-msg")
+    if not regions or "main" in regions:
+        imr.oob(await _region(request, state, "main", msg), "cv-workspace")
+    else:
+        for region in regions:
+            if region in REGIONS:
+                imr.oob(await _region(request, state, region, msg), REGIONS[region])
+        if msg: imr.oob(msg, "cv-msg")
     return imr
 
 # --- Routes and init ---
@@ -1195,10 +1248,9 @@ async def _refresh(request, imr, face_id: str, msg: str = "", regions: tuple = (
 @router.get("")
 @router.get("/")
 async def root(request: Request):
+    """Level-1 Corvid Module Frame: owns ONLY the top Face tab bar (`cv-top`) and `#cv-workspace`. View-specific toolbars live inside Level-2 sub-frames."""
     state = _tabs(await TM._load(request))
-    bars = {"top": UI.toolbar(side="top", content=await TM.tab_bar_fn(state, "cv-tab-bar", "corvid", 1, allow_new=False, closable=False), size="2.5rem", id="cv-top", nesting_level=1, start_open=True, resizable=False),
-            "left": UI.toolbar(side="left", content=f"""<div id="cv-left">{await _region(request, state, "left")}</div>""", size="min(28rem, 90vw)", id="cv-leftbar", nesting_level=1, phone_closed=True, close_on_select=False, start_open=bool(_layout(AV.lib.get("face", state["active"]), state["tabs"][state["active"]]).get("left")), resizable=True),
-            "right": UI.toolbar(side="right", content=f"""<div id="cv-right">{await _region(request, state, "right")}</div>""", size="19rem", id="cv-rightbar", nesting_level=1, phone_closed=True, phone_full=True, start_open=True, resizable=True)}
+    bars = {"top": UI.toolbar(side="top", content=await TM.tab_bar_fn(state, "cv-tab-bar", "corvid", 1, allow_new=False, closable=False), size="2.5rem", id="cv-top", nesting_level=1, start_open=True, resizable=False)}
     return ENV["templates"].TemplateResponse(name="base.html", request=request, context={"request": request, "user": request.state.user, "nesting_level": 1, "shell_id": IM.branch_id, "content": f"""<div id="cv-workspace">{await _region(request, state, "main")}</div>""", "extra_css": CSS + CM.CSS, "extra_script": CM.SCRIPT + KEEP_OPEN_JS, "toolbars": bars})
 
 @router.post("/upload", response_class=HTMLResponse)
@@ -1224,6 +1276,11 @@ async def audio_file(request: Request, name: str): return await MEDIA.audio_file
 async def install(pid: str, name: str): return HTMLResponse(MACHINES.install_view(pid, name))
 @router.get("/now", response_class=HTMLResponse)
 async def now(request: Request, face: str): return HTMLResponse(await FIGURES.now_html(request, face))
+@router.get("/tessa_ctl", response_class=HTMLResponse)
+async def tessa_ctl(request: Request, face: str, host: str):
+    f, state = AV.lib.get("face", face), _tabs(await TM._load(request))
+    return HTMLResponse(await BESIDE["status_view"].p_tessa_controls(SimpleNamespace(request=request, face=f, spec={"panel": "tessa_controls"}, key="collab:right.0", tab=state["tabs"].get(host, {}), host=host)))
+
 @router.get("/panel", response_class=HTMLResponse)
 async def panel(request: Request, face: str, view: str, region: str, n: int, host: str, bare: int = 0):
     f, state = AV.lib.get("face", face), _tabs(await TM._load(request))
@@ -1324,5 +1381,13 @@ CSS = """
 .cv-form{border-left:3px solid var(--accent);padding:.3rem .5rem;margin:.3rem 0}.cv-log{max-height:18rem;font-size:.7rem;overflow:auto;white-space:pre-wrap}.cv-json{width:100%;min-height:18rem;font-size:.72rem}.cv-doc{max-height:60vh;overflow:auto;font-size:.75rem}.cv-lib-form textarea[name="o_text"]{min-height:20rem}
 .cv-note{border-left:3px solid var(--accent);padding:.3rem .5rem;margin:.3rem 0}.cv-err{border-left:.2em solid #ff6b6b;padding:.3rem .5rem;margin:.3rem 0}
 .cv-tbl{border-collapse:collapse;font-size:.72rem;margin:.2rem 0 .5rem}.cv-tbl td,.cv-tbl th{border:var(--border-thick) solid var(--border);padding:.12rem .4rem;text-align:left;vertical-align:top;word-break:normal;overflow-wrap:anywhere}.cv-tbl td:first-child{min-width:7em}.cv-tbl tr.cv-group td{border-top:calc(var(--border-thick) * 3) solid var(--border)}.cv-tbl.cv-roomy td,.cv-tbl.cv-roomy th{padding:.25rem .7rem}
+.cv-l2-host{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;position:relative}
+#cv-left,#cv-right,#cv-bottom{height:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+#cv-left>.cv,#cv-right>.cv,#cv-bottom>.cv{flex:1;min-height:0;overflow-y:auto}
+#cv-bottom{overflow-y:auto}
+.cv-interaction-frame{height:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.cv-interaction-top{flex:none;padding:.35rem .45rem;border-bottom:var(--border-thick) solid var(--border);background:var(--bg_panel);z-index:5}
+.cv-interaction-chat{flex:1;min-height:0;overflow:hidden;height:auto!important}
+.cv-slots-strip::-webkit-scrollbar{width:.25rem}
 """
 

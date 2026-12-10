@@ -18,6 +18,12 @@ def init(c):
         "corvid_tessa_purge_days": [_h_purge_days],
         "corvid_tessa_clear_today": [_h_clear_today],
         "corvid_tessa_logs": [_h_logs],
+        "corvid_tessa_power": [_h_power],
+        "corvid_talk_focus": [_h_focus],
+        "corvid_tessa_nudge": [_h_nudge],
+        "corvid_tessa_override": [_h_override],
+        "corvid_tessa_audio": [_h_audio_toggle],
+        "corvid_tessa_clear_history": [_h_clear_history],
     })
 
 def _again(c, seconds: int) -> str:
@@ -98,19 +104,52 @@ def _configured_targets(t: dict) -> tuple:
         if "|" in dm: dpid, dasset = dm.split("|", 1)
     return mpid, masset, dpid, dasset
 
-async def p_tessa_controls(c) -> str:
-    """Dedicated control group below Tessa's interaction stream: live-verified Main/Decide residency (never falsely shows Prepared if a node crashed/unloaded), Lifecycle controls, 1-tap mobile Logs viewer, and Stop controls."""
-    t = C._current(c.request, c.face, c.tab)
-    cid, fid = t["id"], c.face["id"]
-    lc = C.AV.executive.lifecycle() if hasattr(C.AV, "executive") else ("focused" if t.get("focus") else "background")
-    active_runs = [r for r in C.AV.director.runs.values() if r.meta.get("state") in C.LIVE and (r.meta.get("notify_cid") == cid or r.id == t.get("pending") or r.plan.get("id") in ("executive_tick", "ai_user_branch", "tessa_branch"))]
-    per_stop = "".join(
-        C._btn(f"""Stop {C._esc((r.meta.get("label") or r.plan.get("id") or r.id)[:22])}""", "run_stop", "ui-btn cv-small", face=fid, id=r.id, now="1")
-        for r in active_runs[:6]
+def _active_slots_strip(cid: str, fid: str, user: str, is_admin: bool) -> str:
+    """Compact scrollable list of ACTIVE Slots 2+ ONLY (placed below status indicators and ABOVE chat so it never interferes with Send; excludes Slot 0/1 and finished runs)."""
+    mine = sorted(
+        (r for r in C.AV.director.runs.values()
+         if r.meta.get("state") in C.LIVE
+         and r.meta.get("started_by")
+         and (r.meta.get("notify_cid") == cid or (is_admin and r.meta.get("owner") == user))
+         and r.plan.get("id") != "executive_tick"),
+        key=lambda r: float(r.meta.get("created") or 0),
+        reverse=True,
     )
+    if not mine: return ""
+    now = time.time()
+    rows = ""
+    for r in mine:
+        cr = float(r.meta.get("created") or now)
+        st_at = time.strftime("%H:%M", time.localtime(cr))
+        rt = _fmt_runtime(now - cr)
+        slot_n = r.meta.get("branch_slot")
+        slot_lbl = f"S{slot_n}" if slot_n is not None else "S2+"
+        lbl = str(r.meta.get("label") or r.meta.get("tool") or r.plan.get("name") or r.id)[:38]
+        rows += f"""<div class="row cv-slot-row" style="gap:.25rem;align-items:center;padding:.15rem .25rem;border-bottom:1px solid var(--border)">
+            <span class="chip cv-mid" title="Active parallel branch slot">{C._esc(slot_lbl)}</span>
+            <b class="grow" style="font-size:.72rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{C._esc(lbl)}">{C._esc(lbl)}</b>
+            <span class="cv-dim mono" style="font-size:.66rem" title="Started {st_at} | Running for {rt}">{st_at} &middot; {rt}</span>
+            {C._btn("Open", "run_view", "ui-btn cv-small", id=r.id, bottom="1", title="Inspect live trace in Bottom Toolbar")}
+            {C._btn("&#x21BB;", "run_again", "ui-btn cv-small", face=fid, id=r.id, title="Restart this task")}
+            {C._btn("&#x25A0;", "run_stop", "ui-btn cv-small cv-danger", face=fid, id=r.id, now="1", title="Stop this slot now")}
+        </div>"""
+    return f"""<div class="cv-slots-strip" style="max-height:7.5rem;overflow-y:auto;border-top:1px solid var(--border);margin-top:.2rem;background:var(--bg)">{rows}</div>"""
+
+async def p_tessa_controls(c) -> str:
+    """Static top control frame inside Collab's Level-2 Interaction Toolbar:
+    - Independent states: On/Off (Executive loop), Focus/Let go (Priority), Prepare/Offload (Models + Core & Current Stream KV)
+    - Nudge (wake executive), Decision Node indicator + One-Shot Override (resets on send), Interactive token gauge
+    - Max 1-line status bar + compact scrollable Active Slots 2+ strip ABOVE chat."""
+    t = C._current(c.request, c.face, c.tab)
+    cid, fid, user = t["id"], c.face["id"], C._user(c.request)
+    is_adm = C._admin(c.request)
+    ex = getattr(C.AV, "executive", None)
+    exec_on = bool(ex and ex.lifecycle() != "off" and ex.config().get("enabled", True))
+    focused = bool(t.get("focus"))
     pj = PREPARE_JOBS.get(cid) or {}
     mpid, masset, dpid, dasset = _configured_targets(t)
-    main_up, main_sv, main_slots, main_err = False, None, 0, ""
+
+    main_up, main_slots, main_err = False, 0, ""
     if mpid and not pj.get("running"):
         msvcs = await _live_svcs(mpid)
         main_sv = next((s for s in msvcs if s.get("status") == "up" and (not masset or s.get("model") == masset)), None)
@@ -126,61 +165,62 @@ async def p_tessa_controls(c) -> str:
         dsvcs = await _live_svcs(dpid)
         decide_up = any(s.get("name") == "llama:decide" and s.get("status") == "up" for s in dsvcs)
 
-    # Reconcile stale Prepared state truthfully when the main model is NOT running!
-    main_offline_while_focused = bool(mpid and not pj.get("running") and not main_up and (lc == "focused" or (pj.get("ok") and pj.get("result"))))
-    mp_name = (C.AV.lib.get("provider", mpid).get("name") or mpid) if mpid and C.AV.lib.has("provider", mpid) else mpid
-    dp_name = (C.AV.lib.get("provider", dpid).get("name") or dpid) if dpid and C.AV.lib.has("provider", dpid) else dpid
+    spec = C._conv_spec(c.face)
+    tok_used, tok_cap = _estimate_stream_tokens(spec, t, user)
+    tok_pct = min(100, round(100 * tok_used / max(1, tok_cap)))
+    tok_cls = "cv-bad" if tok_pct >= 85 else ("cv-mid" if tok_pct >= 65 else "cv-dim")
+    tok_str = f"~{tok_used / 1000:.1f}K/{tok_cap // 1000}K ({tok_pct}%)"
 
-    if pj.get("running"):
-        lc_lbl, lc_cls = "preparing", "cv-mid"
-    elif main_offline_while_focused:
-        lc_lbl, lc_cls = (f"stopped ({main_err})" if main_err else "not loaded"), "cv-bad"
-    else:
-        lc_lbl, lc_cls = lc, {"focused": "cv-ok", "background": "cv-mid", "off": "cv-dim"}.get(lc, "")
+    ov = str(t.get("next_route_override") or "").strip().lower()
+    ov_lbl = {"task": "Next: Tool Loop", "reason": "Next: Deep Reason", "chat": "Next: Chat Only"}.get(ov, "Route: Auto")
+    ov_cls = "ui-btn cv-small cv-on" if ov else "ui-btn cv-small"
 
-    res_chips = ""
-    if mpid:
-        if main_up:
-            res_chips += f"""<span class="chip cv-ok" title="Live verified up on {C._esc(mp_name)}">main: {C._esc((masset or "up")[:16])}@{C._esc(mp_name)} ({main_slots}s)</span>"""
-        elif not pj.get("running"):
-            res_chips += f"""<span class="chip cv-bad" title="Main model is NOT running on {C._esc(mp_name)}">main: offline@{C._esc(mp_name)}</span>"""
-    if dpid:
-        dm_method = str((t.get("inputs") or {}).get("decision_method") or "auto").strip().lower()
-        if dm_method in ("auto", "model"):
-            res_chips += f"""<span class="chip {'cv-ok' if decide_up else 'cv-dim'}" title="Live verified llama:decide on {C._esc(dp_name)}">decide: {C._esc((dasset or 'kev')[:14])} ({'up' if decide_up else 'off'})</span>"""
+    ai_name = (C.COLLAB.ident_of(t).get("name") or t.get("title") or "AI") if hasattr(C.COLLAB, "ident_of") else (t.get("title") or "AI")
+    lr = LAST_ROUTE.get(cid) or {}
+    lr_chip = f"""<span class="chip cv-dim" title="Last decision node output: {C._esc(lr.get('reason', ''))}">{C._esc(lr.get('decision', ''))}</span>""" if lr.get("decision") else ""
 
-    prio_bar = f"""<div class="row" style="flex-wrap:wrap;gap:.25rem">
-        <span class="chip {lc_cls}" title="Live verified state (reconciled against Magpie /services)">{C._esc(lc_lbl)}</span>
-        {res_chips}
-        {C._btn("Prepare", "talk_warm", "ui-btn cv-small" + (" cv-on" if (lc == "focused" and main_up) else ""), face=fid, cid=cid, title="Active-monitored Prepare: loads main + decide (kept) models, checks liveness, and warms/restores Slot 1 Core KV")}
-        {C._btn("Let go", "talk_let_go", "ui-btn cv-small" + (" cv-on" if lc == "background" else ""), face=fid, cid=cid, title="Releases Prepare focus hold cleanly (background priority)")}
-        {C._btn("Offload", "talk_offload", "ui-btn cv-small cv-danger" + (" cv-on" if lc == "off" else ""), face=fid, cid=cid, confirm="Cancel active streams, release focus, save KV, and stop loaded main model(s) cleanly?", title="Stops active runs, cancels stuck jobs, and unloads cleanly without restarting Magpie")}
-        {C._btn("Logs", "tessa_logs", "ui-btn cv-small", face=fid, cid=cid, pid=mpid, title="Open mobile-friendly node logs & 1-tap Copy")}
-    </div>"""
-    today_n = len(C.COLLAB.today(t)) if C.COLLAB.is_stream(cid) else len(t.get("messages") or [])
-    clr_today = C._btn(f"Clear today ({today_n})", "tessa_clear_today", "ui-btn cv-small", face=fid, cid=cid, confirm=f"Clear today's {today_n} message(s) from this stream? Past archived days are kept untouched, and Slot 1 resets to Core KV.") if today_n > 0 else ""
-    stop_bar = f"""<div class="row" style="flex-wrap:wrap;gap:.25rem;margin-top:.3rem;padding-top:.25rem;border-top:1px solid var(--border)">
-        <span class="cv-dim">Streams:</span>
-        {per_stop or '<span class="cv-dim">none active</span>'}
+    on_chip = f"""<span class="chip {'cv-ok' if exec_on else 'cv-dim'}" title="Executive loop (Slot 0): {'ON' if exec_on else 'OFF'}">{'On' if exec_on else 'Off'}</span>"""
+    foc_chip = """<span class="chip cv-mid" title="High resource priority (Focus active)">Focus</span>""" if focused else ""
+    prep_chip = ("""<span class="chip cv-mid">Preparing...</span>""" if pj.get("running")
+                 else f"""<span class="chip cv-ok" title="Models + Core & Stream KV warm ({main_slots} slots)">Prepared ({main_slots}s)</span>""" if main_up
+                 else f"""<span class="chip {'cv-bad' if main_err else 'cv-dim'}" title="Main model offline{': ' + main_err if main_err else ''}">{'Crashed' if main_err else 'Unloaded'}</span>""")
+    dec_chip = f"""<span class="chip {'cv-ok' if decide_up else 'cv-dim'}" title="Decision model (N3)">Dec:{'up' if decide_up else 'off'}</span>""" if dpid else ""
+
+    head_row = f"""<div class="row" style="flex-wrap:wrap;gap:.25rem;align-items:center">
+        <b style="font-size:.82rem">{C._esc(ai_name)}</b>
+        {on_chip}{foc_chip}{prep_chip}{dec_chip}{lr_chip}
+        <span class="{tok_cls} mono" style="font-size:.66rem" title="Interactive stream context estimate vs slot window">{tok_str}</span>
         <span class="grow"></span>
-        {clr_today}
-        {C._btn("Stop all", "tessa_stop_all", "ui-btn cv-small cv-danger", face=fid, cid=cid, confirm="Stop all active streams (main, branches, executive)?")}
+        <button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-rightbar')" title="Hide interaction toolbar">&#x2715;</button>
     </div>"""
+
+    act_row = f"""<div class="row" style="flex-wrap:wrap;gap:.22rem;margin-top:.25rem;align-items:center">
+        {C._btn("Off" if exec_on else "On", "tessa_power", "ui-btn cv-small" + (" cv-on" if exec_on else ""), face=fid, cid=cid, on="0" if exec_on else "1", confirm="Turn AI Off (stops executive loop, releases focus, and offloads models)?" if exec_on else None, title="Executive loop On/Off (Off also clears Focus and Offloads)")}
+        {C._btn("Let go" if focused else "Focus", "talk_let_go" if focused else "talk_focus", "ui-btn cv-small" + (" cv-on" if focused else ""), face=fid, cid=cid, title="Toggle high resource priority (independent of On/Off and Prepare)")}
+        {C._btn("Offload" if main_up else "Prepare", "talk_offload" if main_up else "talk_warm", "ui-btn cv-small" + (" cv-danger" if main_up else ""), face=fid, cid=cid, confirm="Unload models & cancel active jobs cleanly?" if main_up else None, title="Prepare: load models + warm Core KV & current Stream KV (also turns On & Focus) | Offload: unload cleanly")}
+        {C._btn("Nudge", "tessa_nudge", "ui-btn cv-small", face=fid, cid=cid, title="Wake executive loop now to inspect stalled/stopped branches")}
+        {C._btn(ov_lbl, "tessa_override", ov_cls, face=fid, cid=cid, title="One-shot decision node override (cycles Auto / Tool Loop / Deep Reason / Chat Only; auto-resets on send)")}
+        <button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-bottombar')" title="Toggle Bottom Toolbar (Logs, Opened Traces & History)">Logs &amp; History</button>
+    </div>"""
+
     if pj.get("running"):
         el = int(time.time() - (pj.get("started") or time.time()))
-        warm_txt = f"""&#x23F3; {C._esc(pj.get("stage") or "preparing ...")} ({el}s)"""
-        warm_cls = "cv-mid"
-    elif main_offline_while_focused:
-        warm_txt = f"""Main model is no longer running on {mp_name}{f" ({main_err})" if main_err else " (stopped or crashed)"} — tap Logs to inspect/copy crash output, or tap Prepare to reload."""
-        warm_cls = "cv-err"
+        one_line, line_cls = f"&#x23F3; {C._esc(pj.get('stage') or 'preparing ...')} ({el}s)", "cv-mid"
+    elif main_err and not main_up:
+        one_line, line_cls = f"Model stopped ({C._esc(main_err)}) — open Logs & History or click Prepare", "cv-err"
     elif pj.get("result"):
-        warm_txt = C._esc(pj["result"])
-        warm_cls = "cv-ok" if pj.get("ok") else "cv-err"
+        one_line, line_cls = C._esc(pj["result"][:110]), ("cv-ok" if pj.get("ok") else "cv-err")
     else:
-        warm_txt, warm_cls = "", "cv-dim"
-    sec_p = 3 if pj.get("running") else 15
-    poll = _again(c, sec_p).replace(f"every {sec_p}s", f"every {sec_p}s [!this.querySelector('.cv-form')]") if (c.key and (pj.get("running") or lc == "focused" or active_runs)) else ""
-    return f"""<div id="cv-tessa-ctl" {poll}>{prio_bar}<span id="cv-warm-{C._elid(cid)}" class="{warm_cls}" style="display:block;margin-top:.2rem">{warm_txt}</span>{stop_bar}<div id="cv-tessa-logs-{C._elid(cid)}"></div></div>"""
+        one_line, line_cls = "", "cv-dim"
+
+    status_line = f"""<div id="cv-warm-{C._elid(cid)}" class="{line_cls}" style="font-size:.68rem;margin-top:.18rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="{C._esc(pj.get('result') or '')}">{one_line}</div>""" if one_line else f"""<div id="cv-warm-{C._elid(cid)}" class="cv-dim" style="font-size:.68rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>"""
+
+    slots_strip = _active_slots_strip(cid, fid, user, is_adm)
+    active_any = bool(slots_strip)
+    sec_p = 3 if (pj.get("running") or active_any) else 15
+    ctl_url = f"""{C._P}/tessa_ctl?face={C.quote(fid)}&amp;host={C.quote(c.host)}"""
+    poll = f"""hx-get="{ctl_url}" hx-trigger="every {sec_p}s, cv-refresh" hx-swap="outerHTML" """ if (pj.get("running") or exec_on or focused or active_any) else f"""hx-get="{ctl_url}" hx-trigger="cv-refresh" hx-swap="outerHTML" """
+    return f"""<div id="cv-tessa-ctl" class="cv-static-ctl" data-tags="tessa:status tessa:tasks" {poll}>{head_row}{act_row}{status_line}{slots_strip}</div>"""
 
 
 
@@ -189,6 +229,40 @@ import hashlib
 CORE_KV_JOBS: dict = {}   # acct -> {"running": bool, "stage": str, "started": float, "error": str}
 PREPARE_JOBS: dict = {}   # cid -> {"running": bool, "stage": str, "started": float, "result": str, "ok": bool}
 LIVE_RESIDENCY: dict = {} # cid -> {"main": str, "decide": str, "at": float}
+PREPARE_LOG: dict = {}    # cid -> [recent status/prepare log lines for Bottom Toolbar]
+LAST_ROUTE: dict = {}     # cid -> {"decision": str, "reason": str, "ms": float}
+HIDDEN_HISTORY: dict = {} # cid -> cutoff timestamp for Clear History in Bottom Toolbar
+
+
+def _append_log(cid: str, msg: str):
+    arr = PREPARE_LOG.setdefault(cid, [])
+    arr.append(f"[{time.strftime('%H:%M:%S')}] {msg}")
+    if len(arr) > 40: del arr[:-40]
+
+def _stream_kv_meta_path(acct: str):
+    return C.DATA / f"""stream_kv_{acct or "primary"}.json"""
+
+def _stream_kv_filename(acct: str, slots: int = 0, kv_pool: str = "split") -> str:
+    sfx = f"__s{slots}_{kv_pool}" if slots else ""
+    return f"""stream__{acct or "primary"}{sfx}.bin"""
+
+def _fmt_runtime(sec: float) -> str:
+    s = max(0, int(sec))
+    if s < 60: return f"{s}s"
+    m, s = divmod(s, 60)
+    return f"{m}m{s:02d}s" if m < 60 else f"{m // 60}h{m % 60:02d}m"
+
+def _estimate_stream_tokens(spec: dict, t: dict, user: str) -> tuple:
+    """Estimates (used_tokens, max_ctx_tokens) for the current interactive stream (system + today's recalled messages)."""
+    try:
+        sys_txt = _core_system_text(spec, t, user)
+        rec_msgs = C.COLLAB.recalled(t, user) if C.COLLAB.is_stream(t["id"]) else (t.get("messages") or [])
+        chars = len(sys_txt) + sum(len(str(m.get("content") or "")) + len(str(m.get("ctx_note") or "")) + len(str(m.get("turn_note") or "")) + 24 for m in rec_msgs if m.get("role") in ("user", "assistant"))
+        used_tok = max(0, chars // 4)
+    except Exception:
+        used_tok = 0
+    cap_tok = int((t.get("inputs") or {}).get("num_ctx") or 32768)
+    return used_tok, max(4096, cap_tok)
 
 def _core_kv_meta_path(acct: str):
     return C.DATA / f"""core_kv_{acct or "primary"}.json"""
@@ -465,19 +539,42 @@ async def _h_prepare(request, payload, imr):
                         for cand_fn in dict.fromkeys((inter_fn, legacy_inter, core_fn, legacy_core)):
                             rr = await C.PROV.machine(p, "POST", "/api/cache/restore", body={"slot": 1, "model": asset, "filename": cand_fn}, timeout=25.0)
                             if rr.get("restored"): break
+                    inter_txt = f"{st_txt}\n\n{C.AV.router.STATIC_INTERACTIVE_ROLE}".strip()
                     if rr.get("restored"):
-                        kv_note = f"""Core KV restored ({rr.get("file")})"""
+                        kv_note = "Core KV restored"
                     else:
-                        # Slot 1 is cold (new identity, first run for this slot count, or n_stream mismatch): warm Slot 1 now so "hi" is instant!
-                        why_w = "identity updated" if not meta_ok else ("n_stream mismatch" if rr.get("mismatch") else f"building cache for {live_slots} slots ({live_pool})")
-                        await _stage(f"""2/{"3" if use_decide else "2"} warming Slot 1 Core KV ({why_w}) ...""")
-                        inter_txt = f"{st_txt}\n\n{C.AV.router.STATIC_INTERACTIVE_ROLE}".strip()
+                        why_w = "identity updated" if not meta_ok else ("n_stream mismatch" if rr.get("mismatch") else f"building {live_slots}s {live_pool}")
+                        await _stage(f"""2/3 warming Slot 1 Core KV ({why_w}) ...""")
                         fres = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": inter_txt}], "filename": inter_fn}, timeout=600.0)
                         if fres.get("saved"):
                             _core_kv_save_meta(acct, cur_h, cur_m, fres, b["provider"])
-                            kv_note = f"""Core KV warmed & saved ({fres.get("n_saved", "?")} tok, {live_slots} slots {live_pool})"""
+                            kv_note = f"""Core KV warmed ({fres.get("n_saved", "?")} tok)"""
                         else:
-                            kv_note = f"""Core KV warm failed ({fres.get("reason") or rr.get("reason") or "check node log"})"""
+                            kv_note = f"""Core KV failed ({fres.get("reason") or rr.get("reason") or "check logs"})"""
+                    # Stage 3: Warm CURRENT STREAM KV on Slot 1 (today's conversation turns on top of Core KV!)
+                    rec_msgs = [{"role": m["role"], "content": str(m.get("content") or "")} for m in C.COLLAB.recalled(t, user) if m.get("role") in ("user", "assistant") and str(m.get("content") or "").strip()]
+                    if rec_msgs:
+                        s_fn = _stream_kv_filename(acct, live_slots_n, live_pool)
+                        s_hash = hashlib.sha256((cur_h + json.dumps(rec_msgs, ensure_ascii=False)).encode("utf-8")).hexdigest()[:16]
+                        s_meta_p = _stream_kv_meta_path(acct)
+                        s_ok = False
+                        if s_meta_p.exists():
+                            try: s_ok = (json.loads(s_meta_p.read_text()).get("hash") == s_hash)
+                            except Exception: pass
+                        sr = {"restored": False}
+                        if s_ok:
+                            await _stage(f"3/3 restoring Current Stream KV ({len(rec_msgs)} msgs) ...")
+                            sr = await C.PROV.machine(p, "POST", "/api/cache/restore", body={"slot": 1, "model": asset, "filename": s_fn}, timeout=30.0)
+                        if sr.get("restored"):
+                            kv_note += f" + Stream KV restored ({len(rec_msgs)} msgs)"
+                        else:
+                            await _stage(f"3/3 warming Current Stream KV delta ({len(rec_msgs)} msgs) ...")
+                            sfres = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": inter_txt}, *rec_msgs], "filename": s_fn}, timeout=600.0)
+                            if sfres.get("saved"):
+                                C.BI.write_json_atomic(s_meta_p, {"hash": s_hash, "msgs": len(rec_msgs), "n_saved": sfres.get("n_saved"), "file": s_fn, "at": time.strftime("%Y-%m-%d %H:%M:%S")})
+                                kv_note += f""" + Stream KV warm ({sfres.get("n_saved", "?")} tok, {len(rec_msgs)} msgs)"""
+                            else:
+                                kv_note += " + Stream KV delta skipped"
                 except Exception as e:
                     kv_note = f"Core KV failed ({type(e).__name__}: {e})"
                 C._recheck(p["id"])
@@ -500,9 +597,11 @@ async def _h_prepare(request, payload, imr):
                     if got.get("main"): got["main"]["how"] += "; speech skipped (optional)"
             words, _, ok = said(got, time.time() - PREPARE_JOBS[cid]["started"])
             PREPARE_JOBS[cid] = {"running": False, "stage": "", "started": 0.0, "result": words, "ok": ok}
+            _append_log(cid, words)
             return got
         except Exception as e:
             PREPARE_JOBS[cid] = {"running": False, "stage": "", "started": 0.0, "result": f"Prepare failed: {type(e).__name__}: {e}", "ok": False}
+            _append_log(cid, PREPARE_JOBS[cid]["result"])
             raise
     C._talk_save(user, {**t, "focus": True})
     _later(sid, user, both)
@@ -752,3 +851,137 @@ async def _h_logs(request, payload, imr):
         <textarea id="{ta_id}" class="cm-input mono" rows="12" style="width:100%;font-size:.7rem;white-space:pre;overflow:auto" readonly>{C._esc(text_out)}</textarea>
     </div>"""
     return imr.oob(panel, slot_id)
+
+async def _h_power(request, payload, imr):
+    """Toggle Executive loop On/Off. Off also releases Focus and triggers Offload cleanly. On turns Executive loop on without forcing Prepare."""
+    user, cid = C._user(request), payload["cid"]
+    turn_on = str(payload.get("on") or "") in ("1", "true", "True", "on")
+    if not turn_on:
+        _append_log(cid, "Turning AI Off (releasing focus & offloading models)...")
+        return await _h_offload(request, payload, imr)
+    if hasattr(C.AV, "executive"):
+        C.AV.executive.set_lifecycle("background", user=user, cid=cid)
+    _append_log(cid, "Executive loop turned On (background mode; not forced Prepared).")
+    C._changed(imr, "tessa:status", "tessa:tasks")
+    return imr.oob(C._note("Executive loop On."), "cv-msg")
+
+async def _h_focus(request, payload, imr):
+    """Sets high resource priority (Focus) independently of Prepare/On."""
+    user, cid = C._user(request), payload["cid"]
+    t = C._talk(user, cid)
+    C._talk_save(user, {**t, "focus": True})
+    if hasattr(C.AV, "executive") and C.AV.executive.lifecycle() != "off":
+        C.AV.executive.set_lifecycle("focused", user=user, cid=cid)
+    _append_log(cid, "Priority set to Focus (max priority).")
+    C._changed(imr, "tessa:status", "tessa:tasks")
+    return imr.oob(C._note("Focus enabled (high priority)."), "cv-msg")
+
+async def _h_nudge(request, payload, imr):
+    """Wakes the Executive Function loop immediately to inspect stalled/stopped work and report or recover."""
+    user, cid = C._user(request), payload["cid"]
+    t = C._talk(user, cid)
+    if hasattr(C.AV, "executive"):
+        ex = C.AV.executive
+        if ex.lifecycle() == "off":
+            ex.set_lifecycle("focused" if t.get("focus") else "background", user=user, cid=cid)
+        ex.interject(user, cid, "[User Nudge] Check active/recently stopped branches and tasks now; report progress or restart stalled work if needed.", active_rid=t.get("pending") or "", priority=2)
+        _append_log(cid, "Nudge sent to Executive Loop (Slot 0 priority-2 check triggered).")
+        C._changed(imr, "tessa:status", "tessa:tasks")
+        return imr.oob(C._note("Nudge sent to Executive Loop."), "cv-msg")
+    return imr.oob(C._note("Executive loop is not active on this portal.", True), "cv-msg")
+
+async def _h_override(request, payload, imr):
+    """Cycles one-shot decision node override (Auto -> Force Tool Loop -> Force Deep Reason -> Chat Only); auto-resets on send."""
+    user, cid = C._user(request), payload["cid"]
+    t = C._talk(user, cid)
+    order = ("", "task", "reason", "chat")
+    cur = str(t.get("next_route_override") or "")
+    nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "task"
+    C._talk_save(user, {**t, "next_route_override": nxt})
+    C._changed(imr, "tessa:status")
+    lbl = {"task": "Next message will FORCE a Slot 2+ tool branch", "reason": "Next message will FORCE a deep reasoning branch", "chat": "Next message will stay Chat Only"}.get(nxt, "Decision override cleared (Auto)")
+    return imr.oob(C._note(lbl), "cv-msg")
+
+async def _h_audio_toggle(request, payload, imr):
+    """Corvid audio hook called directly by ChatManager's native Mic (STT) and Speaker (TTS) buttons."""
+    user, cid, ch = C._user(request), payload["cid"], str(payload.get("ch") or "")
+    t = C._talk(user, cid)
+    sp = dict(t.get("speech") or {})
+    if ch == "mic":
+        sp["hear_on"] = not bool(sp.get("hear_on", False))
+        sp["listen"] = "open" if sp["hear_on"] else "hold"
+        msg = "Microphone (STT - you talking) ON" if sp["hear_on"] else "Microphone (STT) OFF"
+    else:
+        sp["speak_on"] = not bool(sp.get("speak_on", False))
+        sp["speak"] = "always" if sp["speak_on"] else "off"
+        msg = "Speaker Audio (TTS - AI talking) ON" if sp["speak_on"] else "Speaker Audio (TTS) OFF"
+        if not sp["speak_on"]:
+            await C.ENV["push_to_client"](user, {"t": "trigger", "event": "cm-voice-stop", "detail": {"sid": cid}})
+    C._talk_save(user, {**t, "speech": sp})
+    # Re-render just the audio toggle button in place via OOB so chat never resets!
+    if ch == "mic":
+        m_on = bool(sp["hear_on"])
+        mv = C._esc(json.dumps({"type": "corvid_tessa_audio", "face": payload.get("face", "tessa"), "cid": cid, "ch": "mic", "lvl": 1, "branch": C.IM.branch_id}))
+        imr.raw(f"""<button type="button" id="cm-stt-{cid}" class="cm-qbtn cm-stt{' active' if m_on else ''}" hx-swap-oob="outerHTML" hx-post="/im/in" hx-swap="none" hx-vals='{mv}' title="Microphone (STT - you talking): {'ON' if m_on else 'OFF'}">&#x1F3A4; {'STT' if m_on else ''}</button>""")
+    else:
+        s_on = bool(sp["speak_on"])
+        sv = C._esc(json.dumps({"type": "corvid_tessa_audio", "face": payload.get("face", "tessa"), "cid": cid, "ch": "speaker", "lvl": 1, "branch": C.IM.branch_id}))
+        imr.raw(f"""<button type="button" id="cm-tts-{cid}" class="cm-qbtn cm-tts{' active' if s_on else ''}" hx-swap-oob="outerHTML" hx-post="/im/in" hx-swap="none" hx-vals='{sv}' onclick="cmVoice.setMuted('{cid}', {'true' if s_on else 'false'})" title="Speaker Audio (TTS - AI talking): {'ON' if s_on else 'OFF'}">{'&#x1F50A; TTS' if s_on else '&#x1F507;'}</button>""")
+    return imr.oob(C._note(msg), "cv-msg")
+
+async def _h_clear_history(request, payload, imr):
+    cid = payload["cid"]
+    HIDDEN_HISTORY[cid] = time.time()
+    C._changed(imr, "tessa:tasks")
+    return imr.oob(C._note("Cleared finished task history."), "cv-msg")
+
+async def p_collab_bottom(c) -> str:
+    """Native Level-2 Bottom Toolbar for Collab: holds opened Slot 2+ traces (#cv-run-view), Finished Slot History (frozen runtime), verbose Prepare/Status log, 1-tap Mobile Node Logs, and stream maintenance."""
+    t = C._current(c.request, c.face, c.tab)
+    cid, fid, user = t["id"], c.face["id"], C._user(c.request)
+    is_adm = C._admin(c.request)
+    mpid, _, _, _ = _configured_targets(t)
+
+    cutoff = float(HIDDEN_HISTORY.get(cid) or 0.0)
+    done_runs = sorted(
+        (r for r in C.AV.director.runs.values()
+         if r.meta.get("state") not in C.LIVE
+         and r.meta.get("started_by")
+         and (r.meta.get("notify_cid") == cid or (is_adm and r.meta.get("owner") == user))
+         and r.plan.get("id") != "executive_tick"
+         and float(r.meta.get("created") or 0) > cutoff),
+        key=lambda r: float(r.meta.get("created") or 0),
+        reverse=True,
+    )[:15]
+    hist_rows = ""
+    for r in done_runs:
+        st_name = r.meta.get("state", "")
+        cr = float(r.meta.get("created") or 0)
+        end = float(r.meta.get("ended") or cr)
+        st_at = time.strftime("%H:%M", time.localtime(cr)) if cr else "-"
+        dur = _fmt_runtime(max(0.0, end - cr)) if cr else "-"
+        lbl = str(r.meta.get("label") or r.meta.get("tool") or r.plan.get("name") or r.id)[:48]
+        hist_rows += f"""<div class="row" style="gap:.3rem;padding:.15rem 0;border-bottom:1px solid var(--border)">
+            <span class="chip {C._STATE.get(st_name, '')}">{C._esc(st_name)}</span>
+            <b class="grow" style="font-size:.74rem">{C._esc(lbl)}</b>
+            <span class="cv-dim mono" style="font-size:.68rem">started {st_at} &middot; ran {dur}</span>
+            {C._btn("Open", "run_view", "ui-btn cv-small", id=r.id, bottom="1")}
+            {C._btn("Restart", "run_again", "ui-btn cv-small", face=fid, id=r.id)}
+        </div>"""
+    clr_hist = C._btn("Clear history", "tessa_clear_history", "ui-btn cv-small", face=fid, cid=cid) if done_runs else ""
+    hist_h = f"""<details id="cv-bot-hist" open><summary class="row"><b class="grow">Finished Slot History ({len(done_runs)})</b>{clr_hist}</summary>{hist_rows or C._dim("No finished background tasks yet.")}</details>"""
+
+    plines = PREPARE_LOG.get(cid) or []
+    plog_h = f"""<details id="cv-bot-plog"><summary><b>Status &amp; Prepare Log ({len(plines)})</b></summary><pre class="quote-block mono cv-log">{C._esc(chr(10).join(reversed(plines)) or "(empty)")}</pre></details>"""
+
+    today_n = len(C.COLLAB.today(t)) if C.COLLAB.is_stream(cid) else len(t.get("messages") or [])
+    clr_today = C._btn(f"Clear today ({today_n})", "tessa_clear_today", "ui-btn cv-small", face=fid, cid=cid, confirm=f"Clear today's {today_n} message(s)?") if today_n > 0 else ""
+    tools_row = f"""<div class="row" style="flex-wrap:wrap;gap:.3rem;margin-bottom:.35rem;padding-bottom:.3rem;border-bottom:1px solid var(--border)">
+        <b>Collab Bottom Toolbar</b>
+        {C._btn("Node Logs (Mobile Copy)", "tessa_logs", "ui-btn cv-small", face=fid, cid=cid, pid=mpid)}
+        {clr_today}
+        {C._btn("Stop all streams", "tessa_stop_all", "ui-btn cv-small cv-danger", face=fid, cid=cid, confirm="Stop all active streams and cancel queued node jobs?")}
+        <span class="grow"></span>
+        <button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-bottombar', false)" title="Hide Bottom Toolbar">&#x2715; Hide</button>
+    </div>"""
+    return f"""<div id="cv-collab-bottom" style="padding:.35rem .55rem">{tools_row}<div id="cv-run-view"></div><div id="cv-tessa-logs-{C._elid(cid)}"></div>{hist_h}{plog_h}</div>"""
