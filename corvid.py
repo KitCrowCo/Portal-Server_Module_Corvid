@@ -1276,6 +1276,11 @@ async def audio_file(request: Request, name: str): return await MEDIA.audio_file
 async def install(pid: str, name: str): return HTMLResponse(MACHINES.install_view(pid, name))
 @router.get("/now", response_class=HTMLResponse)
 async def now(request: Request, face: str): return HTMLResponse(await FIGURES.now_html(request, face))
+@router.get("/collab_bottom", response_class=HTMLResponse)
+async def collab_bottom(request: Request, face: str, host: str):
+    f, state = AV.lib.get("face", face), _tabs(await TM._load(request))
+    return HTMLResponse(await BESIDE["status_view"].p_collab_bottom(SimpleNamespace(request=request, face=f, spec={"panel": "collab_bottom"}, key="collab:bottom.0", tab=state["tabs"].get(host, {}), host=host)))
+
 @router.get("/tessa_ctl", response_class=HTMLResponse)
 async def tessa_ctl(request: Request, face: str, host: str):
     f, state = AV.lib.get("face", face), _tabs(await TM._load(request))

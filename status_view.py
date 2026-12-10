@@ -78,17 +78,20 @@ async def _h_act(request, payload, imr):
 
 # --- Dedicated Tessa Lifecycle & Stop Controls Panel (Milestone B & C) ---
 
-async def _live_svcs(pid: str) -> list:
-    """Reads live /services for provider `pid` through Aviary's seen cache (12s TTL, max 1.2s wait so UI never hangs)."""
-    if not pid or not C.AV.lib.has("provider", pid): return []
+async def _live_svcs(pid: str) -> tuple:
+    """Reads live /services for provider `pid` through Aviary's seen cache (8s TTL).
+    Returns `(reachable: bool, services: list, err: str)` — NEVER returns stale cached `up` services when the node is offline/rebooting."""
+    if not pid or not C.AV.lib.has("provider", pid): return False, [], "not configured"
     p = C.AV.lib.get("provider", pid)
-    if p.get("speaks"): return []
+    if p.get("speaks"): return True, [], ""
     try:
-        r = await C.AV.seen.fresh(f"{pid}:services", lambda: C.PROV.machine(p, "GET", "/services", timeout=6.0), 12.0, 1.2)
+        r = await C.AV.seen.fresh(f"{pid}:services", lambda: C.PROV.machine(p, "GET", "/services", timeout=5.0), 8.0, 1.2)
+        if r.get("error") or r.get("away"):
+            return False, [], str(r.get("error") or "unreachable")
         val = r.get("value")
-        return list(val.get("services") or []) if isinstance(val, dict) else []
-    except Exception:
-        return []
+        return True, (list(val.get("services") or []) if isinstance(val, dict) else []), ""
+    except Exception as e:
+        return False, [], f"{type(e).__name__}: {e}"
 
 def _configured_targets(t: dict) -> tuple:
     """Returns (main_pid, main_asset, decide_pid, decide_asset) from LIVE_RESIDENCY + identity/stream config."""
@@ -149,21 +152,24 @@ async def p_tessa_controls(c) -> str:
     pj = PREPARE_JOBS.get(cid) or {}
     mpid, masset, dpid, dasset = _configured_targets(t)
 
-    main_up, main_slots, main_err = False, 0, ""
+    main_up, main_slots, main_err, main_reach = False, 0, "", True
     if mpid and not pj.get("running"):
-        msvcs = await _live_svcs(mpid)
-        main_sv = next((s for s in msvcs if s.get("status") == "up" and (not masset or s.get("model") == masset)), None)
-        if main_sv:
-            main_up = True
-            main_slots = int(main_sv.get("slots") or (main_sv.get("meta") or {}).get("parallel") or 1)
+        main_reach, msvcs, m_rerr = await _live_svcs(mpid)
+        if not main_reach:
+            main_err = "node offline"
         else:
-            dead_sv = next((s for s in msvcs if str(s.get("name") or "").startswith("llama:") and ("fail" in str(s.get("status") or "") or "exit" in str(s.get("status") or ""))), None)
-            if dead_sv: main_err = str(dead_sv.get("status") or "exited")
+            main_sv = next((s for s in msvcs if s.get("status") == "up" and (not masset or s.get("model") == masset)), None)
+            if main_sv:
+                main_up = True
+                main_slots = int(main_sv.get("slots") or (main_sv.get("meta") or {}).get("parallel") or 1)
+            else:
+                dead_sv = next((s for s in msvcs if str(s.get("name") or "").startswith("llama:") and ("fail" in str(s.get("status") or "") or "exit" in str(s.get("status") or ""))), None)
+                if dead_sv: main_err = str(dead_sv.get("status") or "exited")
 
-    decide_up = False
+    decide_up, decide_reach = False, True
     if dpid and not pj.get("running"):
-        dsvcs = await _live_svcs(dpid)
-        decide_up = any(s.get("name") == "llama:decide" and s.get("status") == "up" for s in dsvcs)
+        decide_reach, dsvcs, _ = await _live_svcs(dpid)
+        decide_up = decide_reach and any(s.get("name") == "llama:decide" and s.get("status") == "up" for s in dsvcs)
 
     spec = C._conv_spec(c.face)
     tok_used, tok_cap = _estimate_stream_tokens(spec, t, user)
@@ -179,12 +185,15 @@ async def p_tessa_controls(c) -> str:
     lr = LAST_ROUTE.get(cid) or {}
     lr_chip = f"""<span class="chip cv-dim" title="Last decision node output: {C._esc(lr.get('reason', ''))}">{C._esc(lr.get('decision', ''))}</span>""" if lr.get("decision") else ""
 
-    on_chip = f"""<span class="chip {'cv-ok' if exec_on else 'cv-dim'}" title="Executive loop (Slot 0): {'ON' if exec_on else 'OFF'}">{'On' if exec_on else 'Off'}</span>"""
+    actual_on = exec_on and main_reach
+    on_chip = (f"""<span class="chip cv-bad" title="Intent: On, but target node is offline/unreachable">Off (node down)</span>""" if (exec_on and not main_reach)
+               else f"""<span class="chip {'cv-ok' if actual_on else 'cv-dim'}" title="Executive loop (Slot 0): {'ON' if actual_on else 'OFF'}">{'On' if actual_on else 'Off'}</span>""")
     foc_chip = """<span class="chip cv-mid" title="High resource priority (Focus active)">Focus</span>""" if focused else ""
     prep_chip = ("""<span class="chip cv-mid">Preparing...</span>""" if pj.get("running")
                  else f"""<span class="chip cv-ok" title="Models + Core & Stream KV warm ({main_slots} slots)">Prepared ({main_slots}s)</span>""" if main_up
+                 else f"""<span class="chip cv-bad" title="Main node unreachable or rebooting">Node Offline</span>""" if not main_reach
                  else f"""<span class="chip {'cv-bad' if main_err else 'cv-dim'}" title="Main model offline{': ' + main_err if main_err else ''}">{'Crashed' if main_err else 'Unloaded'}</span>""")
-    dec_chip = f"""<span class="chip {'cv-ok' if decide_up else 'cv-dim'}" title="Decision model (N3)">Dec:{'up' if decide_up else 'off'}</span>""" if dpid else ""
+    dec_chip = f"""<span class="chip {'cv-ok' if decide_up else ('cv-bad' if not decide_reach else 'cv-dim')}" title="Decision model (N3)">Dec:{'up' if decide_up else ('down' if not decide_reach else 'off')}</span>""" if dpid else ""
 
     head_row = f"""<div class="row" style="flex-wrap:wrap;gap:.25rem;align-items:center">
         <b style="font-size:.82rem">{C._esc(ai_name)}</b>
@@ -213,7 +222,8 @@ async def p_tessa_controls(c) -> str:
     else:
         one_line, line_cls = "", "cv-dim"
 
-    status_line = f"""<div id="cv-warm-{C._elid(cid)}" class="{line_cls}" style="font-size:.68rem;margin-top:.18rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="{C._esc(pj.get('result') or '')}">{one_line}</div>""" if one_line else f"""<div id="cv-warm-{C._elid(cid)}" class="cv-dim" style="font-size:.68rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>"""
+    full_tip = str(pj.get("result") or one_line or "")
+    status_line = f"""<div id="cv-warm-{C._elid(cid)}" class="{line_cls} cv-link" onclick="UI_toggleToolbar('cv-bottombar', true)" style="font-size:.68rem;margin-top:.18rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="{C._esc(full_tip)} (Tap to open &amp; copy full message in Bottom Toolbar)">{one_line}</div>""" if one_line else f"""<div id="cv-warm-{C._elid(cid)}" class="cv-dim" style="font-size:.68rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>"""
 
     slots_strip = _active_slots_strip(cid, fid, user, is_adm)
     active_any = bool(slots_strip)
@@ -971,8 +981,15 @@ async def p_collab_bottom(c) -> str:
     clr_hist = C._btn("Clear history", "tessa_clear_history", "ui-btn cv-small", face=fid, cid=cid) if done_runs else ""
     hist_h = f"""<details id="cv-bot-hist" open><summary class="row"><b class="grow">Finished Slot History ({len(done_runs)})</b>{clr_hist}</summary>{hist_rows or C._dim("No finished background tasks yet.")}</details>"""
 
-    plines = PREPARE_LOG.get(cid) or []
-    plog_h = f"""<details id="cv-bot-plog"><summary><b>Status &amp; Prepare Log ({len(plines)})</b></summary><pre class="quote-block mono cv-log">{C._esc(chr(10).join(reversed(plines)) or "(empty)")}</pre></details>"""
+    pj_now = PREPARE_JOBS.get(cid) or {}
+    plines = list(PREPARE_LOG.get(cid) or [])
+    if pj_now.get("result") and not any(pj_now["result"] in x for x in plines[-2:]):
+        plines.append(f"[latest] {pj_now['result']}")
+    plog_txt = chr(10).join(reversed(plines)) or "(empty)"
+    plog_ta_id = f"cv-plog-ta-{C._elid(cid)}"
+    copy_plog_js = f"""(function(){{var t=document.getElementById('{plog_ta_id}');if(!t)return;if(window.cmCopyText){{cmCopyText(t.value);}}else if(navigator.clipboard&&navigator.clipboard.writeText){{navigator.clipboard.writeText(t.value);}}else{{t.focus();t.select();document.execCommand('copy');}}}})()"""
+    open_plog = " open" if (pj_now.get("result") and not pj_now.get("ok")) else ""
+    plog_h = f"""<details id="cv-bot-plog"{open_plog}><summary class="row"><b class="grow">Status &amp; Prepare Log ({len(plines)})</b><button type="button" class="ui-btn cv-small" onclick="event.stopPropagation();{copy_plog_js}">Copy status log</button></summary><textarea id="{plog_ta_id}" class="cm-input mono" rows="6" style="width:100%;font-size:.7rem;white-space:pre-wrap;overflow:auto" readonly>{C._esc(plog_txt)}</textarea></details>"""
 
     today_n = len(C.COLLAB.today(t)) if C.COLLAB.is_stream(cid) else len(t.get("messages") or [])
     clr_today = C._btn(f"Clear today ({today_n})", "tessa_clear_today", "ui-btn cv-small", face=fid, cid=cid, confirm=f"Clear today's {today_n} message(s)?") if today_n > 0 else ""
@@ -984,4 +1001,5 @@ async def p_collab_bottom(c) -> str:
         <span class="grow"></span>
         <button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-bottombar', false)" title="Hide Bottom Toolbar">&#x2715; Hide</button>
     </div>"""
-    return f"""<div id="cv-collab-bottom" style="padding:.35rem .55rem">{tools_row}<div id="cv-run-view"></div><div id="cv-tessa-logs-{C._elid(cid)}"></div>{hist_h}{plog_h}</div>"""
+    bot_url = f"""{C._P}/collab_bottom?face={C.quote(fid)}&amp;host={C.quote(c.host)}"""
+    return f"""<div id="cv-collab-bottom" data-tags="tessa:status tessa:tasks" hx-get="{bot_url}" hx-trigger="cv-refresh" hx-swap="outerHTML" style="padding:.35rem .55rem">{tools_row}<div id="cv-run-view"></div><div id="cv-tessa-logs-{C._elid(cid)}"></div>{plog_h}{hist_h}</div>"""
