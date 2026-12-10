@@ -16,6 +16,7 @@ def init(c):
         "corvid_tessa_finalize": [_h_finalize],
         "corvid_tessa_stop_all": [_h_stop_all],
         "corvid_tessa_purge_days": [_h_purge_days],
+        "corvid_tessa_clear_today": [_h_clear_today],
     })
 
 def _again(c, seconds: int) -> str:
@@ -87,11 +88,14 @@ async def p_tessa_controls(c) -> str:
         {C._btn("Let go", "talk_let_go", "ui-btn cv-small" + (" cv-on" if lc == "background" else ""), face=fid, cid=cid, title="Downgrade to background priority: tasks keep running and yield to higher-priority users, 15-min lazy idle check")}
         {C._btn("Offload", "talk_offload", "ui-btn cv-small cv-danger" + (" cv-on" if lc == "off" else ""), face=fid, cid=cid, confirm="Offload Tessa (save KV, stop executive loop, unload model from RAM/VRAM)?", title="Turns Tessa off and unloads the model cleanly")}
     </div>"""
+    today_n = len(C.COLLAB.today(t)) if C.COLLAB.is_stream(cid) else len(t.get("messages") or [])
+    clr_today = C._btn(f"Clear today ({today_n})", "tessa_clear_today", "ui-btn cv-small", face=fid, cid=cid, confirm=f"Clear today's {today_n} message(s) from this stream? Past archived days are kept untouched, and Slot 1 resets to Core KV.") if today_n > 0 else ""
     stop_bar = f"""<div class="row" style="flex-wrap:wrap;gap:.25rem;margin-top:.3rem;padding-top:.25rem;border-top:1px solid var(--border)">
         <span class="cv-dim">Streams:</span>
         {per_stop or '<span class="cv-dim">none active</span>'}
         <span class="grow"></span>
-        {C._btn("Stop all Tessa", "tessa_stop_all", "ui-btn cv-small cv-danger", face=fid, cid=cid, confirm="Stop all active Tessa streams (main, branches, executive)?")}
+        {clr_today}
+        {C._btn("Stop all", "tessa_stop_all", "ui-btn cv-small cv-danger", face=fid, cid=cid, confirm="Stop all active streams (main, branches, executive)?")}
     </div>"""
     pj = PREPARE_JOBS.get(cid) or {}
     if pj.get("running"):
@@ -123,22 +127,59 @@ def _core_system_text(spec: dict, t: dict, user: str) -> str:
     arch_id = ins.get("architecture_block") or ((pl.get("params") or {}).get("architecture_block") or {}).get("default") or ""
     arch_txt = str(C.AV.lib.get("context", arch_id).get("text") or "") if arch_id and C.AV.lib.has("context", arch_id) else ""
     base_sys = "\n\n".join(x for x in (str(ins.get("system") or ""), arch_txt) if x.strip())
-    st_txt, _, _ = C.STEPS.arrange(C.AV.lib, ins.get("blocks"), base_sys, [], ins.get("fill"), owner=user)
+    st_txt, _, _ = C.STEPS.arrange(C.AV.lib, ins.get("blocks"), base_sys, [], ins.get("fill"), owner=user, include_known=False)
     return st_txt
 
+def _stream_warm_opts(b: dict, ins: dict) -> dict:
+    """Single source of truth for stream warm options used by BOTH Prepare and Build / Finalize Core KV so n_stream (slots + kv_pool) always matches."""
+    req_slots = int(ins.get("at_once") or 0) or 4
+    base_o = b.get("body", {}).get("options") or {}
+    return {
+        **base_o,
+        "min_slots": req_slots,
+        "parallel": max(req_slots, int(base_o.get("parallel") or 1)),
+        **({"num_ctx": int(ins["num_ctx"])} if ins.get("num_ctx") else {}),
+        **({"kv_pool": str(ins["kv_pool"])} if ins.get("kv_pool") else {}),
+    }
+
+async def _live_topology(p: dict, asset: str, ins: dict) -> tuple:
+    """Reads live (slots, kv_pool) from the node's running service so Core KV files are keyed to exact llama.cpp n_stream topology."""
+    fallback_pool = "unified" if str(ins.get("kv_pool") or "").strip().lower() == "unified" else "split"
+    try:
+        svcs = (await C.PROV.machine(p, "GET", "/services", timeout=8.0)).get("services") or []
+        sv = next((x for x in svcs if x.get("model") == asset and x.get("status") == "up"), None)
+        if not sv: sv = next((x for x in svcs if str(x.get("name") or "").startswith("llama:") and x.get("status") == "up"), None)
+        if sv:
+            slots = int(sv.get("slots") or (sv.get("meta") or {}).get("parallel") or 0)
+            pool = str((sv.get("meta") or {}).get("kv_pool") or fallback_pool).strip().lower() or "split"
+            return slots, pool
+    except Exception:
+        pass
+    return 0, fallback_pool
+
+def _core_kv_filenames(acct: str, slots: int, kv_pool: str) -> tuple:
+    """Topology-tagged Core KV filenames (prevents llama_state_seq_load_file n_stream mismatch when slot count or kv_pool changes)."""
+    tag = f"s{slots}_{kv_pool}" if slots > 0 else kv_pool
+    return f"core__{acct}__interactive__{tag}.bin", f"core__{acct}__{tag}.bin"
+
 def _core_kv_hash(spec: dict, t: dict, user: str) -> tuple:
-    """Returns (sha256_16, model_str, arranged_system_text) representing the entity's current core identity build."""
+    """Returns (sha256_16, model_str, arranged_system_text) representing the entity's current core identity + kv_pool mode."""
     st_txt = _core_system_text(spec, t, user)
     ident = C.COLLAB.ident_of(t)
     model = str(ident.get("model") or "")
     loras = ",".join(ident.get("loras") or [])
-    h = hashlib.sha256(f"{model}|{loras}|{st_txt}".encode("utf-8")).hexdigest()[:16]
+    kv_pool = str((t.get("inputs") or {}).get("kv_pool") or "split").strip().lower() or "split"
+    h = hashlib.sha256(f"{model}|{loras}|{kv_pool}|{st_txt}".encode("utf-8")).hexdigest()[:16]
     return h, model, st_txt
 
 def _core_kv_save_meta(acct: str, h: str, model: str, res: dict, provider: str = ""):
     p = _core_kv_meta_path(acct)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps({"hash": h, "model": model, "file": res.get("file", ""), "n_saved": res.get("n_saved"), "provider": provider, "at": time.strftime("%Y-%m-%d %H:%M")}, indent=1))
+    p.write_text(json.dumps({
+        "hash": h, "model": model, "file": res.get("file", ""), "n_saved": res.get("n_saved"),
+        "slots": res.get("slots"), "kv_pool": res.get("kv_pool") or "split", "method": res.get("method") or "",
+        "provider": provider, "at": time.strftime("%Y-%m-%d %H:%M"),
+    }, indent=1))
 
 def _core_kv_status(spec: dict, t: dict, user: str) -> tuple:
     """Returns (chip_cls, chip_label, detail_text, running) including live build progress or last error across refreshes."""
@@ -155,9 +196,10 @@ def _core_kv_status(spec: dict, t: dict, user: str) -> tuple:
     try:
         meta = json.loads(p.read_text())
         cur_h, _, _ = _core_kv_hash(spec, t, user)
+        topo_s = f"""{meta["slots"]} slot(s) ({meta.get("kv_pool") or "split"})""" if meta.get("slots") else (meta.get("kv_pool") or "split")
         if meta.get("hash") == cur_h:
-            return "cv-ok", "Matches current identity", f"""{meta.get("n_saved") or "?"} tokens | {meta.get("file") or "core.bin"} | built {meta.get("at") or ""}""", False
-        return "cv-mid", "Out of date - rebuild", f"""Identity/blocks/model changed since {meta.get("at") or "last build"} ({meta.get("n_saved") or "?"} tokens).""", False
+            return "cv-ok", "Matches current identity", f"""{meta.get("n_saved") or "?"} tokens | {topo_s} | {meta.get("file") or "core.bin"} | built {meta.get("at") or ""}""", False
+        return "cv-mid", "Out of date - rebuild", f"""Identity, blocks, model, or kv_pool changed since {meta.get("at") or "last build"} ({meta.get("n_saved") or "?"} tokens, {topo_s}).""", False
     except Exception as e:
         return "cv-dim", "Unknown", f"Rebuild Core KV to record identity hash ({e}).", False
 
@@ -166,11 +208,13 @@ async def p_tessa_identity_build(c) -> str:
     t, user = C._current(c.request, c.face, c.tab), C._user(c.request)
     cid, fid, spec = t["id"], c.face["id"], C._conv_spec(c.face)
     cls, lbl, detail, running = _core_kv_status(spec, t, user)
-    past_n = len(t.get("messages") or []) - len(C.COLLAB.today(t))
+    today_n = len(C.COLLAB.today(t))
+    past_n = len(t.get("messages") or []) - today_n
+    clr_btn = C._btn(f"Clear today ({today_n} msgs)", "tessa_clear_today", "ui-btn cv-small", face=fid, cid=cid, confirm=f"Clear today's {today_n} message(s) from this stream? Past archived days are kept.") if today_n > 0 else ""
     purge_btn = C._btn(f"Delete past days ({past_n} msgs)", "tessa_purge_days", "ui-btn cv-small cv-danger", face=fid, cid=cid, confirm=f"Permanently delete {past_n} archived message(s) from previous days? Today's messages are kept.") if past_n > 0 else ""
     poll = _again(c, 3) if running and c.key else ""
     btn = C._btn("Build / Finalize Core KV", "tessa_finalize", "ui-btn", face=fid, cid=cid, title="Loads the model if not running, pre-fills core identity system blocks on Slot 1, and saves core__<acct>.bin + core__<acct>__interactive.bin") if not running else ""
-    return f"""<div class="row" style="flex-wrap:wrap;gap:.4rem" {poll}><span id="cv-core-kv-chip-{C._elid(cid)}" class="chip {cls}">{C._esc(lbl)}</span>{btn}<span id="cv-core-kv-{C._elid(cid)}" class="{"cv-err" if cls == "cv-bad" else "cv-dim"}">{C._esc(detail)}</span>{purge_btn}</div>"""
+    return f"""<div class="row" style="flex-wrap:wrap;gap:.4rem" {poll}><span id="cv-core-kv-chip-{C._elid(cid)}" class="chip {cls}">{C._esc(lbl)}</span>{btn}<span id="cv-core-kv-{C._elid(cid)}" class="{"cv-err" if cls == "cv-bad" else "cv-dim"}">{C._esc(detail)}</span>{clr_btn}{purge_btn}</div>"""
 
 # --- Warming, Focus, Let go, Offload, Finalize Core KV, Stop All ---
 
@@ -202,7 +246,11 @@ async def _h_prepare(request, payload, imr):
     cid = payload["cid"]
     t, spec, sid = C._talk(user, cid), C._conv_spec(face), f"""cv-warm-{C._elid(cid)}"""
     is_stream = C.COLLAB.is_stream(t["id"])
-    PREPARE_JOBS[cid] = {"running": True, "stage": "1/3 loading main + decision models ...", "started": time.time(), "result": "", "ok": True}
+    ins0 = C._turn_inputs(spec, t, user, think=False)
+    dm_method0 = str(ins0.get("decision_method") or "auto").strip().lower()
+    use_decide = is_stream and dm_method0 in ("auto", "model")
+    s1_lbl = "1/3 loading main + decision models ..." if use_decide else "1/2 loading main model ..."
+    PREPARE_JOBS[cid] = {"running": True, "stage": s1_lbl, "started": time.time(), "result": "", "ok": True}
 
     async def _stage(msg: str):
         PREPARE_JOBS[cid]["stage"] = msg
@@ -211,20 +259,29 @@ async def _h_prepare(request, payload, imr):
 
     async def _warm_decide(ins: dict) -> str:
         dm_method = str(ins.get("decision_method") or "auto").strip().lower()
-        if dm_method not in ("auto", "model"): return ""
+        if dm_method not in ("auto", "model"): return "; router: script only"
         try:
             dm_str = str(ins.get("decision_model") or "").strip()
             dm_pin = ({"provider": dm_str.split("|", 1)[0], "asset": dm_str.split("|", 1)[1]} if "|" in dm_str else {"asset": dm_str}) if dm_str else None
             dm_cands = [] if dm_pin else (C._cands("judge", face.get("profiles", [])) or C._cands("decide", face.get("profiles", [])))
-            if not (dm_pin or dm_cands): return ""
+            if not (dm_pin or dm_cands): return "; router: script (no decide model set)"
             db = await C.ROLES.place(C.AV.lib, "judge", {"needs": ["decide"]}, dm_cands, dm_pin, {}, user)
             dp = C.AV.lib.get("provider", db["provider"])
             d_opts = {**(db.get("body", {}).get("options") or {}), "keep": True}
-            await asyncio.wait_for(C.PROV.warm(dp, "decide", db["asset"], {"_warm_role": "decide", "options": d_opts}, hold=None), timeout=90.0)
+            try:
+                await asyncio.wait_for(C.PROV.warm(dp, "decide", db["asset"], {"_warm_role": "decide", "options": d_opts}, hold=None), timeout=90.0)
+            except asyncio.TimeoutError:
+                return f"""; decide warm timed out after 90s ({db["asset"]} on {dp.get("name") or dp["id"]})"""
             C._recheck(dp["id"])
-            return f"; decide ready ({db['asset']} on {dp.get('name') or dp['id']}, kept)"
+            return f"""; decide ready ({db["asset"]} on {dp.get("name") or dp["id"]}, kept)"""
         except Exception as e:
             return f"; decide warm skipped ({type(e).__name__}: {e})"
+
+    async def _warm_main(p: dict, asset: str, warm_opts: dict):
+        try:
+            return await asyncio.wait_for(C.PROV.warm(p, "chat", asset, {"options": warm_opts}, hold={"by": user}), timeout=240.0)
+        except asyncio.TimeoutError:
+            raise TimeoutError(f"""main model load timed out after 240s ({asset} on {p.get("name") or p["id"]}) - check node service log""")
 
     async def both():
         try:
@@ -236,55 +293,70 @@ async def _h_prepare(request, payload, imr):
                 need = (pl.get("roles") or {}).get("main") or {"needs": ["chat"]}
                 b = await C.ROLES.place(C.AV.lib, "main", need, C._cands("main", face.get("profiles", [])), pins.get("main"), face.get("case") or {}, user)
                 p, asset = C.AV.lib.get("provider", b["provider"]), b["asset"]
-                req_slots = int(ins.get("at_once") or 0) or 4
-                warm_opts = {**(b.get("body", {}).get("options") or {}), "min_slots": req_slots, "parallel": max(req_slots, int((b.get("body", {}).get("options") or {}).get("parallel") or 1)), **({"num_ctx": int(ins["num_ctx"])} if ins.get("num_ctx") else {})}
+                warm_opts = _stream_warm_opts(b, ins)
                 t0 = time.time()
-                # Load main model on N2 and decision model (llama:decide) on N3 concurrently!
-                w, dm_note = await asyncio.gather(
-                    asyncio.wait_for(C.PROV.warm(p, "chat", asset, {"options": warm_opts}, hold={"by": user}), timeout=180.0),
-                    _warm_decide(ins),
-                )
-                await _stage("2/3 restoring Core KV on Slot 1 ...")
+                w, dm_note = await asyncio.gather(_warm_main(p, asset, warm_opts), _warm_decide(ins))
+                live_slots_n, live_pool = await _live_topology(p, asset, ins)
+                live_slots = str(live_slots_n) if live_slots_n else "?"
+                await _stage(f"""2/{"3" if use_decide else "2"} restoring Core KV ({live_slots} slots, {live_pool}) on Slot 1 ...""")
                 acct = t.get("ai") or "primary"
-                inter_fn, core_fn = f"core__{acct}__interactive.bin", f"core__{acct}.bin"
+                inter_fn, core_fn = _core_kv_filenames(acct, live_slots_n, live_pool)
+                legacy_inter, legacy_core = f"core__{acct}__interactive.bin", f"core__{acct}.bin"
                 kv_note = ""
                 try:
-                    rr = await C.PROV.machine(p, "POST", "/api/cache/restore", body={"slot": 1, "model": asset, "filename": inter_fn}, timeout=25.0)
-                    if not rr.get("restored"):
-                        rr = await C.PROV.machine(p, "POST", "/api/cache/restore", body={"slot": 1, "model": asset, "filename": core_fn}, timeout=25.0)
+                    cur_h, cur_m, st_txt = _core_kv_hash(spec, t, user)
+                    meta_p = _core_kv_meta_path(acct)
+                    meta_ok = False
+                    if meta_p.exists():
+                        try: meta_ok = (json.loads(meta_p.read_text()).get("hash") == cur_h)
+                        except Exception: pass
+                    rr = {"restored": False}
+                    if meta_ok:
+                        for cand_fn in dict.fromkeys((inter_fn, legacy_inter, core_fn, legacy_core)):
+                            rr = await C.PROV.machine(p, "POST", "/api/cache/restore", body={"slot": 1, "model": asset, "filename": cand_fn}, timeout=25.0)
+                            if rr.get("restored"): break
                     if rr.get("restored"):
-                        kv_note = f"Core KV restored ({rr.get('file')})"
+                        kv_note = f"""Core KV restored ({rr.get("file")})"""
                     else:
-                        kv_note = "Core KV not restored (run Build Core KV in Tessa > Tessa if identity changed)"
+                        # Slot 1 is cold (new identity, first run for this slot count, or n_stream mismatch): warm Slot 1 now so "hi" is instant!
+                        why_w = "identity updated" if not meta_ok else ("n_stream mismatch" if rr.get("mismatch") else f"building cache for {live_slots} slots ({live_pool})")
+                        await _stage(f"""2/{"3" if use_decide else "2"} warming Slot 1 Core KV ({why_w}) ...""")
+                        inter_txt = f"{st_txt}\n\n{C.AV.router.STATIC_INTERACTIVE_ROLE}".strip()
+                        fres = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": inter_txt}], "filename": inter_fn}, timeout=600.0)
+                        if fres.get("saved"):
+                            _core_kv_save_meta(acct, cur_h, cur_m, fres, b["provider"])
+                            kv_note = f"""Core KV warmed & saved ({fres.get("n_saved", "?")} tok, {live_slots} slots {live_pool})"""
+                        else:
+                            kv_note = f"""Core KV warm failed ({fres.get("reason") or rr.get("reason") or "check node log"})"""
                 except Exception as e:
-                    kv_note = f"KV restore skipped ({e})"
-                live_slots = "?"
-                try:
-                    svcs = (await C.PROV.machine(p, "GET", "/services", timeout=8.0)).get("services") or []
-                    sv = next((x for x in svcs if x.get("model") == asset and x.get("status") == "up"), None)
-                    if sv and sv.get("slots"): live_slots = str(sv["slots"])
-                except Exception: pass
+                    kv_note = f"Core KV failed ({type(e).__name__}: {e})"
                 C._recheck(p["id"])
                 if hasattr(C.AV, "executive"):
-                    C.AV.executive.set_lifecycle("focused", user=user, cid=t["id"])
-                got = {"main": {"provider": p.get("name") or p["id"], "asset": asset, "seconds": round(time.time() - t0, 1), "read_ahead": "restored" in kv_note, "how": f"{live_slots} parallel slot(s); {kv_note or w.get('how', '')}{dm_note}"}}
+                    ex = C.AV.executive
+                    ex.set_lifecycle("focused", user=user, cid=t["id"])
+                    # Keep Slot 0 dormant (0 tokens) when idle so a cold executive tick does NOT contend with Slot 1's first user message!
+                    if not ex.active_runs():
+                        ex._just_started = False
+                got = {"main": {"provider": p.get("name") or p["id"], "asset": asset, "seconds": round(time.time() - t0, 1), "read_ahead": "restored" in kv_note, "how": f"""{live_slots} parallel slot(s); {kv_note or w.get("how", "")}{dm_note}"""}}
             else:
                 got = await C.AV.warm(C._pipe(spec, t), ins, owner=user, profiles=C._profiles(face), pins=pins, may=C._may(request), case=face.get("case"), hold=True)
-            await _stage("3/3 checking voice/speech ...")
-            try:
-                sp_got = await asyncio.wait_for(_speech_warm(face, spec, user, {**pins, "voice": C.MEDIA.voice_pin(user, C.MEDIA.speech(spec, t)["voice"], pins.get("voice"))} if spec.get("speak") else pins), timeout=20.0)
-            except Exception as e:
-                sp_got = {"speech": {"error": f"speech warm timed out/skipped ({type(e).__name__})"}}
-            res = {**got, **sp_got}
-            words, _, ok = said(res, time.time() - PREPARE_JOBS[cid]["started"])
+            # Speech warm is strictly optional & non-fatal (never fails Prepare if voice nodes are off)
+            if spec.get("hear") or spec.get("speak"):
+                try:
+                    sp_got = await asyncio.wait_for(_speech_warm(face, spec, user, {**pins, "voice": C.MEDIA.voice_pin(user, C.MEDIA.speech(spec, t)["voice"], pins.get("voice"))} if spec.get("speak") else pins), timeout=15.0)
+                    ok_sp = [f"{k} ready" for k, v in sp_got.items() if isinstance(v, dict) and not v.get("error")]
+                    if ok_sp and got.get("main"): got["main"]["how"] += f"""; speech: {", ".join(ok_sp)}"""
+                except Exception:
+                    if got.get("main"): got["main"]["how"] += "; speech skipped (optional)"
+            words, _, ok = said(got, time.time() - PREPARE_JOBS[cid]["started"])
             PREPARE_JOBS[cid] = {"running": False, "stage": "", "started": 0.0, "result": words, "ok": ok}
-            return res
+            return got
         except Exception as e:
             PREPARE_JOBS[cid] = {"running": False, "stage": "", "started": 0.0, "result": f"Prepare failed: {type(e).__name__}: {e}", "ok": False}
             raise
     C._talk_save(user, {**t, "focus": True})
     _later(sid, user, both)
-    return imr.raw(_span(sid, "1/3 loading main + decision models ...", cls="cv-mid"))
+    return imr.raw(_span(sid, s1_lbl, cls="cv-mid"))
 
 async def _h_let_go(request, payload, imr):
     user = C._user(request)
@@ -338,20 +410,21 @@ async def _h_finalize(request, payload, imr):
             CORE_KV_JOBS[acct]["stage"] = f"""1/3 loading {asset} on {p.get("name") or p["id"]} ..."""
             await C._push_changed(user, "tessa:core_kv")
             ins = C._turn_inputs(spec, t, user, think=False)
-            req_slots = int(ins.get("at_once") or 0) or 4
-            warm_opts = {**(b.get("body", {}).get("options") or {}), "min_slots": req_slots, "parallel": max(req_slots, int((b.get("body", {}).get("options") or {}).get("parallel") or 1)), **({"num_ctx": int(ins["num_ctx"])} if ins.get("num_ctx") else {})}
+            warm_opts = _stream_warm_opts(b, ins)
             await C.PROV.warm(p, "chat", asset, {"options": warm_opts}, hold=None)
-            CORE_KV_JOBS[acct]["stage"] = f"2/3 pre-filling & saving core__{acct}.bin ({len(st_txt)} chars) ..."
+            live_slots_n, live_pool = await _live_topology(p, asset, ins)
+            inter_fn, core_fn = _core_kv_filenames(acct, live_slots_n, live_pool)
+            CORE_KV_JOBS[acct]["stage"] = f"2/3 pre-filling & saving {core_fn} ({len(st_txt)} chars, {live_slots_n or '?'} slots {live_pool}) ..."
             await C._push_changed(user, "tessa:core_kv")
-            res = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "messages": [{"role": "system", "content": st_txt}], "filename": f"core__{acct}.bin"}, timeout=900.0)
+            res = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": st_txt}], "filename": core_fn}, timeout=900.0)
             if not res.get("saved"):
-                raise RuntimeError(f"""core__{acct}.bin not saved: {res.get("reason") or res}""")
-            CORE_KV_JOBS[acct]["stage"] = f"3/3 saving core__{acct}__interactive.bin (reusing prefix) ..."
+                raise RuntimeError(f"""{core_fn} not saved: {res.get("reason") or res}""")
+            CORE_KV_JOBS[acct]["stage"] = f"3/3 saving {inter_fn} (reusing prefix) ..."
             await C._push_changed(user, "tessa:core_kv")
             inter_txt = f"{st_txt}\n\n{C.AV.router.STATIC_INTERACTIVE_ROLE}".strip()
-            ires = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": inter_txt}], "filename": f"core__{acct}__interactive.bin"}, timeout=900.0)
+            ires = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": inter_txt}], "filename": inter_fn}, timeout=900.0)
             if not ires.get("saved"):
-                raise RuntimeError(f"""core__{acct}__interactive.bin not saved: {ires.get("reason") or ires}""")
+                raise RuntimeError(f"""{inter_fn} not saved: {ires.get("reason") or ires}""")
             _core_kv_save_meta(acct, cur_h, cur_m, ires, b["provider"])
             CORE_KV_JOBS[acct] = {"running": False, "stage": "", "started": 0.0, "error": ""}
             await C._push_changed(user, "tessa:core_kv", "tessa:status")
@@ -410,3 +483,41 @@ async def _h_purge_days(request, payload, imr):
     C._changed(imr, "tessa:core_kv", "tessa:day", "tessa:status")
     return imr.oob(C._note(f"Deleted {removed} archived message(s) from previous days."), "cv-msg")
 
+
+async def _h_clear_today(request, payload, imr):
+    """Clears ONLY today's messages (everything after day_after), preserving past archived days, clearing stuck pending state, refreshing chat, and re-restoring Core KV onto Slot 1 if loaded."""
+    user, cid = C._user(request), payload["cid"]
+    t = C._talk(user, cid)
+    if C._working(t):
+        try: C.AV.director.stop(t["pending"], now=True)
+        except Exception: pass
+    ms = list(t.get("messages") or [])
+    da = t.get("day_after")
+    if da:
+        idx = next((i for i, m in enumerate(ms) if m.get("id") == da), None)
+        kept = ms[:idx + 1] if idx is not None else ms
+    else:
+        kept = []
+    removed = len(ms) - len(kept)
+    cleaned = {**t, "messages": kept, "pending": "", "changed": time.time()}
+    C._talk_save(user, cleaned)
+    await C._shown_everywhere(cleaned, user)
+    # Re-restore Core KV onto Slot 1 in background if model is currently loaded so next "hi" is instant
+    acct = cleaned.get("ai") or "primary"
+    meta_fn = ""
+    try:
+        mp = _core_kv_meta_path(acct)
+        if mp.exists(): meta_fn = str(json.loads(mp.read_text()).get("file") or "")
+    except Exception: pass
+    cand_fns = [x for x in dict.fromkeys((meta_fn, f"core__{acct}__interactive.bin")) if x]
+    async def _reseed():
+        for p in C.AV.lib.list("provider"):
+            if p.get("speaks"): continue
+            for fn in cand_fns:
+                try:
+                    rr = await C.PROV.machine(p, "POST", "/api/cache/restore", body={"slot": 1, "filename": fn}, timeout=15.0)
+                    if rr.get("restored"): return
+                except Exception: pass
+    C._spawn(_reseed())
+    C._changed(imr, "tessa:core_kv", "tessa:day", "tessa:status")
+    return imr.oob(C._note(f"Cleared {removed} message(s) from today. Past archived days kept untouched."), "cv-msg")

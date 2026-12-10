@@ -46,6 +46,16 @@
      "from_param": true
     },
     {
+     "key": "kv_pool",
+     "at": "input.kv_pool",
+     "from_param": true
+    },
+    {
+     "key": "branch_num_ctx",
+     "at": "input.branch_num_ctx",
+     "from_param": true
+    },
+    {
      "key": "kv_type",
      "at": "input.kv_type",
      "from_param": true

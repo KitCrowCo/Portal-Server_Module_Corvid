@@ -1,9 +1,9 @@
 {
- "name": "Tessa",
+ "name": "Your AI",
  "named_by": "primary",
  "icon": "&#x1F4AC;",
  "order": 10,
- "about": "Tessa, the portal's AI as one entity with one stream that is never switched or emptied. Collab: the projects on the left are what is set before it; the stream on the right is Tessa itself. Tessa: who it is and how it answers. Lab: pipelines and tools. Agents: members it can hand work to.",
+ "about": "Your AI, the portal's persistent entity with one continuing stream. Collab: projects on the left, workspace in the middle, stream on the right. Settings: identity, reach, operations, and Core KV. Lab: pipelines and tools. Agents: specialized members.",
  "profiles": [
   "default"
  ],
@@ -50,7 +50,7 @@
     },
     {
      "panel": "tessa_controls",
-     "title": "Tessa focus, priority & streams"
+     "title": "Your AI focus, priority & streams"
     },
     {
      "panel": "collab_tasks",
@@ -64,26 +64,26 @@
   },
   {
    "id": "self",
-   "name": "Tessa",
+   "name": "Your AI",
    "main": [
     {
      "panel": "settings",
      "set": "tessa_identity",
-     "title": "Who Tessa is"
+     "title": "Who Your AI is"
     },
     {
      "panel": "tessa_identity_build",
-     "title": "Build Tessa's Core KV Cache"
+     "title": "Build Your AI's Core KV Cache"
     },
     {
      "panel": "settings",
      "set": "tessa_user",
-     "title": "Tessa as a user: what she may reach"
+     "title": "Your AI as a user: what it may reach"
     },
     {
      "panel": "settings",
      "set": "tessa_operations",
-     "title": "How Tessa's turns run"
+     "title": "How Your AI's turns run"
     },
     {
      "panel": "settings",
@@ -92,11 +92,11 @@
     },
     {
      "panel": "day",
-     "title": "Tessa's day: where her recall begins, and starting a new day"
+     "title": "Your AI's day: where recall begins, and starting a new day"
     },
     {
      "panel": "learning",
-     "title": "What Tessa learns from: examples for her own adapter"
+     "title": "What Your AI learns from: examples for its own adapter"
     }
    ],
    "right": [
@@ -126,7 +126,7 @@
    "main": [
     {
      "panel": "runs",
-     "title": "Try the pipelines Tessa works with, every part shown",
+     "title": "Try the pipelines Your AI works with, every part shown",
      "show": {}
     }
    ],

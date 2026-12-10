@@ -67,9 +67,30 @@ def _faces() -> list:
     fs = AV.lib.list("face")
     have, to = {f["id"] for f in fs}, {h: f["id"] for f in fs for h in f.get("hosts", [])}
     return sorted((_named({**f, "under": to.get(f["under"], f["under"])} if f.get("under") and f["under"] not in have else f) for f in fs), key=lambda f: f.get("order", 50))
+_DISPLAY_KEYS = frozenset({"name", "title", "about", "label"})
+
+def _rename_display(obj, olds: tuple, new: str):
+    if isinstance(obj, list): return [_rename_display(x, olds, new) for x in obj]
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if k in _DISPLAY_KEYS and isinstance(v, str):
+                s = v
+                for o in olds:
+                    if o and o != new: s = s.replace(o, new)
+                out[k] = s
+            else:
+                out[k] = _rename_display(v, olds, new)
+        return out
+    return obj
+
 def _named(f: dict) -> dict:
-    if not (iid := f.get("named_by")) or not AV.lib.has("identity", iid) or not (n := str(AV.lib.get("identity", iid).get("name") or "").strip()) or n == f.get("name"): return f
-    return json.loads(json.dumps(f).replace(json.dumps(f["name"])[1:-1], json.dumps(n)[1:-1]))
+    if not (iid := f.get("named_by")): return f
+    ident = AV.lib.get("identity", iid) if AV.lib.has("identity", iid) else {}
+    target = str(ident.get("name") or "").strip() or "Your AI"
+    base = str(f.get("name") or "").strip()
+    olds = tuple(dict.fromkeys(x for x in (base, "Your AI", "Tessa") if x and x != target))
+    return _rename_display(f, olds, target) if olds else f
 def _host(face_id: str) -> str: return next((f.get("under") for f in _faces() if f["id"] == face_id), None) or face_id
 DESIGN = {"id": "design", "name": "Design", "left": [{"panel": "flow", "part": "list", "title": "Pipelines"}], "main": [{"panel": "flow", "part": "picture"}], "right": [{"panel": "flow", "part": "step", "title": "Step"}]}
 
@@ -779,7 +800,7 @@ async def _h_talk_del(request, payload, imr):
 
 def _msg(role: str, text: str, **more) -> dict: return {"id": uuid.uuid4().hex[:8], "role": role, "content": text, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"), **more}
 def _acted(t: dict) -> list: return [{**m, "actions": [*(m.get("actions") or []), {"vals": {"type": "corvid_talk_branch", "cid": t["id"], "mid": m["id"], "face": t["face"], "lvl": 1}, "title": "Another attempt from here", "icon": "&#x2442;"}]} if m.get("id") and not COLLAB.is_stream(t["id"]) else m for m in t["messages"]]
-def _msgs_html(t: dict, user: str) -> str: return _cm(t["face"]).render_messages(_acted({**t, "messages": COLLAB.shown(t, user)}), viewer_name=user)
+def _msgs_html(t: dict, user: str) -> str: return _cm(t["face"]).render_messages(_acted({**t, "messages": COLLAB.shown(t, user)}), viewer_name=user, owns_conversation=bool(ENV.get("services", {}).get("scope", {}).get("admin", lambda u: False)(user)))
 def _find(user: str, mid: str) -> tuple:
     for t in (json.loads(f.read_text()) for f in _files(user)):
         for i, m in enumerate(t["messages"]):
@@ -803,7 +824,7 @@ async def _h_say(request, payload, imr):
     imr.oob("", f"cm-att-{cid}")
     imr.raw(f"""<textarea id="cm-in-{cid}" name="content" class="cm-input" placeholder="{_esc(cm.placeholder)}" hx-swap-oob="outerHTML"></textarea>""")
     if _working(t):
-        mine = _msg("user", content, user_name=user, badge="interjection", **({"files": files} if files else {}), **(await COLLAB.tags(request, t)))
+        mine = _msg("user", content, user_name=user, badge="interjection (sent to active turn)", **({"files": files} if files else {}), **(await COLLAB.tags(request, t)))
         t["messages"].append(mine)
         _talk_save(user, {**t, "changed": time.time()})
         imr.raw(cm.append_message_html(cid, mine, viewer_name=user))
@@ -815,7 +836,9 @@ async def _h_say(request, payload, imr):
         if hasattr(AV, "executive"):
             AV.executive.interject(user, cid, content, active_rid=t["pending"], priority=2)
         return imr
-    mine = _msg("user", content, user_name=user, **({"files": files} if files else {}), **(await COLLAB.tags(request, t)))
+    t_tags = await COLLAB.tags(request, t)
+    csig, cnote = COLLAB.project_state_note(t, user, t_tags.get("project", "")) if COLLAB.is_stream(cid) else ("", "")
+    mine = _msg("user", content, user_name=user, **({"files": files} if files else {}), **t_tags, **({"ctx_sig": csig} if csig else {}), **({"ctx_note": cnote} if cnote else {}))
     imr.raw(_take(user, t, mine))
     _spawn(_turn(user, _talk(user, cid), _think_sent(payload.get("think")), _may(request)))
     return imr
@@ -876,7 +899,14 @@ def _think_now(spec: dict, t: dict):
 def _turn_inputs(spec: dict, t: dict, user: str, think: bool = None) -> dict:
     params, last = AV.lib.get("pipeline", _pipe(spec, t)).get("params") or {}, t["messages"][-1] if t["messages"] else {}
     unread = [f for f in last.get("files") or [] if f.get("image")] if not last.get("seen") else []
-    msgs = [{"role": m["role"], "content": MEDIA.for_model(user, t["id"], m) + ("\n\n[Pictures are attached, but this conversation's pipeline cannot read pictures.]" if m is last and unread and "pictures" not in params else "\n\n[Pictures are attached, but this conversation is kept to talk.]" if m is last and unread and not _beyond(spec, t, "see") else "")} for m in COLLAB.recalled(t, user) if m["role"] in ("user", "assistant")]
+    def _msg_for_model(m: dict) -> str:
+        parts = [MEDIA.for_model(user, t["id"], m)]
+        if m is last and unread and "pictures" not in params: parts.append("[Pictures are attached, but this conversation's pipeline cannot read pictures.]")
+        elif m is last and unread and not _beyond(spec, t, "see"): parts.append("[Pictures are attached, but this conversation is kept to talk.]")
+        if m.get("ctx_note"): parts.append(str(m["ctx_note"]))
+        if m.get("turn_note"): parts.append(str(m["turn_note"]))
+        return "\n\n".join(x for x in parts if x)
+    msgs = [{"role": m["role"], "content": _msg_for_model(m)} for m in COLLAB.recalled(t, user) if m["role"] in ("user", "assistant")]
     talk_only = {"reach": "none"} if "reach" in params and not _beyond(spec, t, "tools") else {}
     return {**BESIDE["blocks_view"].for_turn(spec, params, COLLAB.with_project(t, user, params, {**{k: v for k, v in {**_base(spec, t), **t.get("inputs", {})}.items() if not (v == "" and k in params and "default" not in params[k])}, "messages": msgs, **({"pictures": MEDIA.pictures(user, t["id"], last)} if unread and "pictures" in params and _beyond(spec, t, "see") else {}), **({"think": think} if think is not None else {}), **({"session": f"""{user}-{t["id"]}"""} if "session" in params else {})})), **talk_only}
 
@@ -968,21 +998,27 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False):
         if sp and ev["type"] == "text": sp.feed(ev["text"])
         if time.time() - seen["sent"] > 0.12: seen["sent"] = time.time(); asyncio.ensure_future(push(cm.stream_content_html(cid, MEDIA.plain(seen["text"]), "" if is_stream else seen["thinking"][-2000:])))
     if is_stream and think is None and "think" not in (t.get("inputs") or {}): think = False
-    inputs = _turn_inputs(spec, t, user, think)
-    try: rid = await AV.start(_pipe(spec, t), inputs, owner=user, profiles=_profiles(face), pins=_pins(spec, t), priority=2 if t.get("focus") else 0, watch=watch, may=may, case=face.get("case"), notify_cid=cid)
-    except (ValueError, KeyError) as e:
+    try:
+        inputs = _turn_inputs(spec, t, user, think)
+        rid = await AV.start(_pipe(spec, t), inputs, owner=user, profiles=_profiles(face), pins=_pins(spec, t), priority=2 if t.get("focus") else 0, watch=watch, may=may, case=face.get("case"), notify_cid=cid)
+    except Exception as e:
+        traceback.print_exc()
         if sp: sp.cancel()
-        t["messages"].append(note := _msg("system", f"No answer: {e}"))
-        _talk_save(user, {**t, "changed": time.time()})
+        t = _talk(user, cid)
+        t["messages"].append(note := _msg("system", f"No answer: {type(e).__name__}: {e}"))
+        _talk_save(user, {**t, "pending": "", "changed": time.time()})
         return await push(cm.append_message_html(cid, note, viewer_name=user) + cm.working_hide_html(cid))
     _talk_save(user, {**t, "pending": rid, "changed": time.time()})
     state, r, mid = await AV.director.wait(rid), AV.director.runs[rid], uuid.uuid4().hex[:8]
     acts = [{"icon": "&#x2699;", "title": "The run behind this", "vals": {"type": "corvid_run_view", "id": rid, "lvl": 1, "branch": IM.branch_id}}, {"icon": "&#x21BA;", "title": "Answer again", "vals": {"type": "corvid_msg_retry", "id": mid, "lvl": 1, "branch": IM.branch_id}}, *([{"icon": "&#x1F4C4;", "title": "Save as a Word file", "vals": {"type": "corvid_msg_docx", "id": mid, "lvl": 1, "branch": IM.branch_id}}] if _office() else [])]
     out = _msg("assistant", MEDIA.plain(_shown(r.data.get(spec.get("answer", "text")))), persona_name=face.get("name") or face["id"], thinking=_shown(r.data.get(spec.get("thinking", ""))), model=(next(iter((r.meta.get("bound") or {}).values()), {}) or {}).get("asset", ""), actions=acts) if state == "done" else _msg("system", f"""No answer: the run is {state}. {r.meta.get("error", "")}""", actions=acts[:1] + _short_of_memory(r, cid))
     t = _talk(user, cid)
-    if state == "done" and r.data.get("seen_text") and (asked := next((m for m in reversed(t["messages"]) if m["role"] == "user"), None)):
-        asked["seen"] = r.data["seen_text"]
-        await push(cm.render_message(asked, is_me=True, can_edit=True, can_delete=True).replace("<div ", """<div hx-swap-oob="outerHTML" """, 1))
+    if state == "done" and (asked := next((m for m in reversed(t["messages"]) if m["role"] == "user"), None)):
+        if r.data.get("turn_note") and not asked.get("turn_note"):
+            asked["turn_note"] = str(r.data["turn_note"])
+        if r.data.get("seen_text"):
+            asked["seen"] = r.data["seen_text"]
+            await push(cm.render_message(asked, is_me=True, can_edit=True, can_delete=True).replace("<div ", """<div hx-swap-oob="outerHTML" """, 1))
     t["messages"].append({**out, **COLLAB.answer_tags(t), "id": mid})
     _talk_save(user, {**t, "pending": "", "changed": time.time()})
     await push(cm.append_message_html(cid, t["messages"][-1], viewer_name=user) + cm.stream_clear_html(cid) + cm.working_hide_html(cid) + (f"""<div id="cv-run-view" hx-swap-oob="innerHTML">{_run_view(r)}</div>""" if state != "done" else ""))
@@ -1016,12 +1052,22 @@ async def _h_stop(request, payload, imr):
     return imr
 
 async def _h_msg_delete(request, payload, imr):
-    user = _user(request)
+    user, mid = _user(request), payload["id"]
     for t in (json.loads(f.read_text()) for f in _files(user)):
-        if any(m["id"] == payload["id"] for m in t["messages"]):
-            _talk_save(user, t := {**t, "messages": [m for m in t["messages"] if m["id"] != payload["id"]], **({"earlier": [*t.get("earlier", []), {"removed": time.time(), "messages": [m for m in t["messages"] if m["id"] == payload["id"]]}]} if COLLAB.is_stream(t["id"]) else {})})
-            await _shown_everywhere(t, user)
-    return imr.oob("", f"""cm-msg-{payload["id"]}""", swap="delete")
+        ms = t.get("messages") or []
+        idx = next((i for i, m in enumerate(ms) if m.get("id") == mid), None)
+        if idx is None: continue
+        removed = ms[idx]
+        new_ms = [m for m in ms if m.get("id") != mid]
+        upd = {**t, "messages": new_ms}
+        if COLLAB.is_stream(t["id"]):
+            upd["earlier"] = [*t.get("earlier", []), {"removed": time.time(), "messages": [removed]}]
+            if t.get("day_after") == mid:
+                if idx > 0: upd["day_after"] = ms[idx - 1]["id"]
+                else: upd.pop("day_after", None)
+        _talk_save(user, upd)
+        await _shown_everywhere(upd, user)
+    return imr.oob("", f"""cm-msg-{mid}""", swap="delete")
 
 PANELS = {"voice_lab": BESIDE["voice_lab"].p_lab, "needs": BESIDE["needs_view"].p_needs, "status": BESIDE["status_view"].p_status, "tessa_controls": BESIDE["status_view"].p_tessa_controls, "tessa_identity_build": BESIDE["status_view"].p_tessa_identity_build, "loading": BESIDE["loading_view"].p_loading, "prompts": BESIDE["prompts_view"].p_prompts, "prompt": BESIDE["prompts_view"].p_prompt, "make": BESIDE["prompts_view"].p_make, "latest": BESIDE["prompts_view"].p_latest, "progress": BESIDE["prompts_view"].p_progress, "providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "speech": MEDIA.p_speech, "models": BESIDE["resources_view"].p_models, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources, "flow": BESIDE["flow_view"].p_flow, "report": BESIDE["report_view"].p_report, "watch": BESIDE["watch_view"].p_watch, "member": BESIDE["members_view"].p_member, "trace": BESIDE["trace_view"].p_trace, "collab_tasks": BESIDE["trace_view"].p_collab_tasks, "catalog": BESIDE["catalog_view"].p_catalog, "spread": BESIDE["spread_view"].p_spread, "scopes": BESIDE["scopes_view"].p_scopes, "reach": BESIDE["reach_view"].p_reach, "blocks": BESIDE["blocks_view"].p_blocks, "stream": COLLAB.p_stream, "projects": COLLAB.p_projects, "workspace": COLLAB.p_workspace, "learning": BESIDE["learn_view"].p_learning, "day": BESIDE["night_view"].p_day, "settings": BESIDE["settings_view"].p_settings}
 
@@ -1257,7 +1303,7 @@ window.cvChanged = window.cvChanged || function (tags) {
     document.querySelectorAll('[data-tags]').forEach(function (el) {
         var mine = el.dataset.tags.split(' ');
         if (!(tags.indexOf('*') >= 0 || mine.some(function (t) { return tags.indexOf(t) >= 0 || tags.indexOf(t.split(':')[0]) >= 0; }))) return;
-        if (el.querySelector('.cv-form')) { el.classList.add('cv-stale'); el.title = 'Changed since it was drawn'; return; }
+        if (el.querySelector('.cv-form, .cv-log')) { el.classList.add('cv-stale'); el.title = 'Changed since it was drawn'; return; }
         htmx.trigger(el, 'cv-refresh');
     });
 };
@@ -1266,7 +1312,7 @@ if (!window.cvChangedHeard) {
     var _onCvCh = function (e) { if (e._cvDone) return; e._cvDone = 1; cvChanged((e.detail || {}).tags || []); };
     document.addEventListener('cv-changed', _onCvCh);
     document.body.addEventListener('cv-changed', _onCvCh);
-    document.body.addEventListener('htmx:afterSettle', function () { document.querySelectorAll('.cv-stale').forEach(function (el) { if (el.querySelector('.cv-form')) return; el.classList.remove('cv-stale'); htmx.trigger(el, 'cv-refresh'); }); });
+    document.body.addEventListener('htmx:afterSettle', function () { document.querySelectorAll('.cv-stale').forEach(function (el) { if (el.querySelector('.cv-form, .cv-log')) return; el.classList.remove('cv-stale'); htmx.trigger(el, 'cv-refresh'); }); });
 }
 """
 
@@ -1274,7 +1320,7 @@ CSS = """
 .cv{font-size:.8rem;padding:.3rem .5rem}.cv-sec{border:var(--border-thick) solid var(--border);border-radius:var(--radius);padding:.4rem .55rem;margin:.4rem 0;background:var(--surface)}
 .cv-dim{font-size:.72rem;color:var(--text_muted)}.cv-stale{outline:.1em dashed var(--accent)}.cv-key{min-width:7rem}.cv-on{border-color:var(--accent);background:var(--accent_dim)}.cv-small{font-size:.65rem}.cv-link{cursor:pointer}
 .cv-ok{color:#00ffa2}.cv-mid{color:#ffcc00}.cv-bad{color:#ff6b6b}.cv-danger{color:#ff6b6b}#cv-workspace{height:100%;min-height:0;display:flex;flex-direction:column}#cv-workspace>.cv{flex:1;min-height:0;overflow-y:auto}.cv-chat{flex:1;min-height:0;height:100%}#cv-workspace>.tabs-container{flex:none}.cv-role{margin:.35rem 0;padding:.25rem 0;border-top:var(--border-thick) solid var(--border)}.cv-edit{width:100%}.cv-machine{border:var(--border-thick) solid var(--border);border-radius:var(--radius);padding:.3rem .5rem;margin:.35rem 0}.cv-machine>summary{cursor:pointer}.cv-gallery{height:72vh}.cv-graph{height:68vh;min-height:20rem;border:var(--border-thick) solid var(--border);border-radius:var(--radius)}
-.cv-form{border-left:3px solid var(--accent);padding:.3rem .5rem;margin:.3rem 0}.cv-log{max-height:14rem;font-size:.7rem}.cv-json{width:100%;min-height:18rem;font-size:.72rem}.cv-doc{max-height:60vh;overflow:auto;font-size:.75rem}.cv-lib-form textarea[name="o_text"]{min-height:20rem}
+.cv-form{border-left:3px solid var(--accent);padding:.3rem .5rem;margin:.3rem 0}.cv-log{max-height:18rem;font-size:.7rem;overflow:auto;white-space:pre-wrap}.cv-json{width:100%;min-height:18rem;font-size:.72rem}.cv-doc{max-height:60vh;overflow:auto;font-size:.75rem}.cv-lib-form textarea[name="o_text"]{min-height:20rem}
 .cv-note{border-left:3px solid var(--accent);padding:.3rem .5rem;margin:.3rem 0}.cv-err{border-left:.2em solid #ff6b6b;padding:.3rem .5rem;margin:.3rem 0}
 .cv-tbl{border-collapse:collapse;font-size:.72rem;margin:.2rem 0 .5rem}.cv-tbl td,.cv-tbl th{border:var(--border-thick) solid var(--border);padding:.12rem .4rem;text-align:left;vertical-align:top;word-break:normal;overflow-wrap:anywhere}.cv-tbl td:first-child{min-width:7em}.cv-tbl tr.cv-group td{border-top:calc(var(--border-thick) * 3) solid var(--border)}.cv-tbl.cv-roomy td,.cv-tbl.cv-roomy th{padding:.25rem .7rem}
 """

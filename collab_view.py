@@ -91,21 +91,38 @@ def answer_tags(t: dict) -> dict: return {k: v for k, v in next((m for m in reve
 def cut_refused(t: dict, i: int, user: str) -> str: return "Someone else has spoken in this stream since then: say it again as a new message instead." if is_stream(t["id"]) and any(m.get("with", user) != user for m in t["messages"][i + 1:]) else ""
 
 def with_project(t: dict, user: str, params: dict, inputs: dict) -> dict:
-    """Adds AI account reach, held LoRAs, on-demand memory group hint, and loaded Muninn/Collab project context."""
+    """Adds AI account reach, held LoRAs, and STATIC stream/memory framing to `system`.
+    IMPORTANT (KV Cache Invariance): Dynamic focused-project state is NEVER placed inside `system` (Token 0);
+    it is emitted as a tiny append-only `ctx_note` on the user turn via `project_state_note()` so Slot 1's Core KV cache stays 100% warm across project switches!"""
     if is_stream(t["id"]) and "reach" in params and not inputs.get("reach"): inputs = {**inputs, "reach": t["ai"]}
     if is_stream(t["id"]) and "loras" in params and not inputs.get("loras") and (have := own(t)["loras"]): inputs = {**inputs, "loras": have}
     if not (is_stream(t["id"]) and "system" in params): return inputs
     extra = ["This is the live interactive main stream (capped at a few quick rounds so conversation is never blocked). Never run multi-step coding, file-editing, or deep-research loops inline here: hand them to `delegate` (runs in background by default; you may pass a specialized `profile`, `skills`, `instructions`, or `model`/`~pool|...`) and reply immediately."]
     if (mem := own(t)["memory"]) and not (t.get("inputs") or {}).get("auto_recall"):
         extra.append(f"""Your long-term memory knowledge group is "{mem}". Query it on demand (preferably asynchronously via start_task with tool "knowledge_ask") when past context is actually needed; it is not queried synchronously on every message.""")
-    if (p := _proj(user, answer_tags(t).get("project", ""), t.get("face", ""))):
-        seen = "".join(_seen_chat(user, t["ai"], p, cid) for cid in chats_of(p))
-        eff_perm = "focus read-only (changes require owner grant/proposal)" if (p.get("scope") == "user" and (p.get("tessa") or "none") == "none") else (p.get("tessa") or "none")
-        mn_line = f"""\nFocused project ref: {p["muninn_slug"]} (space: {p.get("scope") or "user"}, your access: {eff_perm}). Use project_* tools on this ref; owner approves all changes.""" if p.get("muninn_slug") else ""
-        about_line = f"""\nAbout: {p["about"]}""" if p.get("about") else ""
-        ctx_line = f"""\n{p["context"]}""" if p.get("context") else ""
-        extra.append(f"""What we are working on now: {p.get("title", "")}{mn_line}{about_line}{ctx_line}{seen}""")
     return {**inputs, "system": "\n\n".join(x for x in (inputs.get("system", ""), *extra) if x).strip()} if extra else inputs
+
+def project_state_note(t: dict, user: str, proj_id: str) -> tuple:
+    """Returns (proj_sig, compact_note) for append-only KV-safe focus tracking. Emits a note ONLY when the focused project changes since the last noted message in today's stream."""
+    if not is_stream(t["id"]): return "", ""
+    last_sig = next((m["ctx_sig"] for m in reversed(today(t)) if m.get("ctx_sig") is not None), None)
+    if not proj_id:
+        if last_sig and last_sig != "none":
+            return "none", "[State update: No specific project is focused now.]"
+        return "none", ""
+    p = _proj(user, proj_id, t.get("face", ""))
+    if not p: return "", ""
+    eff_perm = "focus read-only (changes require owner grant/proposal)" if (p.get("scope") == "user" and (p.get("tessa") or "none") == "none") else (p.get("tessa") or "none")
+    sig = f"""{p["id"]}|{p.get("muninn_slug") or ""}|{eff_perm}|{p.get("title") or ""}"""
+    if last_sig == sig: return sig, ""
+    parts = [f"""Focused project: {p.get("title") or p["id"]}"""]
+    if p.get("muninn_slug"):
+        parts.append(f"""Muninn ref: {p["muninn_slug"]} (space: {p.get("scope") or "user"}, your access: {eff_perm})""")
+    if p.get("about"): parts.append(f"""About: {p["about"][:220]}""")
+    if p.get("context"): parts.append(f"""Notes: {p["context"][:400]}""")
+    seen = "".join(_seen_chat(user, t["ai"], p, cid) for cid in chats_of(p))
+    if seen: parts.append(seen.strip()[:800])
+    return sig, "[State update: " + " | ".join(parts) + "]"
 
 def _offered(cap: str) -> set: return {x["name"] for o in C._offers_now() for x in o["assets"] if cap in (x.get("capabilities") or [])}
 
@@ -134,9 +151,10 @@ async def p_stream(c) -> str:
     if not ok: return C._note(f"""You may not talk with {t["title"]} here ({how}). Talking with it is the grant use on ai:{t["ai"]}, given in Settings > Users and scopes.""", True)
     left = "".join(f"""<div class="cv-dim">Left out until it exists: {C._esc(x)}.</div>""" for x in own(t)["missing"])
     lc = C.AV.executive.lifecycle() if hasattr(C.AV, "executive") else "background"
-    head = f"""<div class="row"><b>{C._esc(ident_of(t).get("name") or t["title"])}</b> <span class="chip">{C._esc(lc)}</span><span class="grow"></span><button type="button" class="ui-btn cv-small cv-mob-toggle" onclick="UI_toggleToolbar('cv-rightbar')" title="Hide interaction panel">&#x2715;</button></div><div class="cv-dim" id="cv-stream-on-{c.face["id"]}">{_on(_proj(user, c.tab.get("project", ""), c.face["id"]))}</div>{left}"""
+    busy_chip = """ <span class="chip cv-mid" title="A turn is currently running; new messages interject until it finishes or you click Stop all">answering ...</span>""" if C._working(t) else ""
+    head = f"""<div class="row"><b>{C._esc(ident_of(t).get("name") or t["title"])}</b> <span class="chip">{C._esc(lc)}</span>{busy_chip}<span class="grow"></span><button type="button" class="ui-btn cv-small cv-mob-toggle" onclick="UI_toggleToolbar('cv-rightbar')" title="Hide interaction panel">&#x2715;</button></div><div class="cv-dim" id="cv-stream-on-{c.face["id"]}">{_on(_proj(user, c.tab.get("project", ""), c.face["id"]))}</div>{left}"""
     spec = C._conv_spec(c.face)
-    return f"""<div class="cv-chat" style="height:80vh">{C._cm(c.face["id"]).shell(t["id"], C._acted({**t, "messages": shown(t, user)}), user=c.request.state.user, header_html=head, is_working=C._working(t), stop_intent=None, think=False, think_toggle=False, stop_enabled=False, show_model=False, show_working=False, voice=bool(spec.get("hear") or spec.get("speak")), voice_opts=C.MEDIA.voice_opts(spec, t), extra_footer=C.MEDIA.attach_html(t["id"]))}</div>"""
+    return f"""<div class="cv-chat" style="height:80vh">{C._cm(c.face["id"]).shell(t["id"], C._acted({**t, "messages": shown(t, user)}), user=c.request.state.user, viewer_name=user, owns_conversation=C._admin(c.request), header_html=head, is_working=C._working(t), stop_intent=None, think=False, think_toggle=False, stop_enabled=False, show_model=False, show_working=True, voice=bool(spec.get("hear") or spec.get("speak")), voice_opts=C.MEDIA.voice_opts(spec, t), extra_footer=C.MEDIA.attach_html(t["id"]))}</div>"""
 
 def _on(p: dict) -> str:
     if not p: return "no project loaded: nothing in particular is set before it"
