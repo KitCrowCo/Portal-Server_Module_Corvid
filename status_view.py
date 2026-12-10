@@ -17,6 +17,7 @@ def init(c):
         "corvid_tessa_stop_all": [_h_stop_all],
         "corvid_tessa_purge_days": [_h_purge_days],
         "corvid_tessa_clear_today": [_h_clear_today],
+        "corvid_tessa_logs": [_h_logs],
     })
 
 def _again(c, seconds: int) -> str:
@@ -71,22 +72,90 @@ async def _h_act(request, payload, imr):
 
 # --- Dedicated Tessa Lifecycle & Stop Controls Panel (Milestone B & C) ---
 
+async def _live_svcs(pid: str) -> list:
+    """Reads live /services for provider `pid` through Aviary's seen cache (12s TTL, max 1.2s wait so UI never hangs)."""
+    if not pid or not C.AV.lib.has("provider", pid): return []
+    p = C.AV.lib.get("provider", pid)
+    if p.get("speaks"): return []
+    try:
+        r = await C.AV.seen.fresh(f"{pid}:services", lambda: C.PROV.machine(p, "GET", "/services", timeout=6.0), 12.0, 1.2)
+        val = r.get("value")
+        return list(val.get("services") or []) if isinstance(val, dict) else []
+    except Exception:
+        return []
+
+def _configured_targets(t: dict) -> tuple:
+    """Returns (main_pid, main_asset, decide_pid, decide_asset) from LIVE_RESIDENCY + identity/stream config."""
+    res_st = LIVE_RESIDENCY.get(t["id"]) or {}
+    mpid, masset = res_st.get("main_pid") or "", res_st.get("main_asset") or ""
+    if not mpid:
+        ident = C.COLLAB.ident_of(t) if hasattr(C.COLLAB, "ident_of") else {}
+        ms = str(ident.get("model") or "")
+        if "|" in ms: mpid, masset = ms.split("|", 1)
+    dpid, dasset = res_st.get("decide_pid") or "", res_st.get("decide_asset") or ""
+    if not dpid:
+        dm = str((t.get("inputs") or {}).get("decision_model") or "")
+        if "|" in dm: dpid, dasset = dm.split("|", 1)
+    return mpid, masset, dpid, dasset
+
 async def p_tessa_controls(c) -> str:
-    """Dedicated control group below Tessa's interaction stream: Priority/Lifecycle (Prepare | Let go | Offload), Core KV Finalize, and separate Stop controls (per-stream + Stop all Tessa)."""
+    """Dedicated control group below Tessa's interaction stream: live-verified Main/Decide residency (never falsely shows Prepared if a node crashed/unloaded), Lifecycle controls, 1-tap mobile Logs viewer, and Stop controls."""
     t = C._current(c.request, c.face, c.tab)
     cid, fid = t["id"], c.face["id"]
     lc = C.AV.executive.lifecycle() if hasattr(C.AV, "executive") else ("focused" if t.get("focus") else "background")
-    lc_cls = {"focused": "cv-ok", "background": "cv-mid", "off": "cv-dim"}.get(lc, "")
     active_runs = [r for r in C.AV.director.runs.values() if r.meta.get("state") in C.LIVE and (r.meta.get("notify_cid") == cid or r.id == t.get("pending") or r.plan.get("id") in ("executive_tick", "ai_user_branch", "tessa_branch"))]
     per_stop = "".join(
         C._btn(f"""Stop {C._esc((r.meta.get("label") or r.plan.get("id") or r.id)[:22])}""", "run_stop", "ui-btn cv-small", face=fid, id=r.id, now="1")
         for r in active_runs[:6]
     )
+    pj = PREPARE_JOBS.get(cid) or {}
+    mpid, masset, dpid, dasset = _configured_targets(t)
+    main_up, main_sv, main_slots, main_err = False, None, 0, ""
+    if mpid and not pj.get("running"):
+        msvcs = await _live_svcs(mpid)
+        main_sv = next((s for s in msvcs if s.get("status") == "up" and (not masset or s.get("model") == masset)), None)
+        if main_sv:
+            main_up = True
+            main_slots = int(main_sv.get("slots") or (main_sv.get("meta") or {}).get("parallel") or 1)
+        else:
+            dead_sv = next((s for s in msvcs if str(s.get("name") or "").startswith("llama:") and ("fail" in str(s.get("status") or "") or "exit" in str(s.get("status") or ""))), None)
+            if dead_sv: main_err = str(dead_sv.get("status") or "exited")
+
+    decide_up = False
+    if dpid and not pj.get("running"):
+        dsvcs = await _live_svcs(dpid)
+        decide_up = any(s.get("name") == "llama:decide" and s.get("status") == "up" for s in dsvcs)
+
+    # Reconcile stale Prepared state truthfully when the main model is NOT running!
+    main_offline_while_focused = bool(mpid and not pj.get("running") and not main_up and (lc == "focused" or (pj.get("ok") and pj.get("result"))))
+    mp_name = (C.AV.lib.get("provider", mpid).get("name") or mpid) if mpid and C.AV.lib.has("provider", mpid) else mpid
+    dp_name = (C.AV.lib.get("provider", dpid).get("name") or dpid) if dpid and C.AV.lib.has("provider", dpid) else dpid
+
+    if pj.get("running"):
+        lc_lbl, lc_cls = "preparing", "cv-mid"
+    elif main_offline_while_focused:
+        lc_lbl, lc_cls = (f"stopped ({main_err})" if main_err else "not loaded"), "cv-bad"
+    else:
+        lc_lbl, lc_cls = lc, {"focused": "cv-ok", "background": "cv-mid", "off": "cv-dim"}.get(lc, "")
+
+    res_chips = ""
+    if mpid:
+        if main_up:
+            res_chips += f"""<span class="chip cv-ok" title="Live verified up on {C._esc(mp_name)}">main: {C._esc((masset or "up")[:16])}@{C._esc(mp_name)} ({main_slots}s)</span>"""
+        elif not pj.get("running"):
+            res_chips += f"""<span class="chip cv-bad" title="Main model is NOT running on {C._esc(mp_name)}">main: offline@{C._esc(mp_name)}</span>"""
+    if dpid:
+        dm_method = str((t.get("inputs") or {}).get("decision_method") or "auto").strip().lower()
+        if dm_method in ("auto", "model"):
+            res_chips += f"""<span class="chip {'cv-ok' if decide_up else 'cv-dim'}" title="Live verified llama:decide on {C._esc(dp_name)}">decide: {C._esc((dasset or 'kev')[:14])} ({'up' if decide_up else 'off'})</span>"""
+
     prio_bar = f"""<div class="row" style="flex-wrap:wrap;gap:.25rem">
-        <span class="chip {lc_cls}" title="focused: max priority + active executive loop | background: yields to higher-priority users + 15-min idle check | off: offloaded">{C._esc(lc)}</span>
-        {C._btn("Prepare", "talk_warm", "ui-btn cv-small" + (" cv-on" if lc == "focused" else ""), face=fid, cid=cid, title="Max focus priority: loads Tessa if off, restores Core KV on Slot 0, and boots Executive Loop on Slot 1")}
-        {C._btn("Let go", "talk_let_go", "ui-btn cv-small" + (" cv-on" if lc == "background" else ""), face=fid, cid=cid, title="Downgrade to background priority: tasks keep running and yield to higher-priority users, 15-min lazy idle check")}
-        {C._btn("Offload", "talk_offload", "ui-btn cv-small cv-danger" + (" cv-on" if lc == "off" else ""), face=fid, cid=cid, confirm="Offload Tessa (save KV, stop executive loop, unload model from RAM/VRAM)?", title="Turns Tessa off and unloads the model cleanly")}
+        <span class="chip {lc_cls}" title="Live verified state (reconciled against Magpie /services)">{C._esc(lc_lbl)}</span>
+        {res_chips}
+        {C._btn("Prepare", "talk_warm", "ui-btn cv-small" + (" cv-on" if (lc == "focused" and main_up) else ""), face=fid, cid=cid, title="Active-monitored Prepare: loads main + decide (kept) models, checks liveness, and warms/restores Slot 1 Core KV")}
+        {C._btn("Let go", "talk_let_go", "ui-btn cv-small" + (" cv-on" if lc == "background" else ""), face=fid, cid=cid, title="Releases Prepare focus hold cleanly (background priority)")}
+        {C._btn("Offload", "talk_offload", "ui-btn cv-small cv-danger" + (" cv-on" if lc == "off" else ""), face=fid, cid=cid, confirm="Cancel active streams, release focus, save KV, and stop loaded main model(s) cleanly?", title="Stops active runs, cancels stuck jobs, and unloads cleanly without restarting Magpie")}
+        {C._btn("Logs", "tessa_logs", "ui-btn cv-small", face=fid, cid=cid, pid=mpid, title="Open mobile-friendly node logs & 1-tap Copy")}
     </div>"""
     today_n = len(C.COLLAB.today(t)) if C.COLLAB.is_stream(cid) else len(t.get("messages") or [])
     clr_today = C._btn(f"Clear today ({today_n})", "tessa_clear_today", "ui-btn cv-small", face=fid, cid=cid, confirm=f"Clear today's {today_n} message(s) from this stream? Past archived days are kept untouched, and Slot 1 resets to Core KV.") if today_n > 0 else ""
@@ -97,17 +166,21 @@ async def p_tessa_controls(c) -> str:
         {clr_today}
         {C._btn("Stop all", "tessa_stop_all", "ui-btn cv-small cv-danger", face=fid, cid=cid, confirm="Stop all active streams (main, branches, executive)?")}
     </div>"""
-    pj = PREPARE_JOBS.get(cid) or {}
     if pj.get("running"):
         el = int(time.time() - (pj.get("started") or time.time()))
         warm_txt = f"""&#x23F3; {C._esc(pj.get("stage") or "preparing ...")} ({el}s)"""
         warm_cls = "cv-mid"
+    elif main_offline_while_focused:
+        warm_txt = f"""Main model is no longer running on {mp_name}{f" ({main_err})" if main_err else " (stopped or crashed)"} — tap Logs to inspect/copy crash output, or tap Prepare to reload."""
+        warm_cls = "cv-err"
     elif pj.get("result"):
         warm_txt = C._esc(pj["result"])
         warm_cls = "cv-ok" if pj.get("ok") else "cv-err"
     else:
         warm_txt, warm_cls = "", "cv-dim"
-    return f"""<div id="cv-tessa-ctl">{prio_bar}<span id="cv-warm-{C._elid(cid)}" class="{warm_cls}" style="display:block;margin-top:.2rem">{warm_txt}</span>{stop_bar}</div>"""
+    sec_p = 3 if pj.get("running") else 15
+    poll = _again(c, sec_p).replace(f"every {sec_p}s", f"every {sec_p}s [!this.querySelector('.cv-form')]") if (c.key and (pj.get("running") or lc == "focused" or active_runs)) else ""
+    return f"""<div id="cv-tessa-ctl" {poll}>{prio_bar}<span id="cv-warm-{C._elid(cid)}" class="{warm_cls}" style="display:block;margin-top:.2rem">{warm_txt}</span>{stop_bar}<div id="cv-tessa-logs-{C._elid(cid)}"></div></div>"""
 
 
 
@@ -115,6 +188,7 @@ import hashlib
 
 CORE_KV_JOBS: dict = {}   # acct -> {"running": bool, "stage": str, "started": float, "error": str}
 PREPARE_JOBS: dict = {}   # cid -> {"running": bool, "stage": str, "started": float, "result": str, "ok": bool}
+LIVE_RESIDENCY: dict = {} # cid -> {"main": str, "decide": str, "at": float}
 
 def _core_kv_meta_path(acct: str):
     return C.DATA / f"""core_kv_{acct or "primary"}.json"""
@@ -257,31 +331,106 @@ async def _h_prepare(request, payload, imr):
         try: await C.WS.send_personal_message(_span(sid, msg, cls="cv-mid"), user)
         except Exception: pass
 
+    async def _active_warm(p: dict, cap: str, asset: str, body: dict, hold, label: str, expected_s: float):
+        """Active Pace Watchdog for Prepare: monitors Magpie /jobs + /services live instead of passively waiting for a timeout.
+        Checks at min(2 * expected_s, expected_s + 60s): if wedged or blocked behind a dead job/closing service, recovers and retries once."""
+        check_s = max(20.0, min(2.0 * max(10.0, expected_s), expected_s + 60.0))
+        pn = p.get("name") or p["id"]
+        for attempt in range(2):
+            task = asyncio.create_task(C.PROV.warm(p, cap, asset, body, hold=hold))
+            t0 = time.time()
+            last_rss, stall_hits = 0.0, 0
+            try:
+                while not task.done():
+                    el = time.time() - t0
+                    try:
+                        svcs = (await C.PROV.machine(p, "GET", "/services", timeout=6.0)).get("services") or []
+                        jdoc = await C.PROV.machine(p, "GET", "/jobs", timeout=6.0)
+                        live_j = [j for j in (jdoc.get("jobs") or []) if j.get("phase") not in ("done", "error", "cancelled")]
+                        sv = next((x for x in svcs if x.get("model") == asset or (cap == "decide" and x.get("name") == "llama:decide")), None)
+                        rss = float((sv or {}).get("rss_gb") or 0.0)
+                        st_s = (sv or {}).get("status") or "starting"
+                        await _stage(f"{label} ({el:.0f}s | {pn}: {st_s}, {rss:.1f}GB, {len(live_j)} job)")
+                        if el > check_s:
+                            if rss > last_rss + 0.15 or (sv and st_s == "starting" and rss > 0):
+                                last_rss, stall_hits = rss, 0
+                            else:
+                                stall_hits += 1
+                            if stall_hits >= 3:
+                                task.cancel()
+                                if attempt == 0:
+                                    await _stage(f"{label}: stalled after {el:.0f}s on {pn} — clearing stuck jobs & retrying ...")
+                                    try: await C.PROV.machine(p, "POST", "/control/kill", {"scope": "requests"}, timeout=8.0)
+                                    except Exception: pass
+                                    if sv and sv.get("name"):
+                                        try: await C.PROV.machine(p, "POST", f"/services/{C.quote(sv['name'])}/kill", {}, timeout=10.0)
+                                        except Exception: pass
+                                    await asyncio.sleep(1.5)
+                                    break
+                                raise RuntimeError(f"{label} wedged on {pn} after {el:.0f}s (status={st_s}, rss={rss:.1f}GB) — auto-recovery also stalled")
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        pass
+                    await asyncio.sleep(2.5)
+                if task.done():
+                    return await task
+            finally:
+                if not task.done(): task.cancel()
+        raise RuntimeError(f"{label} failed after active recovery retry on {pn}")
+
     async def _warm_decide(ins: dict) -> str:
         dm_method = str(ins.get("decision_method") or "auto").strip().lower()
-        if dm_method not in ("auto", "model"): return "; router: script only"
+        if dm_method not in ("auto", "model"):
+            LIVE_RESIDENCY.setdefault(cid, {})["decide"] = "decide: script"
+            return "; router: script only"
         try:
             dm_str = str(ins.get("decision_model") or "").strip()
-            dm_pin = ({"provider": dm_str.split("|", 1)[0], "asset": dm_str.split("|", 1)[1]} if "|" in dm_str else {"asset": dm_str}) if dm_str else None
-            dm_cands = [] if dm_pin else (C._cands("judge", face.get("profiles", [])) or C._cands("decide", face.get("profiles", [])))
-            if not (dm_pin or dm_cands): return "; router: script (no decide model set)"
-            db = await C.ROLES.place(C.AV.lib, "judge", {"needs": ["decide"]}, dm_cands, dm_pin, {}, user)
-            dp = C.AV.lib.get("provider", db["provider"])
-            d_opts = {**(db.get("body", {}).get("options") or {}), "keep": True}
-            try:
-                await asyncio.wait_for(C.PROV.warm(dp, "decide", db["asset"], {"_warm_role": "decide", "options": d_opts}, hold=None), timeout=90.0)
-            except asyncio.TimeoutError:
-                return f"""; decide warm timed out after 90s ({db["asset"]} on {dp.get("name") or dp["id"]})"""
+            dp, dasset = None, ""
+            if dm_str and "|" in dm_str:
+                pid_d, dasset = dm_str.split("|", 1)
+                if C.AV.lib.has("provider", pid_d): dp = C.AV.lib.get("provider", pid_d)
+            if not (dp and dasset):
+                dm_pin = {"asset": dm_str} if dm_str else None
+                dm_cands = [] if dm_pin else (C._cands("judge", face.get("profiles", [])) or C._cands("decide", face.get("profiles", [])))
+                if dm_pin or dm_cands:
+                    db = await C.ROLES.place(C.AV.lib, "judge", {"needs": ["decide"]}, dm_cands, dm_pin, {}, user)
+                    dp, dasset = C.AV.lib.get("provider", db["provider"]), db["asset"]
+            if not (dp and dasset):
+                # Auto-discover dedicated decide model (e.g. Kev-9B on N3) when decision_method is auto/model
+                for o in C._offers_now():
+                    if o["p"].get("speaks"): continue
+                    for a in o["assets"]:
+                        nm = str(a.get("name") or "")
+                        if "decide" in (a.get("capabilities") or []) and any(k in nm.lower() for k in ("kev", "jev", "decide")):
+                            dp, dasset = o["p"], nm; break
+                    if dp: break
+            if not (dp and dasset):
+                LIVE_RESIDENCY.setdefault(cid, {})["decide"] = "decide: script"
+                return "; router: script (no decide model found)"
+            pn_d = dp.get("name") or dp["id"]
+            # Compact 1-slot 4096-ctx role options + keep=True (NEVER 4x32K on N3!)
+            d_body = {"_warm_role": "decide", "options": {"num_ctx": 4096, "parallel": 1, "keep": True}}
+            await _active_warm(dp, "decide", dasset, d_body, hold=None, label=f"Decide {dasset}", expected_s=25.0)
+            svcs_d = (await C.PROV.machine(dp, "GET", "/services", timeout=8.0)).get("services") or []
+            up_d = any(s.get("name") == "llama:decide" and s.get("status") == "up" for s in svcs_d)
             C._recheck(dp["id"])
-            return f"""; decide ready ({db["asset"]} on {dp.get("name") or dp["id"]}, kept)"""
+            LIVE_RESIDENCY.setdefault(cid, {}).update(decide_pid=dp["id"], decide_asset=dasset, decide=f"decide: {dasset[:18]}@{pn_d} ({'up' if up_d else 'not up'})")
+            return f"; decide {'ready (kept)' if up_d else 'NOT UP!'} ({dasset} on {pn_d})"
         except Exception as e:
+            LIVE_RESIDENCY.setdefault(cid, {})["decide"] = f"decide err"
             return f"; decide warm skipped ({type(e).__name__}: {e})"
 
     async def _warm_main(p: dict, asset: str, warm_opts: dict):
+        # Estimate cold vs warm load time from live /services + resources.db so active check adapts automatically!
+        exp_s = 30.0
         try:
-            return await asyncio.wait_for(C.PROV.warm(p, "chat", asset, {"options": warm_opts}, hold={"by": user}), timeout=240.0)
-        except asyncio.TimeoutError:
-            raise TimeoutError(f"""main model load timed out after 240s ({asset} on {p.get("name") or p["id"]}) - check node service log""")
+            svcs = (await C.PROV.machine(p, "GET", "/services", timeout=6.0)).get("services") or []
+            already = any(x.get("model") == asset and x.get("status") == "up" for x in svcs)
+            exp_s = 8.0 if already else 65.0
+        except Exception:
+            pass
+        return await _active_warm(p, "chat", asset, {"options": warm_opts}, hold={"by": user}, label=f"Main {asset[:22]}", expected_s=exp_s)
 
     async def both():
         try:
@@ -298,6 +447,7 @@ async def _h_prepare(request, payload, imr):
                 w, dm_note = await asyncio.gather(_warm_main(p, asset, warm_opts), _warm_decide(ins))
                 live_slots_n, live_pool = await _live_topology(p, asset, ins)
                 live_slots = str(live_slots_n) if live_slots_n else "?"
+                LIVE_RESIDENCY.setdefault(cid, {}).update(main_pid=p["id"], main_asset=asset, main_slots=live_slots_n, main=f"""main: {asset[:18]}@{p.get("name") or p["id"]} ({live_slots}s)""")
                 await _stage(f"""2/{"3" if use_decide else "2"} restoring Core KV ({live_slots} slots, {live_pool}) on Slot 1 ...""")
                 acct = t.get("ai") or "primary"
                 inter_fn, core_fn = _core_kv_filenames(acct, live_slots_n, live_pool)
@@ -359,9 +509,10 @@ async def _h_prepare(request, payload, imr):
     return imr.raw(_span(sid, s1_lbl, cls="cv-mid"))
 
 async def _h_let_go(request, payload, imr):
-    user = C._user(request)
-    t = C._talk(user, payload["cid"])
+    user, cid = C._user(request), payload["cid"]
+    t = C._talk(user, cid)
     C._talk_save(user, {k: v for k, v in t.items() if k != "focus"})
+    PREPARE_JOBS.pop(cid, None)
     if hasattr(C.AV, "executive") and C.COLLAB.is_stream(t["id"]):
         C.AV.executive.set_lifecycle("background", user=user, cid=t["id"])
     for p in C.AV.lib.list("provider"):
@@ -369,13 +520,19 @@ async def _h_let_go(request, payload, imr):
             try: await C.PROV.machine(p, "POST", "/warm/let_go", body={}, timeout=8.0)
             except Exception: pass
     C._changed(imr, "tessa:status", "tessa:tasks")
-    return imr.raw(_span(f"""cv-warm-{C._elid(payload["cid"])}""", "background mode: yields to higher-priority focus; 15-min idle check active"))
+    return imr.raw(_span(f"""cv-warm-{C._elid(cid)}""", "focus released (background mode)"))
 
 async def _h_offload(request, payload, imr):
-    """Offload: saves KV, turns Tessa's executive loop off, releases focus, and unloads llama:main cleanly."""
-    user = C._user(request)
-    t = C._talk(user, payload["cid"])
-    C._talk_save(user, {k: v for k, v in t.items() if k != "focus"})
+    """Offload: stops all active stream runs, cancels any stuck Magpie requests, releases focus, saves KV, and stops/kills every loaded main llama service cleanly without restarting Magpie."""
+    user, cid = C._user(request), payload["cid"]
+    t = C._talk(user, cid)
+    for r in list(C.AV.director.runs.values()):
+        if r.meta.get("state") in C.LIVE and (r.meta.get("notify_cid") == cid or r.id == t.get("pending") or r.plan.get("id") in ("executive_tick", "ai_user_branch", "tessa_branch")):
+            try: C.AV.director.stop(r.id, now=True)
+            except Exception: pass
+    C._talk_save(user, {k: v for k, v in t.items() if k != "focus"} | {"pending": ""})
+    PREPARE_JOBS.pop(cid, None)
+    LIVE_RESIDENCY.pop(cid, None)
     if hasattr(C.AV, "executive") and C.COLLAB.is_stream(t["id"]):
         C.AV.executive.set_lifecycle("off", user=user, cid=t["id"])
     stopped = []
@@ -383,12 +540,23 @@ async def _h_offload(request, payload, imr):
         if p.get("speaks"): continue
         try:
             await C.PROV.machine(p, "POST", "/warm/let_go", body={}, timeout=6.0)
-            await C.PROV.machine(p, "POST", "/api/cache/save", body={"session": f"""{user}-{t["id"]}"""}, timeout=15.0)
-            await C.PROV.machine(p, "POST", "/services/llama:main/stop", body={}, timeout=15.0)
-            stopped.append(p.get("name") or p["id"])
+            svcs = (await C.PROV.machine(p, "GET", "/services", timeout=6.0)).get("services") or []
+            up_llamas = [s["name"] for s in svcs if str(s.get("name", "")).startswith("llama:") and s.get("status") != "stopped"]
+            if not up_llamas: continue
+            try: await C.PROV.machine(p, "POST", "/control/kill", {"scope": "requests"}, timeout=8.0)
+            except Exception: pass
+            try: await C.PROV.machine(p, "POST", "/api/cache/save", body={"session": f"""{user}-{t["id"]}"""}, timeout=10.0)
+            except Exception: pass
+            for sname in up_llamas:
+                try: await C.PROV.machine(p, "POST", f"/services/{C.quote(sname)}/stop", body={}, timeout=10.0)
+                except Exception:
+                    try: await C.PROV.machine(p, "POST", f"/services/{C.quote(sname)}/kill", body={}, timeout=8.0)
+                    except Exception: pass
+            stopped.append(f"""{p.get("name") or p["id"]} ({", ".join(up_llamas)})""")
+            C._recheck(p["id"])
         except Exception: pass
     C._changed(imr, "tessa:status", "tessa:tasks")
-    return imr.raw(_span(f"""cv-warm-{C._elid(payload["cid"])}""", f"""offloaded ({", ".join(stopped) or "idle"}): Tessa is off until Prepare or a message"""))
+    return imr.raw(_span(f"""cv-warm-{C._elid(cid)}""", f"""offloaded ({", ".join(stopped) or "already idle"})"""))
 
 async def _h_finalize(request, payload, imr):
     """Build-identity task (in Tessa > Tessa): places & loads Tessa's model once (no redundant warm prefill), then pre-fills and serializes core__<acct>.bin + core__<acct>__interactive.bin on Slot 1 with persistent progress & error state."""
@@ -447,6 +615,15 @@ async def _h_stop_all(request, payload, imr):
     if C._working(t):
         C.AV.director.stop(t["pending"], now=True)
         n += 1
+    C._talk_save(user, {**t, "pending": ""})
+    # Also cancel any wedged/queued Magpie inference jobs so slots release immediately without restarting Magpie!
+    for p in C.AV.lib.list("provider"):
+        if p.get("speaks"): continue
+        try:
+            jdoc = await C.PROV.machine(p, "GET", "/jobs", timeout=5.0)
+            if jdoc.get("jobs"):
+                await C.PROV.machine(p, "POST", "/control/kill", {"scope": "requests"}, timeout=8.0)
+        except Exception: pass
     await C.ENV["push_to_client"](user, {"t": "trigger", "event": "cm-voice-stop", "detail": {"sid": cid}})
     C._changed(imr, "tessa:status", "tessa:tasks")
     return imr.raw(_span(f"""cv-warm-{C._elid(cid)}""", f"Stopped {n} active Tessa stream(s)."))
@@ -521,3 +698,57 @@ async def _h_clear_today(request, payload, imr):
     C._spawn(_reseed())
     C._changed(imr, "tessa:core_kv", "tessa:day", "tessa:status")
     return imr.oob(C._note(f"Cleared {removed} message(s) from today. Past archived days kept untouched."), "cv-msg")
+
+async def _h_logs(request, payload, imr):
+    """Mobile-friendly 1-tap Logs & Crash viewer right inside Tessa's controls bar (never requires digging into Settings > Machines or selecting text inside a small div)."""
+    cid = payload["cid"]
+    slot_id = f"cv-tessa-logs-{C._elid(cid)}"
+    if payload.get("close"):
+        return imr.oob("", slot_id)
+    ps = [p for p in C.AV.lib.list("provider") if not p.get("speaks")]
+    if not ps:
+        return imr.oob(C._note("No Magpie nodes configured.", True), slot_id)
+    pid = str(payload.get("pid") or "").strip()
+    if not pid or not any(p["id"] == pid for p in ps):
+        pid = ps[0]["id"]
+    src = str(payload.get("src") or "llama").strip()
+    p = next(x for x in ps if x["id"] == pid)
+    pn = p.get("name") or pid
+    text_out = ""
+    try:
+        if src == "magpie":
+            d = await C.PROV.machine(p, "GET", "/node/log?n=120", timeout=8.0)
+            text_out = "\n".join(d.get("tail") or []) or "(magpie.log empty)"
+        elif src == "crash":
+            d = await C.PROV.machine(p, "GET", "/api/optimizer/last_crash", timeout=8.0)
+            text_out = json.dumps(d, indent=1, ensure_ascii=False)
+        elif src == "services":
+            sv = await C.PROV.machine(p, "GET", "/services", timeout=8.0)
+            bg = await C.PROV.machine(p, "GET", "/budget", timeout=8.0)
+            jb = await C.PROV.machine(p, "GET", "/jobs", timeout=8.0)
+            text_out = json.dumps({"services": sv.get("services"), "jobs": jb.get("jobs"), "budget": bg}, indent=1, ensure_ascii=False)
+        else:
+            svcs = (await C.PROV.machine(p, "GET", "/services", timeout=8.0)).get("services") or []
+            sname = next((s["name"] for s in svcs if str(s.get("name") or "").startswith("llama:") and s.get("name") != "llama:decide"), "") or next((s["name"] for s in svcs if str(s.get("name") or "").startswith("llama")), "llama:main")
+            d = await C.PROV.machine(p, "GET", f"/services/{C.quote(sname)}/log?n=100", timeout=8.0)
+            text_out = f"=== {pn} / {sname} ===\n" + ("\n".join(d.get("tail") or []) or "(empty)")
+    except Exception as e:
+        text_out = f"Could not fetch {src} from {pn}: {type(e).__name__}: {e}"
+
+    fid = payload.get("face") or "tessa"
+    form_id = f"cv-mlog-f-{C._elid(cid)}"
+    ta_id = f"cv-mlog-ta-{C._elid(cid)}"
+    node_opts = "".join(f"""<option value="{C._esc(x["id"])}"{" selected" if x["id"] == pid else ""}>{C._esc(x.get("name") or x["id"])}</option>""" for x in ps)
+    src_opts = "".join(f"""<option value="{k}"{" selected" if k == src else ""}>{lbl}</option>""" for k, lbl in (("llama", "llama service log"), ("magpie", "magpie.log (node)"), ("crash", "Last crash JSON"), ("services", "Services / Jobs / Budget")))
+    copy_js = f"""(function(){{var t=document.getElementById('{ta_id}');if(!t)return;if(window.cmCopyText){{cmCopyText(t.value);}}else if(navigator.clipboard&&navigator.clipboard.writeText){{navigator.clipboard.writeText(t.value);}}else{{t.focus();t.select();document.execCommand('copy');}}}})()"""
+    panel = f"""<div class="list-row cv-form" style="margin-top:.35rem">
+        <form id="{form_id}" class="row" style="flex-wrap:wrap;gap:.25rem;margin-bottom:.3rem" onsubmit="return false">
+            <select name="pid" class="module-select grow">{node_opts}</select>
+            <select name="src" class="module-select grow">{src_opts}</select>
+            {C._btn("Load", "tessa_logs", "ui-btn cv-small", face=fid, cid=cid, include="#" + form_id)}
+            <button type="button" class="ui-btn cv-small" onclick="{copy_js}">Copy log</button>
+            {C._btn("Close", "tessa_logs", "ui-btn cv-small", face=fid, cid=cid, close="1")}
+        </form>
+        <textarea id="{ta_id}" class="cm-input mono" rows="12" style="width:100%;font-size:.7rem;white-space:pre;overflow:auto" readonly>{C._esc(text_out)}</textarea>
+    </div>"""
+    return imr.oob(panel, slot_id)

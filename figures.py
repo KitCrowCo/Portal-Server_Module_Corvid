@@ -46,7 +46,41 @@ NOW_EVERY_S = 3
 async def p_now(c) -> str:
     return f"""<div id="cv-now" hx-get="{C._P}/now?face={C._esc(c.face["id"])}" hx-trigger="load, every {NOW_EVERY_S}s" hx-swap="innerHTML">{C._dim("asking the machines ...")}</div>"""
 
-def _tps(j: dict) -> str: return f"""{j["live_tps"]} t/s so far""" if j.get("live_tps") else f"""{(j.get("timings") or {}).get("tps")} t/s""" if (j.get("timings") or {}).get("tps") else ""
+def _speed_cell(j: dict) -> str:
+    ph = j.get("phase") or ""
+    if ph == "queued":
+        why = j.get("why_queued") or ""
+        return f"""<span class="cv-dim">{C._esc(why)}</span>""" if why else "-"
+    t = j.get("timings") or {}
+    r_tps = j.get("live_read_tps") or t.get("read_tps")
+    w_tps = j.get("live_tps") or t.get("tps")
+    if ph == "reading":
+        est = j.get("prompt_est")
+        rs = j.get("read_s") if j.get("read_s") is not None else j.get("age_s")
+        return f"""reading ~{est} tok ({rs}s)""" if est else f"""reading ({rs}s)"""
+    parts = []
+    if r_tps: parts.append(f"R {r_tps} t/s")
+    if w_tps: parts.append(f"W {w_tps} t/s")
+    return " | ".join(parts) or "-"
+
+def _recent_str(d: dict) -> str:
+    t = d.get("timings") or {}
+    bits = []
+    if t.get("read_tps"):
+        c_s = f""", {t["cache_n"]} cached""" if t.get("cache_n") else ""
+        bits.append(f"""read {t["read_tps"]} t/s ({t.get("prompt_n", "?")} tok{c_s})""")
+    elif t.get("cache_n"):
+        bits.append(f"""{t["cache_n"]} cached""")
+    if t.get("tps"):
+        bits.append(f"""write {t["tps"]} t/s ({t.get("gen_n", "?")} tok)""")
+    tail = f""" [{"; ".join(bits)}]""" if bits else ""
+    return f"""{C._esc(str(d.get("model") or d.get("kind")))} {d.get("seconds")} s {C._esc(d.get("outcome") or "")}{C._esc(tail)}"""
+
+def _held_str(s: dict) -> str:
+    mem = float(s.get("mem_gb") or 0.0) or float(s.get("rss_gb") or 0.0)
+    gpu = float(s.get("gpu_gb") or 0.0)
+    g_s = f" ({gpu:.1f} GB GPU)" if gpu >= 0.2 else ""
+    return f"""{C._esc(s["name"])} {mem:.1f} GB{g_s}"""
 
 async def now_html(request, face_id: str) -> str:
     live = sorted((r for r in C.AV.director.runs.values() if r.meta.get("state") in ("running", "stopping") and (C._admin(request) or r.meta.get("owner") == C._user(request))), key=lambda r: r.meta.get("created", 0))
@@ -62,7 +96,7 @@ async def now_html(request, face_id: str) -> str:
     for p, st, err in got:
         for j in (st or {}).get("requests") or []:
             if j.get("adapter") != "remote": total["n"], total["tps"] = total["n"] + 1, total["tps"] + float(j.get("live_tps") or (j.get("timings") or {}).get("tps") or 0)
-    out += C._dim(f"""All machines together: {total["n"]} request(s) working here and there, about {round(total["tps"])} t/s (requests a machine sent on to another are counted where they run).""")
+    out += C._dim(f"""All machines together: {total["n"]} request(s) active/queued, writing ~{round(total["tps"])} t/s.""")
     for p, st, err in got:
         name = C._esc(p.get("name") or p["id"])
         if not st:
@@ -70,14 +104,18 @@ async def now_html(request, face_id: str) -> str:
             continue
         m = st.get("memory") or {}
         mine = [j for j in st.get("requests") or [] if j.get("adapter") != "remote"]
-        held = ", ".join(f"""{C._esc(s["name"])} {s.get("rss_gb") or 0:.1f} GB""" for s in st.get("services") or [] if s.get("pid"))
-        recent = " | ".join(f"""{C._esc(str(d.get("model") or d.get("kind")))} {d.get("seconds")} s {C._esc(d.get("outcome") or "")}""" for d in list(st.get("recent") or [])[-4:])
+        held = ", ".join(_held_str(s) for s in st.get("services") or [] if s.get("pid"))
+        recent = " | ".join(_recent_str(d) for d in list(st.get("recent") or [])[-4:])
         mem = f"""{m.get("ram_avail_gb", "?")} of {m.get("ram_total_gb", "?")} GB free""" + (f""" | GPU {m["gpu_used_gb"]} GB used""" if m.get("gpu_used_gb") else "") + (f""" | load {m["load1"]}""" if m.get("load1") is not None else "") + (f""" | {m["temp_c"]} C""" if m.get("temp_c") else "") if m else ""
         at_once = "".join(C._dim(f"""{C._esc(s.get("model"))}: started for {s["parallel"]} at once, {int(s.get("ctx") or 0) // max(1, int(s["parallel"]))} tokens each{" - not more: " + C._esc(s["parallel_why"]) if s.get("parallel_why") else ""}""") for s in st.get("services") or [] if s.get("pid") and s.get("parallel"))
-        out += f"""<div class="cv-machine"><div class="row"><b class="grow">{name}</b><span class="cv-dim">{mem} | {sum(1 for j in mine if j["phase"] != "queued")} working, {sum(1 for j in mine if j["phase"] == "queued")} waiting here</span></div>{_streams(p["id"], mine)}{at_once}{C._dim("holding memory: " + held) if held else ""}{C._dim("last finished: " + recent) if recent else ""}</div>"""
+        n_read = sum(1 for j in mine if j["phase"] == "reading")
+        n_write = sum(1 for j in mine if j["phase"] in ("writing", "running", "loading"))
+        n_wait = sum(1 for j in mine if j["phase"] == "queued")
+        st_counts = ", ".join(x for x in (f"{n_read} reading" if n_read else "", f"{n_write} writing" if n_write else "", f"{n_wait} waiting") if x) or "0 working, 0 waiting"
+        out += f"""<div class="cv-machine"><div class="row"><b class="grow">{name}</b><span class="cv-dim">{mem} | {st_counts}</span></div>{_streams(p["id"], mine)}{at_once}{C._dim("holding memory: " + held) if held else ""}{C._dim("last finished: " + recent) if recent else ""}</div>"""
         out += _sources_now(name, {**st, "sources": {n: v for n, v in (st.get("sources") or {}).items() if n not in src and _host(v.get("url")) not in urls}})
     out += "".join(await asyncio.gather(*(_server_now(p) for p in provs if p.get("speaks"))))
-    return out + C._dim(f"Every {NOW_EVERY_S} s. A running job's speed is counted from what it has streamed (about a token a piece); a finished one's is the program's own figure.")
+    return out + C._dim(f"Every {NOW_EVERY_S} s. Reading = active prompt prefill (not waiting); Writing = streaming output tokens; Waiting = queued in scheduler (with exact reason shown).")
 
 def _host(url) -> str: return re.sub(r"^\w+://", "", str(url or "")).rstrip("/").lower()
 
@@ -87,19 +125,26 @@ def _ctx(j: dict) -> tuple:
     pct, reused = f""" ({round(100 * x["used"] / x["of"])}%)""" if x.get("used") else "", f""" - {x["cached"]} reused""" if x.get("cached") else ""
     return f"""{x.get("used", 0)} / {x["of"]}{pct}{reused}""", f"""{x.get("gb", 0)} GB"""
 
+def _phase_chip(ph: str) -> str:
+    cls = {"writing": "cv-ok", "reading": "cv-mid", "loading": "cv-mid", "running": "cv-ok", "queued": "cv-dim"}.get(ph, "")
+    return f"""<span class="chip {cls}">{C._esc(ph)}</span>"""
+
 def _stream(j: dict) -> str:
     used, gb = _ctx(j)
-    return f"""<tr><td>{C._esc(j["phase"])}</td><td>{C._esc(j["capability"])}</td><td class="mono">{C._esc(str(j.get("model") or ""))}</td><td>{j["age_s"]} s</td><td>{j.get("out_n") or 0}</td><td>{_tps(j) or "-"}</td><td>{C._esc(used)}</td><td>{gb}</td></tr>"""
+    return f"""<tr><td>{_phase_chip(j["phase"])}</td><td>{C._esc(j["capability"])}</td><td class="mono">{C._esc(str(j.get("model") or ""))}</td><td>{j["age_s"]} s</td><td>{j.get("out_n") or 0}</td><td>{_speed_cell(j)}</td><td>{C._esc(used)}</td><td>{gb}</td></tr>"""
 
 def _streams(pid: str, jobs: list) -> str:
     by, rows = {}, ""
     for j in jobs: by.setdefault((j["capability"], str(j.get("model") or "")), []).append(j)
     for (cap, model), js in sorted(by.items()):
         work, wait = [j for j in js if j["phase"] != "queued"], [j for j in js if j["phase"] == "queued"]
-        rows += f"""<tr class="cv-sum"><td><b>all</b></td><td>{C._esc(cap)}</td><td class="mono">{C._esc(model)}</td><td>{max((j["age_s"] for j in work), default=0)} s longest</td><td>{sum(int(j.get("out_n") or 0) for j in work)}</td><td>{round(sum(float(j.get("live_tps") or 0) for j in work))} t/s</td><td>{len(work)} working, {len(wait)} waiting</td><td>{round(sum(float((j.get("ctx") or {}).get("gb") or 0) for j in work), 2)} GB</td></tr>"""
+        nr = sum(1 for j in work if j["phase"] == "reading")
+        nw = len(work) - nr
+        w_lbl = ", ".join(x for x in (f"{nr} reading" if nr else "", f"{nw} writing" if nw else "", f"{len(wait)} waiting" if wait else "") if x) or "idle"
+        rows += f"""<tr class="cv-sum"><td><b>all</b></td><td>{C._esc(cap)}</td><td class="mono">{C._esc(model)}</td><td>{max((j["age_s"] for j in work), default=0)} s longest</td><td>{sum(int(j.get("out_n") or 0) for j in work)}</td><td>W {round(sum(float(j.get("live_tps") or 0) for j in work))} t/s</td><td>{w_lbl}</td><td>{round(sum(float((j.get("ctx") or {}).get("gb") or 0) for j in work), 2)} GB</td></tr>"""
         rows += "".join(_stream(j) for j in sorted(work, key=lambda j: -j["age_s"]))
-        rows += f"""<tr><td colspan="8"><details id="cv-wait-{C._esc(pid)}-{C._esc(cap)}-{re.sub(r"[^A-Za-z0-9_-]", "_", model)}"><summary class="cv-dim">{len(wait)} waiting - longest {max(j["age_s"] for j in wait)} s</summary><table class="cv-tbl">{"".join(_stream(j) for j in sorted(wait, key=lambda j: -j["age_s"]))}</table></details></td></tr>""" if wait else ""
-    return f"""<table class="cv-tbl"><tr><th>state</th><th>doing</th><th>model</th><th>for</th><th>written</th><th>speed</th><th>context: tokens held / its window</th><th>context memory</th></tr>{rows or '<tr><td colspan="8" class="cv-dim">nothing running</td></tr>'}</table>"""
+        rows += f"""<tr><td colspan="8"><details id="cv-wait-{C._esc(pid)}-{C._esc(cap)}-{re.sub(r"[^A-Za-z0-9_-]", "_", model)}" open><summary class="cv-dim">{len(wait)} waiting - longest {max(j["age_s"] for j in wait)} s</summary><table class="cv-tbl">{"".join(_stream(j) for j in sorted(wait, key=lambda j: -j["age_s"]))}</table></details></td></tr>""" if wait else ""
+    return f"""<table class="cv-tbl"><tr><th>state</th><th>doing</th><th>model</th><th>for</th><th>written</th><th>speed / queue reason</th><th>context: tokens held / its window</th><th>context memory</th></tr>{rows or '<tr><td colspan="8" class="cv-dim">nothing running</td></tr>'}</table>"""
 
 def _loaded(name: str, note: str, loaded: list) -> str:
     def row(x):
