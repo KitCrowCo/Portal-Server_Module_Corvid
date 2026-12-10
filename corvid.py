@@ -909,7 +909,12 @@ def _turn_inputs(spec: dict, t: dict, user: str, think: bool = None, route_overr
     params, last = AV.lib.get("pipeline", _pipe(spec, t)).get("params") or {}, t["messages"][-1] if t["messages"] else {}
     unread = [f for f in last.get("files") or [] if f.get("image")] if not last.get("seen") else []
     def _msg_for_model(m: dict) -> str:
-        parts = [MEDIA.for_model(user, t["id"], m)]
+        raw_txt = MEDIA.for_model(user, t["id"], m)
+        if m.get("role") == "user" and (m.get("audio") or m.get("speaker")):
+            spk = m.get("speaker") or {}
+            who_s = spk.get("name") or spk.get("said") or "unverified voice (voice-ID off)"
+            raw_txt = f"[via STT | speaker: {who_s} | note: speech transcription may contain wording/spelling errors]\n{raw_txt}"
+        parts = [raw_txt]
         if m is last and unread and "pictures" not in params: parts.append("[Pictures are attached, but this conversation's pipeline cannot read pictures.]")
         elif m is last and unread and not _beyond(spec, t, "see"): parts.append("[Pictures are attached, but this conversation is kept to talk.]")
         if m.get("ctx_note"): parts.append(str(m["ctx_note"]))
@@ -917,7 +922,13 @@ def _turn_inputs(spec: dict, t: dict, user: str, think: bool = None, route_overr
         return "\n\n".join(x for x in parts if x)
     msgs = [{"role": m["role"], "content": _msg_for_model(m)} for m in COLLAB.recalled(t, user) if m["role"] in ("user", "assistant")]
     talk_only = {"reach": "none"} if "reach" in params and not _beyond(spec, t, "tools") else {}
-    return {**BESIDE["blocks_view"].for_turn(spec, params, COLLAB.with_project(t, user, params, {**{k: v for k, v in {**_base(spec, t), **t.get("inputs", {})}.items() if not (v == "" and k in params and "default" not in params[k])}, "messages": msgs, **({"pictures": MEDIA.pictures(user, t["id"], last)} if unread and "pictures" in params and _beyond(spec, t, "see") else {}), **({"think": think} if think is not None else {}), **({"session": f"""{user}-{t["id"]}"""} if "session" in params else {}), **({"route_override": route_override} if route_override and "route_override" in params else {})})), **talk_only}
+    out = {**BESIDE["blocks_view"].for_turn(spec, params, COLLAB.with_project(t, user, params, {**{k: v for k, v in {**_base(spec, t), **t.get("inputs", {})}.items() if not (v == "" and k in params and "default" not in params[k])}, "messages": msgs, **({"pictures": MEDIA.pictures(user, t["id"], last)} if unread and "pictures" in params and _beyond(spec, t, "see") else {}), **({"think": think} if think is not None else {}), **({"session": f"""{user}-{t["id"]}"""} if "session" in params else {}), **({"route_override": route_override} if route_override and "route_override" in params else {})})), **talk_only}
+    if "fill" in params and hasattr(STEPS, "reach_fill"):
+        ident_ti = COLLAB.ident_of(t) if COLLAB.is_stream(t["id"]) else _identity(spec)
+        acct_ti = str(out.get("reach") or t.get("ai") or (ident_ti or {}).get("account") or "").strip()
+        if acct_ti and acct_ti != "none":
+            out["fill"] = {**STEPS.reach_fill(AV, acct_ti, ident_ti), **(out.get("fill") or {})}
+    return out
 
 # --- Async background task completion -> debounced, stacked auto-turn ---
 
@@ -1026,7 +1037,15 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, rout
     t = _talk(user, cid)
     if isinstance(r.data.get("route"), dict):
         rt_d = r.data["route"]
-        BESIDE["status_view"].LAST_ROUTE[cid] = {"decision": "Tool Loop" if rt_d.get("needs_task") else ("Reason" if rt_d.get("needs_reasoning") else "Chat"), "reason": str(rt_d.get("reason") or ""), "ms": float(rt_d.get("ms") or 0)}
+        dec_rec = {
+            **rt_d,
+            "at": time.strftime("%H:%M:%S"),
+            "decision": "Tool Loop" if rt_d.get("needs_task") else ("Reason" if rt_d.get("needs_reasoning") else "Chat"),
+        }
+        BESIDE["status_view"].LAST_ROUTE[cid] = dec_rec
+        dlog = BESIDE["status_view"].DECISION_LOG.setdefault(cid, [])
+        dlog.append(dec_rec)
+        if len(dlog) > 20: del dlog[:-20]
     if state == "done" and (asked := next((m for m in reversed(t["messages"]) if m["role"] == "user"), None)):
         if r.data.get("turn_note") and not asked.get("turn_note"):
             asked["turn_note"] = str(r.data["turn_note"])
@@ -1199,12 +1218,12 @@ async def _region(request, state: dict, region: str, msg: str = "") -> str:
     hosted = [(host.get("name") or host["id"], not guest, {"embed": ""})] + [(f.get("name") or f["id"], bool(guest) and guest["id"] == f["id"], {"embed": f["id"] + ":"}) for f in _embeds(host)]
     views = [(v.get("name") or v["id"], v["id"] == vid, {"embed": f"""{guest["id"]}:{v["id"]}"""} if guest else {"view": v["id"]}) for v in _views(face)]
     bar = (_tab_row("cv-host-tabs", host["id"], hosted) if _embeds(host) else "") + (_tab_row("cv-view-tabs", host["id"], views) if views else "")
-    if _embeds(host) or len(views) > 1:
-        bar = _folded(host, tab, guest, face, vid) if tab.get("rows") == "folded" else f"""<div class="row cv-rows"><div class="grow">{bar}</div><span class="chip cv-link" title="Collapse view bar" {_act("open_tab", id=host["id"], rows="folded")}>&#x25B4;</span></div>"""
-
-    # Build Level-2 scoped toolbars ONLY for regions defined by THIS view!
+    # Build Level-2 scoped toolbars (including native Matryoshka top toolbar for view/host tabs!)
     is_collab = (face["id"] == "tessa" and vid == "collab")
     l2_bars = {}
+    if bar:
+        top_sz = "4.8rem" if (_embeds(host) and views) else "2.4rem"
+        l2_bars["top"] = UI.toolbar(side="top", content=bar, size=top_sz, id=f"""cv-l2-top-{face["id"]}""", nesting_level=2, start_open=True, resizable=False)
     if lay.get("left"):
         left_h = await _region_inner(request, state, "left")
         l2_bars["left"] = UI.toolbar(side="left", content=f"""<div id="cv-left">{left_h}</div>""", size="min(22rem, 85vw)" if is_collab else "min(20rem, 85vw)", id="cv-leftbar", nesting_level=2, phone_closed=True, close_on_select=False, start_open=True, resizable=True)
@@ -1217,7 +1236,7 @@ async def _region(request, state: dict, region: str, msg: str = "") -> str:
 
     main_h = await _region_inner(request, state, "main", msg)
     frame_h = UI.frame(main_h, toolbars=l2_bars, nesting_level=2, shell_id=f"""cv-l2-{face["id"]}-{vid or "main"}""") if l2_bars else main_h
-    return f"""{bar}<div class="cv-l2-host">{frame_h}</div>"""
+    return f"""<div class="cv-l2-host">{frame_h}</div>"""
 
 async def _tab_content(request, state: dict):
     state = _tabs(state)
@@ -1363,10 +1382,19 @@ if (!window.cvKeepOpen) {
     document.body.addEventListener('htmx:afterSettle', function(){ window.cvRestoreOpen(document); });
 }
 window.cvChanged = window.cvChanged || function (tags) {
+    var now = Date.now(), matched = [];
     document.querySelectorAll('[data-tags]').forEach(function (el) {
         var mine = el.dataset.tags.split(' ');
         if (!(tags.indexOf('*') >= 0 || mine.some(function (t) { return tags.indexOf(t) >= 0 || tags.indexOf(t.split(':')[0]) >= 0; }))) return;
+        matched.push(el);
+    });
+    matched.forEach(function (el) {
+        // Never double-refresh a child whose ancestor is already refreshing in the same batch (fixes Machines rapid refresh glitch!)
+        if (matched.some(function (other) { return other !== el && other.contains(el); })) return;
+        var last = parseInt(el.dataset.cvLastRef || '0', 10);
+        if (now - last < 600) return;
         if (el.querySelector('.cv-form, .cv-log')) { el.classList.add('cv-stale'); el.title = 'Changed since it was drawn'; return; }
+        el.dataset.cvLastRef = String(now);
         htmx.trigger(el, 'cv-refresh');
     });
 };

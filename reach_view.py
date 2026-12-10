@@ -70,7 +70,11 @@ def _body(request, face: str, acct: str) -> str:
     saved = C._dim("Not saved yet: shown as it starts.") if not (av.data / "reach" / f"{acct}.json").is_file() else ""
     save = C._btn("Save", "reach_save", face=face, acct=acct, include="#cv-reach-f") if C._admin(request) else C._dim("Only a portal admin changes what AI may reach.")
     who = f"""<b class="mono">{C._esc(acct)}</b><span class="cv-dim"> (its account: changed in Who it is)</span>""" if _fixed(C.AV.lib.get("face", face)) else f"""<select name="acct" class="module-select" {C._act("reach_pick", face=face)} hx-trigger="change">{pick}</select>"""
-    return f"""<form id="cv-reach-f" onsubmit="return false"><div class="row">{who}<span class="grow"></span>{save}</div>{C._dim("Each part is open (everything of it, including what is added later, less what you untick) or closed (only what you tick). Narrowing happens after this.")}{saved}{secs}</form>"""
+    ident_match = next((i for i in av.lib.list("identity") if (i.get("account") or r.PRIMARY) == acct), {})
+    rfill = C.STEPS.reach_fill(av, acct, ident_match) if hasattr(C, "STEPS") and hasattr(C.STEPS, "reach_fill") else {}
+    fill_rows = "".join(f"""<tr><td class="mono">{{{{{C._esc(k)}}}}}</td><td class="cv-dim pre-wrap">{C._esc(v)}</td></tr>""" for k, v in rfill.items() if k != "reach_summary")
+    fill_box = f"""<details class="sec"><summary><b>Template keys ({{{{Key}}}}) auto-filled for {C._esc(acct)}</b></summary>{C._dim("Use these placeholders inside System Prompt / Architecture blocks so one shared template adapts automatically to each identity's Reach. Explicit block/identity fill values override these defaults.")}<table class="cv-tbl" style="width:100%"><tr><th>Placeholder</th><th>Current Value</th></tr>{fill_rows}</table></details>""" if fill_rows else ""
+    return f"""<form id="cv-reach-f" onsubmit="return false"><div class="row">{who}<span class="grow"></span>{save}</div>{C._dim("Each part is open (everything of it, including what is added later, less what you untick) or closed (only what you tick). Narrowing happens after this.")}{saved}{secs}{fill_box}</form>"""
 
 ADVANCED = (("rounds", "Most rounds", 40, "one round is one answer with the tool uses it asks for"), ("num_ctx", "Context window (tokens)", 32768, "how much it holds at once"), ("reply_tokens", "Longest reply (tokens, 0: the machine's own)", 0, ""))
 
@@ -112,7 +116,8 @@ async def _h_save(request, payload, imr):
     if not C._admin(request): return imr.oob(C._note("Only a portal admin changes what AI may reach.", True), "cv-msg")
     av, r, acct = C.AV, R(), payload["acct"]
     r.save(av, acct, {"*": r.record(av, acct).get("*", "closed"), **_reach_from(payload, lambda cat: r.items(av, cat))})
-    return imr.oob(C._note(f"Saved what {acct} may reach. Turns and tasks started from now on use it.") + _body(request, payload["face"], acct), "cv-reach")
+    C._changed(imr, "tessa:core_kv", "tessa:status")
+    return imr.oob(C._note(f"Saved what {acct} may reach. Core KV hash updated; turns and tasks from now on use the new scope.") + _body(request, payload["face"], acct), "cv-reach")
 
 async def _h_member_pick(request, payload, imr): return imr.oob(_member_body(request, payload["face"], payload.get("aid", "")), "cv-member")
 

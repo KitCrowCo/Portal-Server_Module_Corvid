@@ -183,7 +183,8 @@ async def p_tessa_controls(c) -> str:
 
     ai_name = (C.COLLAB.ident_of(t).get("name") or t.get("title") or "AI") if hasattr(C.COLLAB, "ident_of") else (t.get("title") or "AI")
     lr = LAST_ROUTE.get(cid) or {}
-    lr_chip = f"""<span class="chip cv-dim" title="Last decision node output: {C._esc(lr.get('reason', ''))}">{C._esc(lr.get('decision', ''))}</span>""" if lr.get("decision") else ""
+    lr_ms = f" {int(round(float(lr['ms'])))}ms" if lr.get("ms") is not None else ""
+    lr_chip = f"""<span class="chip cv-dim cv-link" onclick="UI_toggleToolbar('cv-bottombar', true)" title="Decision node: {C._esc(lr.get('reason', ''))} ({C._esc(lr.get('model', 'script'))}) — tap for full questions/results">{C._esc(lr.get('decision', ''))}{lr_ms}</span>""" if lr.get("decision") else ""
 
     actual_on = exec_on and main_reach
     on_chip = (f"""<span class="chip cv-bad" title="Intent: On, but target node is offline/unreachable">Off (node down)</span>""" if (exec_on and not main_reach)
@@ -240,7 +241,8 @@ CORE_KV_JOBS: dict = {}   # acct -> {"running": bool, "stage": str, "started": f
 PREPARE_JOBS: dict = {}   # cid -> {"running": bool, "stage": str, "started": float, "result": str, "ok": bool}
 LIVE_RESIDENCY: dict = {} # cid -> {"main": str, "decide": str, "at": float}
 PREPARE_LOG: dict = {}    # cid -> [recent status/prepare log lines for Bottom Toolbar]
-LAST_ROUTE: dict = {}     # cid -> {"decision": str, "reason": str, "ms": float}
+LAST_ROUTE: dict = {}     # cid -> latest decision telemetry dict
+DECISION_LOG: dict = {}   # cid -> [last 20 full decision node telemetry entries]
 HIDDEN_HISTORY: dict = {} # cid -> cutoff timestamp for Clear History in Bottom Toolbar
 
 
@@ -928,15 +930,11 @@ async def _h_audio_toggle(request, payload, imr):
         if not sp["speak_on"]:
             await C.ENV["push_to_client"](user, {"t": "trigger", "event": "cm-voice-stop", "detail": {"sid": cid}})
     C._talk_save(user, {**t, "speech": sp})
-    # Re-render just the audio toggle button in place via OOB so chat never resets!
-    if ch == "mic":
-        m_on = bool(sp["hear_on"])
-        mv = C._esc(json.dumps({"type": "corvid_tessa_audio", "face": payload.get("face", "tessa"), "cid": cid, "ch": "mic", "lvl": 1, "branch": C.IM.branch_id}))
-        imr.raw(f"""<button type="button" id="cm-stt-{cid}" class="cm-qbtn cm-stt{' active' if m_on else ''}" hx-swap-oob="outerHTML" hx-post="/im/in" hx-swap="none" hx-vals='{mv}' title="Microphone (STT - you talking): {'ON' if m_on else 'OFF'}">&#x1F3A4; {'STT' if m_on else ''}</button>""")
-    else:
+    # Update speaker audio button cleanly via OOB (mic button manages live browser capture via cmVoice.toggleCall directly!)
+    if ch != "mic":
         s_on = bool(sp["speak_on"])
         sv = C._esc(json.dumps({"type": "corvid_tessa_audio", "face": payload.get("face", "tessa"), "cid": cid, "ch": "speaker", "lvl": 1, "branch": C.IM.branch_id}))
-        imr.raw(f"""<button type="button" id="cm-tts-{cid}" class="cm-qbtn cm-tts{' active' if s_on else ''}" hx-swap-oob="outerHTML" hx-post="/im/in" hx-swap="none" hx-vals='{sv}' onclick="cmVoice.setMuted('{cid}', {'true' if s_on else 'false'})" title="Speaker Audio (TTS - AI talking): {'ON' if s_on else 'OFF'}">{'&#x1F50A; TTS' if s_on else '&#x1F507;'}</button>""")
+        imr.raw(f"""<button type="button" id="cm-spk-btn-{cid}" class="cm-qbtn cm-tts{' active' if s_on else ''}" hx-swap-oob="outerHTML" hx-post="/im/in" hx-swap="none" hx-vals='{sv}' onclick="cmVoice.setMuted('{cid}', {'true' if s_on else 'false'})" title="Toggle speaker audio out: {'ON' if s_on else 'OFF'}">{'&#x1F50A; Audio' if s_on else '&#x1F507; Audio'}</button>""")
     return imr.oob(C._note(msg), "cv-msg")
 
 async def _h_clear_history(request, payload, imr):
@@ -1002,4 +1000,17 @@ async def p_collab_bottom(c) -> str:
         <button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-bottombar', false)" title="Hide Bottom Toolbar">&#x2715; Hide</button>
     </div>"""
     bot_url = f"""{C._P}/collab_bottom?face={C.quote(fid)}&amp;host={C.quote(c.host)}"""
-    return f"""<div id="cv-collab-bottom" data-tags="tessa:status tessa:tasks" hx-get="{bot_url}" hx-trigger="cv-refresh" hx-swap="outerHTML" style="padding:.35rem .55rem">{tools_row}<div id="cv-run-view"></div><div id="cv-tessa-logs-{C._elid(cid)}"></div>{plog_h}{hist_h}</div>"""
+    d_entries = list(reversed(DECISION_LOG.get(cid) or []))[:10]
+    dec_rows = ""
+    for de in d_entries:
+        probs_s = f" | probs={json.dumps(de['probabilities'])}" if de.get("probabilities") else ""
+        err_s = f" | err={de['error']}" if de.get("error") else ""
+        q_s = f"Q: {de['instructions']} | Choices: {list((de.get('choices') or {}).keys())}" if de.get("instructions") else "deterministic fast-path / override"
+        dec_rows += f"""<div class="list-row" style="font-size:.7rem;padding:.2rem .3rem">
+            <div class="row" style="gap:.3rem;flex-wrap:wrap"><span class="mono cv-dim">{C._esc(de.get('at', ''))}</span><span class="chip cv-ok">{C._esc(de.get('decision', ''))}</span><b class="mono">{de.get('ms', 0)}ms</b><span class="cv-dim">{C._esc(de.get('mode', ''))} {C._esc(de.get('model') or '')}</span></div>
+            <div class="cv-dim">{C._esc(q_s)}</div>
+            <div class="mono">choice={C._esc(de.get('choice', ''))} ({C._esc(de.get('reason', ''))}){C._esc(probs_s)}{C._esc(err_s)}</div>
+            <div class="cv-dim">in: &ldquo;{C._esc(str(de.get('input_preview', ''))[:100])}&rdquo;</div>
+        </div>"""
+    dec_h = f"""<details id="cv-bot-decide"><summary><b>Decision Node Telemetry ({len(d_entries)})</b></summary>{dec_rows or C._dim("No turns routed yet.")}</details>"""
+    return f"""<div id="cv-collab-bottom" data-tags="tessa:status tessa:tasks" hx-get="{bot_url}" hx-trigger="cv-refresh" hx-swap="outerHTML" style="padding:.35rem .55rem">{tools_row}<div id="cv-run-view"></div><div id="cv-tessa-logs-{C._elid(cid)}"></div>{dec_h}{plog_h}{hist_h}</div>"""

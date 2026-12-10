@@ -83,7 +83,7 @@ def _default_cfg() -> dict:
 async def _monitored_call(p: dict, coro, label: str, expected_s: float = 30.0):
     """Active Pace Watchdog over Magpie /jobs + /services: triggers active stall check at min(2*expected_s, expected_s+60s).
     Never hangs passively; cancels wedged node requests cleanly on Stop or confirmed zero-progress stall."""
-    task = asyncio.create_task(coro)
+    task = asyncio.ensure_future(coro)
     t0 = time.perf_counter()
     check_s = max(20.0, min(2.0 * max(10.0, expected_s), expected_s + 60.0))
     last_sig, stall_hits = None, 0

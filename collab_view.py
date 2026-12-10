@@ -368,7 +368,7 @@ def _quick_files_bar(user: str, face_id: str, p: dict) -> str:
 async def p_workspace(c) -> str:
     user = C._user(c.request)
     p = _proj(user, c.tab.get("project", ""), c.host)
-    if not p: return C._dim("Pick a project on the left, or make one. Your stream (right) is here either way: loading a project tells your collaborator what you are working on.")
+    if not p: return f"""<div id="cv-collab-ws">{C._dim("Pick a project on the left, or make one. Your stream (right) is here either way: loading a project tells your collaborator what you are working on.")}</div>"""
     _ensure(user, c.host, p)
     want, at, level, node, rows = [int(x) for x in str(c.tab.get("ptab", "")).split(".") if x.isdigit()], [], p.get("tabs") or [], None, ""
     for depth in range(len(want) + 1):
@@ -384,7 +384,7 @@ async def p_workspace(c) -> str:
     body = await _content(c, user, p, node, here) if node else (_quick_files_bar(user, c.host, p) or C._dim("No tab is open: pick one above, or add one."))
     acct = _acct(c.host)
     badges = f"""<span class="chip mono">{C._esc(p["muninn_slug"])}</span><span class="chip">{C._esc(acct)}: {C._esc(p.get("tessa") or "none")}</span>""" if p.get("muninn_slug") else ""
-    return f"""<div class="row" style="flex-wrap:wrap;gap:.35rem"><b class="grow">{C._esc(p.get("title") or p["id"])}</b>{badges}</div>{rows}{body}<details class="list-row" id="cv-proj-more"><summary class="cv-dim">Add a tab, files, and collaborator access</summary>{_quick_files_bar(user, c.host, p) if node else ""}{add}{_reach(user, p, c.host)}</details>"""
+    return f"""<div id="cv-collab-ws"><div class="row" style="flex-wrap:wrap;gap:.35rem"><b class="grow">{C._esc(p.get("title") or p["id"])}</b>{badges}</div>{rows}{body}<details class="list-row" id="cv-proj-more"><summary class="cv-dim">Add a tab, files, and collaborator access</summary>{_quick_files_bar(user, c.host, p) if node else ""}{add}{_reach(user, p, c.host)}</details></div>"""
 
 def _mfile_view(user: str, face_id: str, p: dict, rel: str, here: str, editing: bool = False, note: str = "") -> str:
     pr = _PR()
@@ -464,9 +464,25 @@ async def _h_create(request, payload, imr):
     return await _open(request, imr, face_id, p["id"])
 
 async def _h_load(request, payload, imr):
-    user, face_id = C._user(request), payload["face"]
-    refused = load(user, face_id, _proj(user, payload.get("pid", ""), face_id))
-    imr = await _open(request, imr, face_id, payload.get("pid", ""))
+    """Switches focused project cleanly WITHOUT redrawing the right Interaction Toolbar or clearing unsent chat input!"""
+    user, face_id, pid = C._user(request), payload["face"], payload.get("pid", "")
+    p = _proj(user, pid, face_id)
+    refused = load(user, face_id, p)
+    state = C._tabs(await C.TM._load(request))
+    tab = state["tabs"].get(face_id)
+    if tab is not None and state.get("active") == face_id and (tab.get("view") in ("", "collab")):
+        tab["project"] = pid
+        tab["ptab"] = ""
+        await C.TM._save(request, state)
+        face = C.AV.lib.get("face", face_id)
+        ws_html = await p_workspace(C.SimpleNamespace(request=request, face=face, spec={"panel": "workspace"}, key="collab:main.0", tab=tab, host=face_id))
+        imr.oob(ws_html, "cv-collab-ws", swap="outerHTML")
+        t = stream_of(face)
+        left = "".join(f"""<div class="cv-dim">Left out until it exists: {C._esc(x)}.</div>""" for x in own(t)["missing"])
+        imr.oob(f"{_on(p)}{left}", f"cv-stream-on-{face_id}")
+        C._changed(imr, "projects")
+    else:
+        imr = await _open(request, imr, face_id, pid)
     return imr.oob(C._note("; ".join(f"{act} {on}: {why}" for on, act, why in refused), True), "cv-msg") if refused else imr
 
 async def _h_meta(request, payload, imr):
