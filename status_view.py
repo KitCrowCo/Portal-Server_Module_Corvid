@@ -364,17 +364,13 @@ def _core_kv_status(spec: dict, t: dict, user: str) -> tuple:
         return "cv-dim", "Unknown", f"Rebuild Core KV to record identity hash ({e}).", False
 
 async def p_tessa_identity_build(c) -> str:
-    """In Tessa > Tessa settings: shows live Core KV build progress/errors or match status + Build / Finalize Core KV button."""
+    """In AI User settings: shows live Core Identity KV build progress/errors or match status + Build / Finalize Core KV button (day/stream clearing lives in Day Rollover & Bottom Toolbar)."""
     t, user = C._current(c.request, c.face, c.tab), C._user(c.request)
     cid, fid, spec = t["id"], c.face["id"], C._conv_spec(c.face)
     cls, lbl, detail, running = _core_kv_status(spec, t, user)
-    today_n = len(C.COLLAB.today(t))
-    past_n = len(t.get("messages") or []) - today_n
-    clr_btn = C._btn(f"Clear today ({today_n} msgs)", "tessa_clear_today", "ui-btn cv-small", face=fid, cid=cid, confirm=f"Clear today's {today_n} message(s) from this stream? Past archived days are kept.") if today_n > 0 else ""
-    purge_btn = C._btn(f"Delete past days ({past_n} msgs)", "tessa_purge_days", "ui-btn cv-small cv-danger", face=fid, cid=cid, confirm=f"Permanently delete {past_n} archived message(s) from previous days? Today's messages are kept.") if past_n > 0 else ""
     poll = _again(c, 3) if running and c.key else ""
-    btn = C._btn("Build / Finalize Core KV", "tessa_finalize", "ui-btn", face=fid, cid=cid, title="Loads the model if not running, pre-fills core identity system blocks on Slot 1, and saves core__<acct>.bin + core__<acct>__interactive.bin") if not running else ""
-    return f"""<div class="row" style="flex-wrap:wrap;gap:.4rem" {poll}><span id="cv-core-kv-chip-{C._elid(cid)}" class="chip {cls}">{C._esc(lbl)}</span>{btn}<span id="cv-core-kv-{C._elid(cid)}" class="{"cv-err" if cls == "cv-bad" else "cv-dim"}">{C._esc(detail)}</span>{clr_btn}{purge_btn}</div>"""
+    btn = C._btn("Build / Finalize Core KV", "tessa_finalize", "ui-btn", face=fid, cid=cid, title="Loads the model if not running, pre-fills core identity system blocks on Slot 1, and saves core__<acct>__interactive.bin") if not running else ""
+    return f"""<div class="row" style="flex-wrap:wrap;gap:.4rem" {poll}><span id="cv-core-kv-chip-{C._elid(cid)}" class="chip {cls}">{C._esc(lbl)}</span>{btn}<span id="cv-core-kv-{C._elid(cid)}" class="{"cv-err" if cls == "cv-bad" else "cv-dim"}">{C._esc(detail)}</span></div>"""
 
 # --- Warming, Focus, Let go, Offload, Finalize Core KV, Stop All ---
 

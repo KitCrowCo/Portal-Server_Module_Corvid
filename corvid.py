@@ -160,7 +160,9 @@ def _offers_now() -> list:
         return {"p": p, "assets": [a for a in r["value"] or [] if a.get("source") not in ours], "error": r["error"], "down": r["away"], "pending": not r["t"] and not r["error"], "age": SEEN.age(r), "asking": r["asking"], "health": SEEN.health(r)}
     return [row(p) for p in AV.lib.list("provider")]
 
-def _recheck(pid: str = ""): AV.seen.forget(f"{pid}:" if pid else "")
+def _recheck(pid: str = ""):
+    AV.seen.forget(f"{pid}:" if pid else "")
+    PROV.forget(pid)
 def _mine(request, offers: list) -> list: return [{**o, "assets": [a for a in o["assets"] if AV.access.allowed(AV.lib, _user(request), o["p"]["id"], a["name"])]} for o in offers]
 def _usable(request, pid: str, asset: str) -> bool: return AV.access.allowed(AV.lib, _user(request), pid, asset)
 _POOL = "~pool"
@@ -1381,6 +1383,15 @@ if (!window.cvKeepOpen) {
     document.body.addEventListener('htmx:load', function(e){ window.cvRestoreOpen(e.detail.elt); });
     document.body.addEventListener('htmx:afterSettle', function(){ window.cvRestoreOpen(document); });
 }
+window._cvLastRef = window._cvLastRef || {};
+window._cvScrollY = window._cvScrollY || {};
+if (!window._cvScrollGuard) {
+    window._cvScrollGuard = 1;
+    var _saveScr = function(){ document.querySelectorAll('.scroll-pane.cv').forEach(function(p, i){ window._cvScrollY[i] = p.scrollTop; }); };
+    var _restScr = function(){ document.querySelectorAll('.scroll-pane.cv').forEach(function(p, i){ if (typeof window._cvScrollY[i] === 'number' && window._cvScrollY[i] > 0 && p.scrollTop === 0) p.scrollTop = window._cvScrollY[i]; }); };
+    document.body.addEventListener('htmx:beforeSwap', _saveScr);
+    document.body.addEventListener('htmx:afterSettle', _restScr);
+}
 window.cvChanged = window.cvChanged || function (tags) {
     var now = Date.now(), matched = [];
     document.querySelectorAll('[data-tags]').forEach(function (el) {
@@ -1389,12 +1400,12 @@ window.cvChanged = window.cvChanged || function (tags) {
         matched.push(el);
     });
     matched.forEach(function (el) {
-        // Never double-refresh a child whose ancestor is already refreshing in the same batch (fixes Machines rapid refresh glitch!)
         if (matched.some(function (other) { return other !== el && other.contains(el); })) return;
-        var last = parseInt(el.dataset.cvLastRef || '0', 10);
-        if (now - last < 600) return;
+        var key = el.id || el.getAttribute('hx-get') || el.dataset.tags;
+        var last = window._cvLastRef[key] || 0;
+        if (now - last < 2500) return;
         if (el.querySelector('.cv-form, .cv-log')) { el.classList.add('cv-stale'); el.title = 'Changed since it was drawn'; return; }
-        el.dataset.cvLastRef = String(now);
+        window._cvLastRef[key] = now;
         htmx.trigger(el, 'cv-refresh');
     });
 };

@@ -444,8 +444,10 @@ async def _execute_all(user: str, cfg: dict, mode: str):
         for tp in {tp["id"]: tp for tp in (locals().get("touched_ps") or [])}.values():
             try:
                 jdoc = await C.PROV.machine(tp, "GET", "/jobs", timeout=4.0)
-                if jdoc.get("jobs"):
+                live_rem = [j for j in (jdoc.get("jobs") or []) if j.get("phase") not in ("done", "error", "cancelled")]
+                if live_rem:
                     await C.PROV.machine(tp, "POST", "/control/kill", {"scope": "requests"}, timeout=6.0)
+                    await asyncio.sleep(0.8)
             except Exception: pass
             try: await C.PROV.machine(tp, "POST", "/warm/let_go", body={}, timeout=4.0)
             except Exception: pass
