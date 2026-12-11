@@ -418,42 +418,46 @@ async def _h_prepare(request, payload, imr):
         except Exception: pass
 
     async def _active_warm(p: dict, cap: str, asset: str, body: dict, hold, label: str, expected_s: float):
-        """Active Pace Watchdog for Prepare: monitors Magpie /jobs + /services live instead of passively waiting for a timeout.
-        Checks at min(2 * expected_s, expected_s + 60s): if wedged or blocked behind a dead job/closing service, recovers and retries once."""
-        check_s = max(20.0, min(2.0 * max(10.0, expected_s), expected_s + 60.0))
+        """Engine-Liveness Watchdog for Prepare: monitors GPU+RAM growth & live process state via /control/status so AMD APU / slow-SSD loads are never falsely killed."""
+        check_s = max(45.0, min(2.0 * max(25.0, expected_s), expected_s + 60.0))
+        hard_cap_s = max(360.0, check_s * 2.5)
         pn = p.get("name") or p["id"]
         for attempt in range(2):
             task = asyncio.create_task(C.PROV.warm(p, cap, asset, body, hold=hold))
             t0 = time.time()
-            last_rss, stall_hits = 0.0, 0
+            last_mem, stall_hits = 0.0, 0
             try:
                 while not task.done():
                     el = time.time() - t0
                     try:
-                        svcs = (await C.PROV.machine(p, "GET", "/services", timeout=6.0)).get("services") or []
-                        jdoc = await C.PROV.machine(p, "GET", "/jobs", timeout=6.0)
-                        live_j = [j for j in (jdoc.get("jobs") or []) if j.get("phase") not in ("done", "error", "cancelled")]
+                        cs = await C.PROV.machine(p, "GET", "/control/status", timeout=6.0)
+                        svcs = cs.get("services") or []
+                        live_j = [j for j in (cs.get("requests") or []) if j.get("phase") not in ("done", "error", "cancelled")]
                         sv = next((x for x in svcs if x.get("model") == asset or (cap == "decide" and x.get("name") == "llama:decide")), None)
                         rss = float((sv or {}).get("rss_gb") or 0.0)
+                        gpu_g = float((cs.get("memory") or {}).get("gpu_used_gb") or 0.0)
+                        tot_mem = max(rss, gpu_g)
                         st_s = (sv or {}).get("status") or "starting"
-                        await _stage(f"{label} ({el:.0f}s | {pn}: {st_s}, {rss:.1f}GB, {len(live_j)} job)")
-                        if el > check_s:
-                            if rss > last_rss + 0.15 or (sv and st_s == "starting" and rss > 0):
-                                last_rss, stall_hits = rss, 0
+                        await _stage(f"{label} ({el:.0f}s | {pn}: {st_s}, GPU {gpu_g:.1f}GB, {len(live_j)} job)")
+                        if el > hard_cap_s:
+                            stall_hits = 99
+                        elif el > check_s:
+                            if tot_mem > last_mem + 0.15 or (sv and st_s == "starting" and sv.get("pid")):
+                                last_mem, stall_hits = tot_mem, 0
                             else:
                                 stall_hits += 1
-                            if stall_hits >= 3:
-                                task.cancel()
-                                if attempt == 0:
-                                    await _stage(f"{label}: stalled after {el:.0f}s on {pn} — clearing stuck jobs & retrying ...")
-                                    try: await C.PROV.machine(p, "POST", "/control/kill", {"scope": "requests"}, timeout=8.0)
+                        if stall_hits >= 5:
+                            task.cancel()
+                            if attempt == 0:
+                                await _stage(f"{label}: stalled after {el:.0f}s on {pn} - clearing stuck jobs & retrying ...")
+                                try: await C.PROV.machine(p, "POST", "/control/kill", {"scope": "requests"}, timeout=8.0)
+                                except Exception: pass
+                                if sv and sv.get("name"):
+                                    try: await C.PROV.machine(p, "POST", f"/services/{C.quote(sv['name'])}/kill", {}, timeout=10.0)
                                     except Exception: pass
-                                    if sv and sv.get("name"):
-                                        try: await C.PROV.machine(p, "POST", f"/services/{C.quote(sv['name'])}/kill", {}, timeout=10.0)
-                                        except Exception: pass
-                                    await asyncio.sleep(1.5)
-                                    break
-                                raise RuntimeError(f"{label} wedged on {pn} after {el:.0f}s (status={st_s}, rss={rss:.1f}GB) — auto-recovery also stalled")
+                                await asyncio.sleep(1.5)
+                                break
+                            raise RuntimeError(f"{label} wedged on {pn} after {el:.0f}s (status={st_s}, GPU={gpu_g:.1f}GB, rss={rss:.1f}GB) - auto-recovery also stalled")
                     except asyncio.CancelledError:
                         raise
                     except Exception:
@@ -513,7 +517,7 @@ async def _h_prepare(request, payload, imr):
         try:
             svcs = (await C.PROV.machine(p, "GET", "/services", timeout=6.0)).get("services") or []
             already = any(x.get("model") == asset and x.get("status") == "up" for x in svcs)
-            exp_s = 8.0 if already else 65.0
+            exp_s = 45.0 if already else 120.0
         except Exception:
             pass
         return await _active_warm(p, "chat", asset, {"options": warm_opts}, hold={"by": user}, label=f"Main {asset[:22]}", expected_s=exp_s)

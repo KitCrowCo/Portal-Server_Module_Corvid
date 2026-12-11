@@ -80,12 +80,13 @@ def _default_cfg() -> dict:
         "auto_commit": cur.get("auto_commit", False),
     }
 
-async def _monitored_call(p: dict, coro, label: str, expected_s: float = 30.0):
-    """Active Pace Watchdog over Magpie /jobs + /services: triggers active stall check at min(2*expected_s, expected_s+60s).
-    Never hangs passively; cancels wedged node requests cleanly on Stop or confirmed zero-progress stall."""
+async def _monitored_call(p: dict, coro, label: str, expected_s: float = 30.0, is_load: bool = False):
+    """Real Engine-Liveness Watchdog over Magpie /jobs + /api/llama/slots + /control/status.
+    Never kills a healthy slow-SSD model load (tracks GPU+RAM growth & process liveness) or a healthy prompt prefill (`reading` with llama-server slot actively processing)."""
     task = asyncio.ensure_future(coro)
     t0 = time.perf_counter()
-    check_s = max(20.0, min(2.0 * max(10.0, expected_s), expected_s + 60.0))
+    check_s = max(30.0, min(2.0 * max(15.0, expected_s), expected_s + 60.0))
+    hard_cap_s = max(300.0 if is_load else 240.0, check_s * 2.5)
     last_sig, stall_hits = None, 0
     try:
         while not task.done():
@@ -95,33 +96,70 @@ async def _monitored_call(p: dict, coro, label: str, expected_s: float = 30.0):
                 except Exception: pass
                 raise asyncio.CancelledError("Stopped by user")
             el = round(time.perf_counter() - t0, 1)
-            prog, cur_sig = "", None
+            prog, cur_sig, actively_alive = "", None, False
             try:
                 jdoc = await C.PROV.machine(p, "GET", "/jobs", timeout=5.0)
                 live = [j for j in (jdoc.get("jobs") or []) if j.get("phase") not in ("done", "error", "cancelled")]
-                if live:
-                    j0 = live[0]
-                    cu = (j0.get("record") or {}).get("ctx") or {}
-                    prog = f" | {j0.get('phase', 'working')} ({j0.get('out_n', 0)} out, ctx {cu.get('used', 0)}/{cu.get('of', '?')}, {len(live)} job)"
-                    cur_sig = (j0.get("id"), j0.get("phase"), j0.get("out_n"), cu.get("used"))
-                else:
-                    svcs = (await C.PROV.machine(p, "GET", "/services", timeout=5.0)).get("services") or []
-                    cur_sig = tuple((s.get("name"), s.get("status"), round(float(s.get("rss_gb") or 0), 1)) for s in svcs if s.get("status") != "stopped")
+                # Prefer active (reading/writing/loading) job over a queued background job!
+                act_j = next((j for j in live if j.get("phase") != "queued"), live[0] if live else None)
+                if act_j:
+                    cu = act_j.get("ctx") or {}
+                    ph = act_j.get("phase") or "working"
+                    why_q = f" [{act_j['why_queued']}]" if ph == "queued" and act_j.get("why_queued") else ""
+                    prog = f" | {ph} ({act_j.get('out_n', 0)} out, ctx {cu.get('used', 0)}/{cu.get('of', '?')}, {len(live)} job){why_q}"
+                    cur_sig = (act_j.get("id"), ph, act_j.get("out_n"), cu.get("used"))
+                if el > check_s:
+                    # Active engine-level liveness check via /api/llama/slots (fallback to /control/status)
+                    try:
+                        ls = await C.PROV.machine(p, "GET", "/api/llama/slots", timeout=5.0)
+                        gpu_g = float(ls.get("gpu_used_gb") or 0.0)
+                        rss_g = float(ls.get("rss_gb") or 0.0)
+                        if is_load:
+                            if ls.get("status") == "starting" and ls.get("alive"):
+                                actively_alive = True
+                                cur_sig = ("loading", round(gpu_g, 1), round(rss_g, 1))
+                                prog = f" | loading (GPU {gpu_g:.1f}GB, RSS {rss_g:.1f}GB)"
+                        elif ls.get("processing", 0) > 0:
+                            # llama-server confirms at least one slot is actively prefilling/decoding!
+                            if act_j and act_j.get("phase") == "reading" and el < hard_cap_s:
+                                actively_alive = True
+                                prog += f" [slot active]"
+                            else:
+                                cur_sig = ("slots", tuple((s.get("id"), s.get("n_decoded"), s.get("n_past")) for s in ls.get("slots") or [] if s.get("processing")))
+                        elif is_load and not ls.get("alive") and ls.get("status") != "stopped":
+                            cur_sig = ("dead", ls.get("status"))
+                    except Exception:
+                        # Older Magpie without /api/llama/slots: fall back to /control/status GPU+RSS
+                        cs = await C.PROV.machine(p, "GET", "/control/status", timeout=5.0)
+                        gpu_g = float((cs.get("memory") or {}).get("gpu_used_gb") or 0.0)
+                        if is_load:
+                            cur_sig = ("loading", round(gpu_g, 1))
+                            if any(s.get("status") == "starting" for s in (cs.get("services") or [])):
+                                actively_alive = True
+                        elif act_j and act_j.get("phase") == "reading" and el < hard_cap_s:
+                            actively_alive = True
             except Exception:
                 pass
             STATE["current"] = f"{label} ({el}s{prog})"
+            if el > hard_cap_s:
+                task.cancel()
+                try: await C.PROV.machine(p, "POST", "/control/kill", {"scope": "requests"}, timeout=6.0)
+                except Exception: pass
+                raise RuntimeError(f"Active watchdog aborted `{label}` after exceeding hard cap {hard_cap_s:.0f}s (state={cur_sig})")
             if el > check_s:
-                if cur_sig is not None and cur_sig == last_sig:
+                if actively_alive:
+                    stall_hits = 0
+                elif cur_sig is not None and cur_sig == last_sig:
                     stall_hits += 1
                 else:
                     stall_hits = 0
                 last_sig = cur_sig
-                if stall_hits >= 4:
+                if stall_hits >= 5:
                     task.cancel()
                     try: await C.PROV.machine(p, "POST", "/control/kill", {"scope": "requests"}, timeout=6.0)
                     except Exception: pass
-                    raise RuntimeError(f"Active watchdog aborted stalled step `{label}` after {el}s (zero progress across 4 checks; state={cur_sig})")
-            await asyncio.sleep(2.0)
+                    raise RuntimeError(f"Active watchdog aborted stalled step `{label}` after {el}s (zero engine progress across 5 checks; state={cur_sig})")
+            await asyncio.sleep(2.5)
         return await task
     finally:
         if not task.done(): task.cancel()
@@ -196,7 +234,8 @@ async def _execute_all(user: str, cfg: dict, mode: str):
         test_ctx = max(cfg["min_ctx"], min(int(rec.get("per_q8") or cfg["min_ctx"]), 65536))
         warm_opts = {"portal_plan": True, "min_slots": test_slots, "parallel": test_slots, "num_ctx": test_ctx, "kv_cache_type": "q8_0"}
         t0 = time.perf_counter()
-        await _monitored_call(p, C.PROV.warm(p, "chat", asset, {"options": warm_opts}, hold=None), f"Loading {asset} on {pn}", expected_s=65.0)
+        exp_load = max(60.0, float(env.get("weights_gb") or 15.0) / max(float(env.get("disk_gb_s") or 0.14), 0.10) + 15.0)
+        await _monitored_call(p, C.PROV.warm(p, "chat", asset, {"options": warm_opts}, hold=None), f"Loading {asset} on {pn}", expected_s=exp_load, is_load=True)
         load_s = round(time.perf_counter() - t0, 2)
 
         svcs = (await C.PROV.machine(p, "GET", "/services", timeout=10.0)).get("services") or []
@@ -255,7 +294,7 @@ async def _execute_all(user: str, cfg: dict, mode: str):
         dec_g = {"configured": False}
         if dp and dasset:
             touched_ps.append(dp)
-            await _monitored_call(dp, C.PROV.warm(dp, "decide", dasset, {"_warm_role": "decide", "options": {"num_ctx": 4096, "parallel": 1, "keep": True}}, hold=None), f"Warming decide {dasset}", expected_s=25.0)
+            await _monitored_call(dp, C.PROV.warm(dp, "decide", dasset, {"_warm_role": "decide", "options": {"num_ctx": 4096, "parallel": 1, "keep": True}}, hold=None), f"Warming decide {dasset}", expected_s=45.0, is_load=True)
             ts = time.perf_counter()
             dr = await C.PROV.run(dp, "decide", {"model": dasset, "instructions": "Route message.", "state": "create a new Muninn project", "input": "create a new Muninn project", "choices": {"chat": "Casual chat", "task": "Needs tools or projects", "reason": "Deep reasoning"}})
             dms = round((time.perf_counter() - ts) * 1000, 1)
@@ -368,7 +407,7 @@ async def _execute_all(user: str, cfg: dict, mode: str):
             async def _wait_branch():
                 return await C.AV.director.wait(br_rid), time.perf_counter()
 
-            s1_res, s0_s, (br_st, br_end) = await _monitored_call(p, asyncio.gather(_slot1_interactive(), _slot0_tick(), _wait_branch()), "Combined Slot 0+1+2 + Decide")
+            s1_res, s0_s, (br_st, br_end) = await _monitored_call(p, asyncio.gather(_slot1_interactive(), _slot0_tick(), _wait_branch()), "Combined Slot 0+1+2 + Decide", expected_s=120.0)
             br_r = C.AV.director.runs[br_rid]
             br_calls = [c.get("name") for c in (br_r.data.get("calls") or []) if isinstance(c, dict)]
             br_ok = (br_st == "done" and "read_block" in br_calls and "TOGETHER_PASS_99" in str(br_r.data.get("text") or ""))
