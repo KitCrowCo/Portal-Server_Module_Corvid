@@ -279,16 +279,21 @@ def _estimate_stream_tokens(spec: dict, t: dict, user: str) -> tuple:
 def _core_kv_meta_path(acct: str):
     return C.DATA / f"""core_kv_{acct or "primary"}.json"""
 
-def _core_system_text(spec: dict, t: dict, user: str) -> str:
-    """Exact static system prompt sent on Slot 1 (matches ai_user_turn.json: system + architecture_block + arranged system blocks)."""
+def _arranged_stream_prefix(spec: dict, t: dict, user: str) -> tuple:
+    """Exact (static_system_text, arranged_messages) sent on Slot 1 by ai_user_turn.json.
+    Includes ctx_note, turn_note, seen, [via STT], and start-level blocks so Prepare's Stream KV matches Turn N+1 byte-for-byte!"""
     ins = C._turn_inputs(spec, t, user, think=False)
     pl_id = C._pipe(spec, t)
     pl = C.AV.lib.get("pipeline", pl_id) if C.AV.lib.has("pipeline", pl_id) else {}
     arch_id = ins.get("architecture_block") or ((pl.get("params") or {}).get("architecture_block") or {}).get("default") or ""
     arch_txt = str(C.AV.lib.get("context", arch_id).get("text") or "") if arch_id and C.AV.lib.has("context", arch_id) else ""
     base_sys = "\n\n".join(x for x in (str(ins.get("system") or ""), arch_txt) if x.strip())
-    st_txt, _, _ = C.STEPS.arrange(C.AV.lib, ins.get("blocks"), base_sys, [], ins.get("fill"), owner=user, include_known=False)
-    return st_txt
+    st_txt, arr_msgs, _ = C.STEPS.arrange(C.AV.lib, ins.get("blocks"), base_sys, ins.get("messages") or [], ins.get("fill"), owner=user, include_known=False)
+    return st_txt, arr_msgs
+
+def _core_system_text(spec: dict, t: dict, user: str) -> str:
+    """Exact static system prompt sent on Slot 1 (matches ai_user_turn.json: system + architecture_block + arranged system blocks)."""
+    return _arranged_stream_prefix(spec, t, user)[0]
 
 def _stream_warm_opts(b: dict, ins: dict) -> dict:
     """Single source of truth for stream warm options used by BOTH Prepare and Build / Finalize Core KV so n_stream (slots + kv_pool) always matches."""
@@ -563,8 +568,9 @@ async def _h_prepare(request, payload, imr):
                             kv_note = f"""Core KV warmed ({fres.get("n_saved", "?")} tok)"""
                         else:
                             kv_note = f"""Core KV failed ({fres.get("reason") or rr.get("reason") or "check logs"})"""
-                    # Stage 3: Warm CURRENT STREAM KV on Slot 1 (today's conversation turns on top of Core KV!)
-                    rec_msgs = [{"role": m["role"], "content": str(m.get("content") or "")} for m in C.COLLAB.recalled(t, user) if m.get("role") in ("user", "assistant") and str(m.get("content") or "").strip()]
+                    # Stage 3: Warm CURRENT STREAM KV on Slot 1 using the EXACT arranged messages (with ctx_note, turn_note, start blocks) that Turn N+1 will send!
+                    _, rec_msgs = _arranged_stream_prefix(spec, t, user)
+                    rec_msgs = [{"role": m["role"], "content": str(m.get("content") or "")} for m in rec_msgs if m.get("role") in ("user", "assistant") and str(m.get("content") or "").strip()]
                     if rec_msgs:
                         s_fn = _stream_kv_filename(acct, live_slots_n, live_pool)
                         s_hash = hashlib.sha256((cur_h + json.dumps(rec_msgs, ensure_ascii=False)).encode("utf-8")).hexdigest()[:16]
