@@ -69,28 +69,33 @@ def _faces() -> list:
     return sorted((_named({**f, "under": to.get(f["under"], f["under"])} if f.get("under") and f["under"] not in have else f) for f in fs), key=lambda f: f.get("order", 50))
 _DISPLAY_KEYS = frozenset({"name", "title", "about", "label"})
 
-def _rename_display(obj, olds: tuple, new: str):
-    if isinstance(obj, list): return [_rename_display(x, olds, new) for x in obj]
+def _rename_display(obj, pat, new: str):
+    if isinstance(obj, list): return [_rename_display(x, pat, new) for x in obj]
     if isinstance(obj, dict):
         out = {}
         for k, v in obj.items():
             if k in _DISPLAY_KEYS and isinstance(v, str):
-                s = v
-                for o in olds:
-                    if o and o != new: s = s.replace(o, new)
-                out[k] = s
+                out[k] = pat.sub(lambda _: new, v)
             else:
-                out[k] = _rename_display(v, olds, new)
+                out[k] = _rename_display(v, pat, new)
         return out
     return obj
 
 def _named(f: dict) -> dict:
+    """Single-pass regex rename so identity names containing 'Tessa' (e.g. 'Tessa - AST') NEVER double-replace into 'Tessa - AST - AST'.
+    When `rename_face` is False (default for `tessa.json`), the top-level Face tab stays 'AI User' while the `self` sub-view tab and titles below take the specific identity's name."""
     if not (iid := f.get("named_by")): return f
     ident = AV.lib.get("identity", iid) if AV.lib.has("identity", iid) else {}
     target = str(ident.get("name") or "").strip() or "Your AI"
     base = str(f.get("name") or "").strip()
-    olds = tuple(dict.fromkeys(x for x in (base, "Your AI", "Tessa") if x and x != target))
-    return _rename_display(f, olds, target) if olds else f
+    keep_top = (f.get("rename_face") is False) or (base == "AI User")
+    cands = [x for x in dict.fromkeys(([] if keep_top else [base]) + ["Your AI", "Tessa"]) if x and x != target]
+    if not cands: return f
+    pat = re.compile("|".join(re.escape(x) for x in sorted(cands, key=len, reverse=True)))
+    out = _rename_display(f, pat, target)
+    if keep_top:
+        out["name"] = base or "AI User"
+    return out
 def _host(face_id: str) -> str: return next((f.get("under") for f in _faces() if f["id"] == face_id), None) or face_id
 DESIGN = {"id": "design", "name": "Design", "left": [{"panel": "flow", "part": "list", "title": "Pipelines"}], "main": [{"panel": "flow", "part": "picture"}], "right": [{"panel": "flow", "part": "step", "title": "Step"}]}
 
@@ -114,8 +119,18 @@ def _auto_speech_pipe(kind: str) -> str:
             return pl["id"]
     return ""
 
-def _conv_spec(face: dict) -> dict:
-    sp = next(sp for lay in (face.get("views") or [face]) for region in ("main", "right", "left") for sp in lay.get(region, []) if sp["panel"] in ("conversation", "stream"))
+def _conv_spec(face: dict, tab: dict = None, t: dict = None) -> dict:
+    """Finds the active conversation or stream panel spec for `face` (view-aware when `tab` or `t` is given so Athena cleanly serves both Collab stream and Chat/Ask conversations)."""
+    want_panel = ("stream",) if (t and COLLAB.is_stream(t.get("id", ""))) else (("conversation",) if (t and t.get("id")) else ("conversation", "stream"))
+    lays = []
+    if tab is not None:
+        lays.append(_layout(face, tab))
+    elif t and t.get("view"):
+        lays.append(_layout(face, {"view": t["view"]}))
+    lays.extend(face.get("views") or [face])
+    sp = next((sp for lay in lays for region in ("main", "right", "left") for sp in lay.get(region, []) if sp.get("panel") in want_panel), None)
+    if sp is None:
+        sp = next(sp for lay in (face.get("views") or [face]) for region in ("main", "right", "left") for sp in lay.get(region, []) if sp.get("panel") in ("conversation", "stream"))
     if sp.get("hear") == "auto" or sp.get("speak") == "auto":
         sp = dict(sp)
         if sp.get("hear") == "auto": sp["hear"] = _auto_speech_pipe("hear")
@@ -659,9 +674,24 @@ def _talk_new(user: str, face_id: str) -> dict:
 
 def _cid_key(face_id: str) -> str: return f"cid_{face_id}"
 def _current(request, face: dict, tab: dict) -> dict:
-    if (s := COLLAB.stream_of(face)): return s
-    user, all_ = _user(request), _talks(_user(request), face["id"])
-    return next((t for t in all_ if t["id"] in (tab.get(_cid_key(face["id"])), tab.get("cid"))), None) or (all_[0] if all_ else _talk_new(user, face["id"]))
+    user = _user(request)
+    lay = _layout(face, tab or {})
+    has_stream_here = any(sp.get("panel") == "stream" for r in ("right", "main", "left") for sp in lay.get(r, []))
+    has_conv_here = any(sp.get("panel") == "conversation" for r in ("main", "right", "left") for sp in lay.get(r, []))
+    if has_stream_here or (not has_conv_here and COLLAB._spec(face)):
+        if (s := COLLAB.stream_of(face, user=user, ident_id=(tab or {}).get("identity", ""))):
+            return s
+    vid = lay.get("id", "") if _views(face) else ""
+    tkey = f"""{face["id"]}:{vid}""" if (vid and face["id"] == "athena") else face["id"]
+    all_ = _talks(user, tkey)
+    t = next((x for x in all_ if x["id"] in ((tab or {}).get(_cid_key(face["id"])), (tab or {}).get("cid"))), None)
+    if t: return t
+    if all_: return all_[0]
+    nt = _talk_new(user, tkey)
+    if vid:
+        nt["view"] = vid
+        _talk_save(user, nt)
+    return nt
 def _opens(face_id: str, cid: str) -> dict: return {"id": _host(face_id), _cid_key(face_id): cid}
 def _working(t: dict) -> bool: return bool(t["pending"]) and t["pending"] in AV.director.runs and AV.director.runs[t["pending"]].meta["state"] in LIVE
 def _stop_vals(cid: str) -> dict: return {"type": "corvid_stop", "cid": cid, "lvl": 1, "branch": IM.branch_id}
@@ -669,7 +699,8 @@ def _stop_vals(cid: str) -> dict: return {"type": "corvid_stop", "cid": cid, "lv
 async def p_conversation(c) -> str:
     t = _current(c.request, c.face, c.tab)
     head = f"""<b>{_esc(t["title"])}</b> {BESIDE["status_view"].prepare(c.face["id"], t["id"])}"""
-    return f"""<div class="cv-chat">{_cm(c.face["id"]).shell(t["id"], _acted(t), user=c.request.state.user, header_html=head, is_working=_working(t), stop_intent=_stop_vals(t["id"]), think=_think_now(_conv_spec(c.face), t), voice_opts=MEDIA.voice_opts(_conv_spec(c.face), t), extra_footer=MEDIA.attach_html(t["id"]) if _conv_spec(c.face).get("attach", True) else "")}</div>"""
+    csp = _conv_spec(c.face, c.tab, t)
+    return f"""<div class="cv-chat">{_cm(c.face["id"]).shell(t["id"], _acted(t), user=c.request.state.user, header_html=head, is_working=_working(t), stop_intent=_stop_vals(t["id"]), think=_think_now(csp, t), voice_opts=MEDIA.voice_opts(csp, t), extra_footer=MEDIA.attach_html(t["id"]) if csp.get("attach", True) else "")}</div>"""
 
 def _talk_row(face_id: str, t: dict, cur: str) -> str:
     return f"""<div class="list-row row cv-talk{" cv-on" if t["id"] == cur else ""}" id="cv-talk-row-{t["id"]}" data-find="{_esc((t["title"] + " " + t.get("folder", "")).lower())}"><span class="grow cv-link" {_act("open_tab", **_opens(face_id, t["id"]))}><span id="cv-talk-title-{t["id"]}">{_esc(t["title"])}</span>{_dim(_when(t["changed"]))}</span>{_btn("&#x22EF;", "talk_meta", "ui-btn cv-small", title="Rename, folder, branch, delete", face=face_id, cid=t["id"])}</div>"""
@@ -817,7 +848,8 @@ def _find(user: str, mid: str) -> tuple:
 async def _exec_reply(user: str, cid: str, text: str, badge: str = "executive"):
     """Delivers an immediate reply or status update from the executive loop straight into the user's stream."""
     t = _talk(user, cid)
-    face = AV.lib.get("face", t["face"]) if AV.lib.has("face", t.get("face", "")) else {"id": t.get("face", ""), "name": "Executive"}
+    face_id_real = str(t.get("face") or "").split(":", 1)[0]
+    face = AV.lib.get("face", face_id_real) if AV.lib.has("face", t.get("face", "")) else {"id": t.get("face", ""), "name": "Executive"}
     m = _msg("assistant", MEDIA.plain(text), persona_name=f"""{face.get("name") or face["id"]} (exec)""", badge=badge, **COLLAB.answer_tags(t))
     t["messages"].append(m)
     _talk_save(user, {**t, "changed": time.time()})
@@ -935,7 +967,7 @@ def _turn_inputs(spec: dict, t: dict, user: str, think: bool = None, route_overr
 # --- Async background task completion -> debounced, stacked auto-turn ---
 
 def _recovery_packet(r) -> dict:
-    """Extracts surviving working notes, rounds used, and proposed files from a finished or failed sub-agent so Tessa can recover and re-delegate without starting from scratch."""
+    """Extracts surviving working notes, rounds used, proposed files, AND actual recent failed tool error messages from `journal.jsonl`/`work.json` so Slot 1 & Executive Loop see exact errors instead of guessing."""
     out = {}
     wf = r.dir / "agent" / "work.json"
     if wf.exists():
@@ -943,6 +975,22 @@ def _recovery_packet(r) -> dict:
             wd = json.loads(wf.read_text())
             if wd.get("round") is not None: out["rounds_used"] = wd["round"]
             if wd.get("notes"): out["working_notes"] = str(wd["notes"])[:2000]
+            bad_calls = [
+                f"""{c.get("name")}({json.dumps(c.get("arguments") or {}, ensure_ascii=False)[:140]}): {str(c.get("result") or c.get("error") or "")[:240]}"""
+                for c in (wd.get("calls") or [])[-12:]
+                if not c.get("ok", True) or str(c.get("result") or "").lower().startswith("error")
+            ]
+            if bad_calls: out["failed_calls"] = bad_calls[-6:]
+        except Exception: pass
+    jf = r.dir / "journal.jsonl"
+    if jf.exists():
+        try:
+            j_errs = []
+            for ln in jf.read_text(errors="replace").splitlines()[-40:]:
+                ev = json.loads(ln)
+                if ev.get("what") in ("stuck_notice", "error", "tool_error") or (ev.get("what") == "call" and ev.get("ok") is False):
+                    j_errs.append(f"""{ev.get("what")}: {ev.get("name") or ""} {str(ev.get("error") or ev.get("said") or ev.get("result") or "")[:240]}""".strip())
+            if j_errs: out["recent_errors"] = j_errs[-6:]
         except Exception: pass
     for k in ("status", "proposed", "summary", "notes"):
         if r.data.get(k): out[k] = str(r.data[k])[:1500]
@@ -1009,7 +1057,7 @@ async def _flush_notify(user: str, cid: str):
 
 async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, route_override: str = ""):
     face, cid, seen = AV.lib.get("face", t["face"]), t["id"], {"text": "", "thinking": "", "sent": 0.0}
-    spec, cm = _conv_spec(face), _cm(t["face"])
+    spec, cm = _conv_spec(face, t=t), _cm(face["id"])
     async def push(html_): await WS.send_personal_message(html_, user)
     sp_on = (t.get("speech") or {}).get("speak_on")
     want_speak = MEDIA.speaks(spec, t, spoken) if sp_on is None else bool(sp_on)
@@ -1108,8 +1156,17 @@ PANELS = {"voice_lab": BESIDE["voice_lab"].p_lab, "needs": BESIDE["needs_view"].
 
 # --- The face shell ---
 
-def _tabs(state: dict) -> dict:
-    faces, old = [f for f in _faces() if not f.get("under")], state.get("tabs", {})
+def _face_visible(f: dict, user: str) -> bool:
+    if not user: return True
+    sc = (ENV.get("services") or {}).get("scope") or {}
+    if sc.get("admin", lambda u: False)(user): return True
+    if f["id"] == "athena": return True
+    may = sc.get("may")
+    return bool(may and may(user, f"""face:{f["id"]}""", "see"))
+
+def _tabs(state: dict, user: str = "") -> dict:
+    faces = [f for f in _faces() if not f.get("under") and _face_visible(f, user)] or [f for f in _faces() if not f.get("under")]
+    old = state.get("tabs", {})
     state["tabs"] = {f["id"]: {**old.get(f["id"], {}), "id": f["id"], "label": f.get("name") or f["id"], "icon": f.get("icon", ""), "order": n, "path": f["id"]} for n, f in enumerate(faces)}
     if state.get("active") not in state["tabs"]: state["active"] = next((f.get("under") for f in _faces() if f["id"] == state.get("active") and f.get("under") in state["tabs"]), None) or faces[0]["id"]
     return state
@@ -1199,7 +1256,7 @@ async def _region_inner(request, state: dict, region: str, msg: str = "") -> str
     if region == "main" and len(parts) == 1 and parts[0][0]["panel"] == "conversation":
         return f"""<div class="row" style="padding:.2rem .4rem"><span class="grow"></span>{help_}</div>{parts[0][1]}"""
     body = "".join(_sec(spec.get("title", ""), html_) for spec, html_ in parts)
-    is_collab = (face["id"] == "tessa" and vid == "collab")
+    is_collab = any(sp.get("panel") == "stream" for sp in lay.get("right", []))
     mob_bar = """<button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-leftbar')" title="Toggle Projects / Approvals">&#x2630; Projects</button><button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-rightbar')" title="Toggle Interaction">&#x1F4AC; Interaction</button><button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-bottombar')" title="Toggle Bottom Drawer">&#x25BC; Drawer</button>""" if is_collab else ""
     top = f"""<div class="row" style="flex-wrap:wrap;gap:.25rem">{mob_bar}{_dim(_esc(face.get("about", "")))}<span class="grow"></span>{help_}<button type="button" class="ui-btn cv-small" onpointerdown="cvChanged(['*'])">&#x21BB;</button></div><div id="cv-msg">{msg}</div><div id="cv-modal"></div><div id="cv-sig" style="display:none"></div>""" if region == "main" else ""
     view_here = region == lay.get("run_view", "right")
@@ -1221,7 +1278,7 @@ async def _region(request, state: dict, region: str, msg: str = "") -> str:
     views = [(v.get("name") or v["id"], v["id"] == vid, {"embed": f"""{guest["id"]}:{v["id"]}"""} if guest else {"view": v["id"]}) for v in _views(face)]
     bar = (_tab_row("cv-host-tabs", host["id"], hosted) if _embeds(host) else "") + (_tab_row("cv-view-tabs", host["id"], views) if views else "")
     # Build Level-2 scoped toolbars (including native Matryoshka top toolbar for view/host tabs!)
-    is_collab = (face["id"] == "tessa" and vid == "collab")
+    is_collab = any(sp.get("panel") == "stream" for sp in lay.get("right", []))
     l2_bars = {}
     if bar:
         top_sz = "4.8rem" if (_embeds(host) and views) else "2.4rem"
@@ -1241,19 +1298,19 @@ async def _region(request, state: dict, region: str, msg: str = "") -> str:
     return f"""<div class="cv-l2-host">{frame_h}</div>"""
 
 async def _tab_content(request, state: dict):
-    state = _tabs(state)
+    state = _tabs(state, _user(request))
     return state, await _region(request, state, "main")
 
 def _with_sides(base_fn):
     async def _h(request, payload, imr):
-        state = _tabs(await TM._load(request))
+        state = _tabs(await TM._load(request), _user(request))
         await TM._save(request, state)
         tab = state["tabs"].get(payload.get("id"), {})
         return await base_fn(request, {**payload, "label": tab.get("label", "Tab"), "icon": tab.get("icon", "")}, imr)
     return _h
 
 async def _refresh(request, imr, face_id: str, msg: str = "", regions: tuple = ()):
-    state = _tabs(await TM._load(request))
+    state = _tabs(await TM._load(request), _user(request))
     if _guest(AV.lib.get("face", state["active"]), state["tabs"][state["active"]])[0] is None or state["tabs"][state["active"]]["embed"].split(":")[0] != face_id: state["active"] = _host(face_id)
     if not regions or "main" in regions:
         imr.oob(await _region(request, state, "main", msg), "cv-workspace")
@@ -1270,7 +1327,7 @@ async def _refresh(request, imr, face_id: str, msg: str = "", regions: tuple = (
 @router.get("/")
 async def root(request: Request):
     """Level-1 Corvid Module Frame: owns ONLY the top Face tab bar (`cv-top`) and `#cv-workspace`. View-specific toolbars live inside Level-2 sub-frames."""
-    state = _tabs(await TM._load(request))
+    state = _tabs(await TM._load(request), _user(request))
     bars = {"top": UI.toolbar(side="top", content=await TM.tab_bar_fn(state, "cv-tab-bar", "corvid", 1, allow_new=False, closable=False), size="2.5rem", id="cv-top", nesting_level=1, start_open=True, resizable=False)}
     return ENV["templates"].TemplateResponse(name="base.html", request=request, context={"request": request, "user": request.state.user, "nesting_level": 1, "shell_id": IM.branch_id, "content": f"""<div id="cv-workspace">{await _region(request, state, "main")}</div>""", "extra_css": CSS + CM.CSS, "extra_script": CM.SCRIPT + KEEP_OPEN_JS, "toolbars": bars})
 

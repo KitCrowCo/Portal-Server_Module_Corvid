@@ -1,5 +1,5 @@
 {
- "name": "Your AI",
+ "name": "AI User",
  "named_by": "primary",
  "icon": "&#x1F4AC;",
  "order": 10,
@@ -60,7 +60,7 @@
   },
   {
    "id": "self",
-   "name": "AI User",
+   "name": "Tessa",
    "main": [
     {
      "panel": "settings",
@@ -198,5 +198,6 @@
    ],
    "run_view": "main"
   }
- ]
+ ],
+ "rename_face": false
 }

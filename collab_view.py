@@ -29,6 +29,7 @@ def init(c):
             ("mfile_open", _h_mfile_open), ("mfile_edit", _h_mfile_edit), ("mfile_save", _h_mfile_save),
         )
     })
+    C.IM.scripts["corvid_collab_ident"] = [_h_pick_ident]
 
 def S() -> dict: return C.ENV["services"]["scope"]
 
@@ -55,11 +56,45 @@ def ident_of(t: dict) -> dict: return _ident(window(t).get("identity", "") or t.
 def may_use(user: str, acct: str) -> tuple: return S()["why"](user, f"ai:{acct}", "use")
 def files(user: str) -> list: return [f for f in (C.DATA / "streams").glob("*.json") if may_use(user, f.stem[len("stream-"):])[0]]
 
-def stream_of(face: dict):
+def accessible_identities(user: str) -> list:
+    """All AI identities that `user` is permitted to talk with (`may_use(user, ai_acct)` - the two-part user + AI scope lens)."""
+    out = []
+    for ident in C.AV.lib.list("identity"):
+        acct = ident.get("account") or AI_USER
+        if not user or may_use(user, acct)[0]:
+            out.append(ident)
+    return sorted(out, key=lambda i: (0 if str(i.get("for_user") or i.get("owner") or "") == user else 1, str(i.get("name") or i["id"]).lower()))
+
+def resolve_identity(face: dict, user: str = "", ident_id: str = "") -> str:
+    """Resolves which AI identity a Collab stream uses:
+    1. Explicit `ident_id` (if user may use it).
+    2. Fixed face spec identity (unless spec uses 'auto').
+    3. User's personal identity (for_user/owner/id == user) or first accessible identity."""
+    sp = _spec(face)
+    spec_id = str(sp.get("identity") or "").strip()
+    if ident_id and C.AV.lib.has("identity", ident_id):
+        if not user or may_use(user, account(ident_id))[0]:
+            return ident_id
+    if spec_id and spec_id != "auto" and C.AV.lib.has("identity", spec_id):
+        if not user or may_use(user, account(spec_id))[0]:
+            return spec_id
+    avail = accessible_identities(user)
+    if avail:
+        own_i = next((i for i in avail if user and (i.get("for_user") == user or i.get("owner") == user or i["id"] == user or i["id"] == f"{user}-ai")), None)
+        return (own_i or avail[0])["id"]
+    return spec_id if spec_id and spec_id != "auto" else "primary"
+
+def stream_of(face: dict, user: str = "", ident_id: str = ""):
     if not (sp := _spec(face)): return None
-    cid = f"""stream-{account(sp.get("identity", ""))}"""
-    if path(cid).exists(): return json.loads(path(cid).read_text())
-    t = {"id": cid, "face": face["id"], "identity": sp.get("identity", ""), "ai": account(sp.get("identity", "")), "title": _ident(sp.get("identity", "")).get("name") or cid, "messages": [], "pins": {}, "pending": "", "changed": time.time()}
+    iid = resolve_identity(face, user=user, ident_id=ident_id)
+    acct = account(iid)
+    cid = f"stream-{acct}"
+    if path(cid).exists():
+        t = json.loads(path(cid).read_text())
+        if iid and t.get("identity") != iid:
+            t["identity"] = iid
+        return t
+    t = {"id": cid, "face": face["id"], "identity": iid, "ai": acct, "title": _ident(iid).get("name") or cid, "messages": [], "pins": {}, "pending": "", "changed": time.time()}
     path(cid).parent.mkdir(parents=True, exist_ok=True)
     C.BI.write_json_atomic(path(cid), t)
     return t
@@ -145,15 +180,35 @@ def _seen_chat(user: str, acct: str, p: dict, cid: str) -> str:
     lines = "\n".join(f"""{m["role"]}: {m["content"]}""" for m in t["messages"][-n:] if m["role"] in ("user", "assistant"))
     return f"""\n\nThe project's chat "{t["title"]}", its latest messages:\n{lines}"""
 
+async def _h_pick_ident(request, payload, imr):
+    """Switches which permitted AI identity a user is collaborating with inside Athena / Collab."""
+    fid, iid = payload["face"], str(payload.get("ident") or "").strip()
+    user = C._user(request)
+    if iid and C.AV.lib.has("identity", iid):
+        ok, how = may_use(user, account(iid))
+        if not ok: return imr.oob(C._note(f"Not permitted to collaborate with {iid}: {how}", True), "cv-msg")
+    state = C._tabs(await C.TM._load(request), user)
+    if fid in state["tabs"]:
+        state["tabs"][fid]["identity"] = iid
+        await C.TM._save(request, state)
+    return await C._refresh(request, imr, fid, C._note(f"""Switched collaborator to {_ident(iid).get("name") or iid}."""))
+
 async def p_stream(c) -> str:
-    """Locked full-height Interaction Frame: static top controls + active Slots 2+ strip ABOVE a locked scrollable middle chat with native ChatManager Mic (STT) & Speaker (TTS) hooks."""
-    t, user = stream_of(c.face), C._user(c.request)
+    """Locked full-height Interaction Frame: static top controls + optional collaborator switcher (when user has access to >1 AI identity) + active Slots 2+ strip ABOVE a locked scrollable middle chat."""
+    user = C._user(c.request)
+    t = stream_of(c.face, user=user, ident_id=c.tab.get("identity", ""))
     ok, how = may_use(user, t["ai"])
     if not ok: return C._note(f"""You may not talk with {t["title"]} here ({how}). Talking with it is the grant use on ai:{t["ai"]}, given in Settings > Users and scopes.""", True)
+    avail = accessible_identities(user)
+    switcher = ""
+    if len(avail) > 1 and (_spec(c.face).get("identity") == "auto" or c.face["id"] == "athena"):
+        cur_i = t.get("identity") or ""
+        opts = "".join(f"""<option value="{C._esc(i["id"])}"{" selected" if i["id"] == cur_i else ""}>{C._esc(i.get("name") or i["id"])} ({C._esc(i.get("account") or AI_USER)})</option>""" for i in avail)
+        switcher = f"""<div class="row" style="gap:.3rem;padding:.15rem .4rem;border-bottom:1px solid var(--border);font-size:.7rem"><span class="cv-dim">Collaborator:</span><select name="ident" class="module-select grow" style="font-size:.7rem;padding:.1rem .25rem" hx-trigger="change" {C._act("collab_ident", face=c.face["id"])}>{opts}</select></div>"""
     left = "".join(f"""<div class="cv-dim">Left out until it exists: {C._esc(x)}.</div>""" for x in own(t)["missing"])
     ctl_html = await C.BESIDE["status_view"].p_tessa_controls(c)
-    proj_bar = f"""<div class="cv-dim" id="cv-stream-on-{c.face["id"]}" style="font-size:.68rem;padding:.15rem .4rem;border-bottom:1px solid var(--border)">{_on(_proj(user, c.tab.get("project", ""), c.face["id"]))}{left}</div>"""
-    spec = C._conv_spec(c.face)
+    proj_bar = f"""{switcher}<div class="cv-dim" id="cv-stream-on-{c.face["id"]}" style="font-size:.68rem;padding:.15rem .4rem;border-bottom:1px solid var(--border)">{_on(_proj(user, c.tab.get("project", ""), c.face["id"]))}{left}</div>"""
+    spec = C._conv_spec(c.face, c.tab, t)
     sp_cfg = t.get("speech") or {}
     mic_on = bool(sp_cfg.get("hear_on", False))
     spk_on = bool(sp_cfg.get("speak_on", False))
@@ -468,7 +523,7 @@ async def _h_load(request, payload, imr):
     user, face_id, pid = C._user(request), payload["face"], payload.get("pid", "")
     p = _proj(user, pid, face_id)
     refused = load(user, face_id, p)
-    state = C._tabs(await C.TM._load(request))
+    state = C._tabs(await C.TM._load(request), user)
     tab = state["tabs"].get(face_id)
     if tab is not None and state.get("active") == face_id and (tab.get("view") in ("", "collab")):
         tab["project"] = pid
@@ -477,7 +532,7 @@ async def _h_load(request, payload, imr):
         face = C.AV.lib.get("face", face_id)
         ws_html = await p_workspace(C.SimpleNamespace(request=request, face=face, spec={"panel": "workspace"}, key="collab:main.0", tab=tab, host=face_id))
         imr.oob(ws_html, "cv-collab-ws", swap="outerHTML")
-        t = stream_of(face)
+        t = stream_of(face, user=user, ident_id=tab.get("identity", ""))
         left = "".join(f"""<div class="cv-dim">Left out until it exists: {C._esc(x)}.</div>""" for x in own(t)["missing"])
         imr.oob(f"{_on(p)}{left}", f"cv-stream-on-{face_id}")
         C._changed(imr, "projects")

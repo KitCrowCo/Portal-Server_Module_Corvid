@@ -2,44 +2,136 @@
  "name": "Athena",
  "icon": "&#x1F989;",
  "order": 5,
- "about": "Ask, and get an answer from what is known.",
+ "about": "Your curated workspace for collaborating with permitted AI assistants (Collab), quick Chat, and Knowledge Q&A (Ask) through your personal permission lens.",
  "profiles": [
   "default"
- ],
- "main": [
-  {
-   "panel": "conversation",
-   "pipeline": "chat_with_knowledge",
-   "answer": "text",
-   "thinking": "thinking",
-   "show": {
-    "*": "fixed",
-    "think": "shown"
-   },
-   "inputs": {
-    "system": "You are Athena. Answer clearly and briefly from what the knowledge group holds; say plainly when it holds nothing on the question.",
-    "think": false
-   },
-   "pipelines": [
-    "chat_with_knowledge",
-    "chat_turn"
-   ]
-  }
- ],
- "right": [
-  {
-   "panel": "params",
-   "title": "Options"
-  }
  ],
  "chat": {
   "show_info": false,
   "show_model": false
  },
- "left": [
+ "views": [
   {
-   "panel": "conversations",
-   "title": "Conversations"
+   "id": "collab",
+   "name": "Collab",
+   "main": [
+    {
+     "panel": "workspace"
+    }
+   ],
+   "left": [
+    {
+     "panel": "projects",
+     "title": "Projects"
+    },
+    {
+     "panel": "blocks",
+     "title": "On hand for this stream",
+     "only": "use",
+     "groups": [
+      "known"
+     ]
+    },
+    {
+     "panel": "review",
+     "title": "Approvals (pending proposals)",
+     "compact": true
+    }
+   ],
+   "right": [
+    {
+     "panel": "stream",
+     "inline": true,
+     "identity": "auto",
+     "pipeline": "ai_user_turn",
+     "answer": "text",
+     "thinking": "thinking",
+     "show_last": 200,
+     "recall_last": 0,
+     "hear": "auto",
+     "speak": "auto"
+    }
+   ],
+   "bottom": [
+    {
+     "panel": "collab_bottom",
+     "inline": true,
+     "title": "Collab Bottom Toolbar"
+    }
+   ],
+   "run_view": "bottom"
+  },
+  {
+   "id": "chat",
+   "name": "Chat",
+   "main": [
+    {
+     "panel": "conversation",
+     "pipeline": "chat_turn",
+     "answer": "text",
+     "thinking": "thinking",
+     "show": {
+      "*": "fixed",
+      "think": "shown"
+     },
+     "inputs": {
+      "system": "You are a helpful local assistant. Stay clear, concise, and direct.",
+      "think": false
+     },
+     "pipelines": [
+      "chat_turn",
+      "chat_with_knowledge"
+     ]
+    }
+   ],
+   "left": [
+    {
+     "panel": "conversations",
+     "title": "Conversations"
+    }
+   ],
+   "right": [
+    {
+     "panel": "params",
+     "title": "Options"
+    }
+   ]
+  },
+  {
+   "id": "ask",
+   "name": "Ask (Knowledge)",
+   "main": [
+    {
+     "panel": "conversation",
+     "pipeline": "chat_with_knowledge",
+     "answer": "text",
+     "thinking": "thinking",
+     "show": {
+      "*": "fixed",
+      "think": "shown"
+     },
+     "inputs": {
+      "system": "Answer clearly and briefly from what the knowledge group holds; say plainly when it holds nothing on the question.",
+      "think": false
+     },
+     "pipelines": [
+      "chat_with_knowledge",
+      "chat_turn"
+     ]
+    }
+   ],
+   "left": [
+    {
+     "panel": "conversations",
+     "title": "Questions"
+    }
+   ],
+   "right": [
+    {
+     "panel": "params",
+     "title": "Options"
+    }
+   ]
   }
  ]
 }
