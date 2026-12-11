@@ -1087,8 +1087,21 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, rout
     t = _talk(user, cid)
     if isinstance(r.data.get("route"), dict):
         rt_d = r.data["route"]
+        kv_u = {}
+        try:
+            jf_u = r.dir / "journal.jsonl"
+            if jf_u.exists():
+                for ln_u in reversed(jf_u.read_text(errors="replace").splitlines()[-20:]):
+                    ev_u = json.loads(ln_u)
+                    if ev_u.get("what") == "work" and ev_u.get("step") == "reply" and isinstance(ev_u.get("usage"), dict):
+                        u_r = ev_u["usage"]
+                        kv_u = {k: u_r.get(k) for k in ("cache_n", "prompt_n", "prompt_ms", "gen_n", "tps") if u_r.get(k) is not None}
+                        break
+        except Exception:
+            pass
         dec_rec = {
             **rt_d,
+            **kv_u,
             "at": time.strftime("%H:%M:%S"),
             "decision": "Tool Loop" if rt_d.get("needs_task") else ("Reason" if rt_d.get("needs_reasoning") else "Chat"),
         }

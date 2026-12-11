@@ -174,6 +174,9 @@ async def _resolve_main(cfg: dict, user: str) -> tuple:
     return C.AV.lib.get("provider", b["provider"]), b["asset"]
 
 async def _resolve_decide(cfg: dict, user: str) -> tuple:
+    want = str(cfg.get("decide") or "").strip().lower()
+    if want in ("none", "skip", "script", "off"):
+        return None, ""
     pid, asset = _parse_pick(cfg.get("decide", ""))
     if pid and asset and C.AV.lib.has("provider", pid): return C.AV.lib.get("provider", pid), asset
     cands = C._cands("judge", ["default"]) or C._cands("decide", ["default"])
@@ -291,10 +294,13 @@ async def _execute_all(user: str, cfg: dict, mode: str):
             b_meas[f"B={b_n}"] = {"wall_s": wb, "agg_tps": round(sum(x[0] for x in outs) / max(wb, 0.01), 1), "min_stream_tps": min((x[1] for x in outs if x[1]), default=0.0)}
 
         dp, dasset = await _resolve_decide(cfg, user)
-        dec_g = {"configured": False}
+        dec_g = {"configured": False, "skipped": str(cfg.get("decide") or "").strip().lower() in ("none", "skip", "script", "off")}
+        warmed_same_node_decide = None
         if dp and dasset:
             touched_ps.append(dp)
-            await _monitored_call(dp, C.PROV.warm(dp, "decide", dasset, {"_warm_role": "decide", "options": {"num_ctx": 4096, "parallel": 1, "keep": True}}, hold=None), f"Warming decide {dasset}", expected_s=45.0, is_load=True)
+            same_node = (dp["id"] == p["id"])
+            if same_node: warmed_same_node_decide = dp
+            await _monitored_call(dp, C.PROV.warm(dp, "decide", dasset, {"_warm_role": "decide", "options": {"num_ctx": 4096, "parallel": 1, "keep": not same_node}}, hold=None), f"Warming decide {dasset}", expected_s=45.0, is_load=True)
             ts = time.perf_counter()
             dr = await C.PROV.run(dp, "decide", {"model": dasset, "instructions": "Route message.", "state": "create a new Muninn project", "input": "create a new Muninn project", "choices": {"chat": "Casual chat", "task": "Needs tools or projects", "reason": "Deep reasoning"}})
             dms = round((time.perf_counter() - ts) * 1000, 1)
@@ -449,6 +455,9 @@ async def _execute_all(user: str, cfg: dict, mode: str):
                     await C.PROV.machine(tp, "POST", "/control/kill", {"scope": "requests"}, timeout=6.0)
                     await asyncio.sleep(0.8)
             except Exception: pass
+        if (wdp := locals().get("warmed_same_node_decide")):
+            try: await C.PROV.machine(wdp, "POST", "/services/llama:decide/stop", {}, timeout=10.0)
+            except Exception: pass
             try: await C.PROV.machine(tp, "POST", "/warm/let_go", body={}, timeout=4.0)
             except Exception: pass
         STATE["running"] = False
@@ -497,7 +506,7 @@ async def p_verify(c) -> str:
     cfg, running, fid = _default_cfg(), bool(STATE.get("running")), c.face["id"]
     poll = C.BESIDE["status_view"]._again(c, 2) if running and c.key else ""
     chats = [("", "(Identity model)")] + _models_with("chat")
-    decs = [("", "(Auto-discover decide model)")] + _models_with("decide")
+    decs = [("", "(Auto-discover decide model)"), ("none", "Skip / Script-only (no decide model)")] + _models_with("decide")
     idents = [("", "(none)")] + [(i["id"], f"{i.get('name') or i['id']} ({i.get('account') or 'default'})") for i in C.AV.lib.list("identity")]
     opt = lambda pairs, cur: "".join(f"""<option value="{C._esc(v)}"{" selected" if str(v) == str(cur) else ""}>{C._esc(lbl)}</option>""" for v, lbl in pairs)
     form_id = "cv-verify-f"

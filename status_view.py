@@ -614,6 +614,13 @@ async def _h_prepare(request, payload, imr):
         except Exception as e:
             PREPARE_JOBS[cid] = {"running": False, "stage": "", "started": 0.0, "result": f"Prepare failed: {type(e).__name__}: {e}", "ok": False}
             _append_log(cid, PREPARE_JOBS[cid]["result"])
+            try:
+                cur_t = C._talk(user, cid)
+                C._talk_save(user, {k: v for k, v in cur_t.items() if k != "focus"})
+                if hasattr(C.AV, "executive") and C.COLLAB.is_stream(cid):
+                    C.AV.executive.set_lifecycle("off", user=user, cid=cid)
+            except Exception:
+                pass
             raise
     C._talk_save(user, {**t, "focus": True})
     _later(sid, user, both)
@@ -1006,10 +1013,11 @@ async def p_collab_bottom(c) -> str:
         probs_s = f" | probs={json.dumps(de['probabilities'])}" if de.get("probabilities") else ""
         err_s = f" | err={de['error']}" if de.get("error") else ""
         q_s = f"Q: {de['instructions']} | Choices: {list((de.get('choices') or {}).keys())}" if de.get("instructions") else "deterministic fast-path / override"
+        kv_line = f'<div class="mono cv-dim">Slot 1 KV: cached={de.get("cache_n", "?")} tok | read={de.get("prompt_n", "?")} tok ({de.get("prompt_ms", "?")}ms) | write={de.get("gen_n", "?")} tok ({de.get("tps", "?")} t/s)</div>' if de.get("prompt_n") is not None else ""
         dec_rows += f"""<div class="list-row" style="font-size:.7rem;padding:.2rem .3rem">
             <div class="row" style="gap:.3rem;flex-wrap:wrap"><span class="mono cv-dim">{C._esc(de.get('at', ''))}</span><span class="chip cv-ok">{C._esc(de.get('decision', ''))}</span><b class="mono">{de.get('ms', 0)}ms</b><span class="cv-dim">{C._esc(de.get('mode', ''))} {C._esc(de.get('model') or '')}</span></div>
             <div class="cv-dim">{C._esc(q_s)}</div>
-            <div class="mono">choice={C._esc(de.get('choice', ''))} ({C._esc(de.get('reason', ''))}){C._esc(probs_s)}{C._esc(err_s)}</div>
+            <div class="mono">choice={C._esc(de.get('choice', ''))} ({C._esc(de.get('reason', ''))}){C._esc(probs_s)}{C._esc(err_s)}</div>{kv_line}
             <div class="cv-dim">in: &ldquo;{C._esc(str(de.get('input_preview', ''))[:100])}&rdquo;</div>
         </div>"""
     dec_h = f"""<details id="cv-bot-decide"><summary><b>Decision Node Telemetry ({len(d_entries)})</b></summary>{dec_rows or C._dim("No turns routed yet.")}</details>"""
