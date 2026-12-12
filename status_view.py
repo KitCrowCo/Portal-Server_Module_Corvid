@@ -186,16 +186,33 @@ async def p_tessa_controls(c) -> str:
     lr_ms = f" {int(round(float(lr['ms'])))}ms" if lr.get("ms") is not None else ""
     lr_chip = f"""<span class="chip cv-dim cv-link" onclick="UI_toggleToolbar('cv-bottombar', true)" title="Decision node: {C._esc(lr.get('reason', ''))} ({C._esc(lr.get('model', 'script'))}) — tap for full questions/results">{C._esc(lr.get('decision', ''))}{lr_ms}</span>""" if lr.get("decision") else ""
 
-    is_prepared = bool(main_up and (LIVE_RESIDENCY.get(cid) or {}).get("prepared"))
-    if not main_up and cid in LIVE_RESIDENCY:
+    res_st = LIVE_RESIDENCY.get(cid) or {}
+    cur_sig, _, _, _ = _stream_state_sig(spec, t, user) if C.COLLAB.is_stream(cid) else ("", "", "", [])
+    portal_sig_ok = bool(res_st.get("prepared") and (not cur_sig or res_st.get("prepared_sig") == cur_sig))
+    magpie_s1 = (main_sv.get("slot_meta") or {}).get("1") if (main_up and isinstance(locals().get("main_sv"), dict)) else None
+    magpie_has_meta = bool(main_up and isinstance(locals().get("main_sv"), dict) and "slot_meta" in main_sv)
+    magpie_sig_ok = True
+    stale_why = res_st.get("stale_reason") or ""
+    if main_up and C.COLLAB.is_stream(cid):
+        if not portal_sig_ok and res_st.get("prepared"):
+            stale_why = stale_why or "conversation or identity/settings changed since Prepare"
+        if magpie_has_meta:
+            if not isinstance(magpie_s1, dict) or not magpie_s1.get("valid") or (cur_sig and magpie_s1.get("sig") and magpie_s1.get("sig") != cur_sig):
+                magpie_sig_ok = False
+                stale_why = stale_why or (magpie_s1.get("reason") if isinstance(magpie_s1, dict) and magpie_s1.get("reason") else "Magpie Slot 1 KV not warm or restarted")
+    is_prepared = bool(main_up and portal_sig_ok and magpie_sig_ok)
+    if not is_prepared and cid in LIVE_RESIDENCY and LIVE_RESIDENCY[cid].get("prepared"):
         LIVE_RESIDENCY[cid]["prepared"] = False
+        if stale_why: LIVE_RESIDENCY[cid]["stale_reason"] = stale_why
     actual_on = exec_on and main_reach
     on_chip = (f"""<span class="chip cv-bad" title="Intent: On, but target node is offline/unreachable">Off (node down)</span>""" if (exec_on and not main_reach)
                else f"""<span class="chip {'cv-ok' if actual_on else 'cv-dim'}" title="Executive loop (Slot 0): {'ON' if actual_on else 'OFF'}">{'On' if actual_on else 'Off'}</span>""")
     foc_chip = """<span class="chip cv-mid" title="High resource priority (Focus active)">Focus</span>""" if focused else ""
+    loaded_lbl = "Cache Stale" if stale_why else "Loaded"
+    loaded_tip = f"KV cache out of sync ({stale_why}) - click Prepare to re-warm Slot 1" if stale_why else f"Model is loaded on the node ({main_slots} slots), but Prepare has not warmed this stream's KV cache yet"
     prep_chip = ("""<span class="chip cv-mid">Preparing...</span>""" if pj.get("running")
-                 else f"""<span class="chip cv-ok" title="Models + Core & Stream KV warmed on Slot 1 ({main_slots} slots)">Prepared ({main_slots}s)</span>""" if is_prepared
-                 else f"""<span class="chip cv-mid" title="Model is loaded on the node ({main_slots} slots), but Prepare has not warmed this stream's KV cache yet">Loaded ({main_slots}s)</span>""" if main_up
+                 else f"""<span class="chip cv-ok" title="Verified on both Portal & Magpie Slot 1 ({main_slots} slots, sig {cur_sig[:6]})">Prepared ({main_slots}s)</span>""" if is_prepared
+                 else f"""<span class="chip cv-mid" title="{C._esc(loaded_tip)}">{loaded_lbl} ({main_slots}s)</span>""" if main_up
                  else f"""<span class="chip cv-bad" title="Main node unreachable or rebooting">Node Offline</span>""" if not main_reach
                  else f"""<span class="chip {'cv-bad' if main_err else 'cv-dim'}" title="Main model offline{': ' + main_err if main_err else ''}">{'Crashed' if main_err else 'Unloaded'}</span>""")
     dec_chip = f"""<span class="chip {'cv-ok' if decide_up else ('cv-bad' if not decide_reach else 'cv-dim')}" title="Decision model (N3)">Dec:{'up' if decide_up else ('down' if not decide_reach else 'off')}</span>""" if dpid else ""
@@ -343,6 +360,56 @@ def _core_kv_hash(spec: dict, t: dict, user: str) -> tuple:
     kv_pool = str((t.get("inputs") or {}).get("kv_pool") or "split").strip().lower() or "split"
     h = hashlib.sha256(f"{model}|{loras}|{kv_pool}|{st_txt}".encode("utf-8")).hexdigest()[:16]
     return h, model, st_txt
+
+def _stream_state_sig(spec: dict, t: dict, user: str) -> tuple:
+    """Canonical two-sided KV fingerprint for Slot 1: (stream_sig, core_hash, st_txt, arr_msgs).
+    Changes immediately if ANY user/assistant message in today's stream is added/edited/deleted OR if identity/blocks/Reach/model/kv_pool changes."""
+    st_txt, arr_msgs = _arranged_stream_prefix(spec, t, user)
+    clean_msgs = [{"role": m["role"], "content": str(m.get("content") or "")} for m in arr_msgs if m.get("role") in ("user", "assistant") and str(m.get("content") or "").strip()]
+    ident = C.COLLAB.ident_of(t)
+    model = str(ident.get("model") or "")
+    loras = ",".join(ident.get("loras") or [])
+    kv_pool = str((t.get("inputs") or {}).get("kv_pool") or "split").strip().lower() or "split"
+    core_h = hashlib.sha256(f"{model}|{loras}|{kv_pool}|{st_txt}".encode("utf-8")).hexdigest()[:16]
+    stream_sig = hashlib.sha256((core_h + "|" + json.dumps(clean_msgs, ensure_ascii=False)).encode("utf-8")).hexdigest()[:16]
+    return stream_sig, core_h, st_txt, clean_msgs
+
+def invalidate_stream_kv(cid: str, reason: str = "stream changed", notify_magpie: bool = True):
+    """Immediately flips Portal's stream state to NOT prepared (`Cache Stale`) and notifies Magpie to mark Slot 1 invalid."""
+    st_entry = LIVE_RESIDENCY.setdefault(cid, {})
+    st_entry["prepared"] = False
+    st_entry["prepared_sig"] = ""
+    st_entry["stale_reason"] = reason
+    mpid, masset = st_entry.get("main_pid") or "", st_entry.get("main_asset") or ""
+    if notify_magpie and mpid and C.AV.lib.has("provider", mpid):
+        p = C.AV.lib.get("provider", mpid)
+        if not p.get("speaks"):
+            async def _ping_inv():
+                try:
+                    await C.PROV.machine(p, "POST", "/api/cache/invalidate", body={"model": masset, "slot": 1, "reason": reason}, timeout=4.0)
+                    C._recheck(mpid)
+                except Exception:
+                    pass
+            C._spawn(_ping_inv())
+
+async def sync_stream_sig(spec: dict, t: dict, user: str, n_tokens: int = None):
+    """After a clean Slot 1 turn completes, advances Portal AND Magpie Slot 1's canonical `stream_sig` in lockstep."""
+    cid = t["id"]
+    cur_sig, _, _, _ = _stream_state_sig(spec, t, user)
+    mpid, masset, _, _ = _configured_targets(t)
+    st_entry = LIVE_RESIDENCY.setdefault(cid, {})
+    st_entry["prepared"] = True
+    st_entry["prepared_sig"] = cur_sig
+    st_entry["stale_reason"] = ""
+    if mpid: st_entry["main_pid"] = mpid
+    if masset: st_entry["main_asset"] = masset
+    if mpid and C.AV.lib.has("provider", mpid):
+        p = C.AV.lib.get("provider", mpid)
+        if not p.get("speaks"):
+            try:
+                await C.PROV.machine(p, "POST", "/api/cache/mark_sig", body={"model": masset, "slot": 1, "sig": cur_sig, **({"n_tokens": int(n_tokens)} if n_tokens is not None else {})}, timeout=4.0)
+            except Exception:
+                pass
 
 def _core_kv_save_meta(acct: str, h: str, model: str, res: dict, provider: str = ""):
     p = _core_kv_meta_path(acct)
@@ -552,7 +619,9 @@ async def _h_prepare(request, payload, imr):
                 legacy_inter, legacy_core = f"core__{acct}__interactive.bin", f"core__{acct}.bin"
                 kv_note = ""
                 try:
-                    cur_h, cur_m, st_txt = _core_kv_hash(spec, t, user)
+                    cur_sig, cur_h, st_txt, rec_msgs = _stream_state_sig(spec, t, user)
+                    cur_m = str(C.COLLAB.ident_of(t).get("model") or "")
+                    inter_txt = st_txt.strip()   # unified messages[0] shared identically by Slot 1 AND cloned Slot 2+ branches!
                     meta_p = _core_kv_meta_path(acct)
                     meta_ok = False
                     if meta_p.exists():
@@ -560,43 +629,38 @@ async def _h_prepare(request, payload, imr):
                         except Exception: pass
                     rr = {"restored": False}
                     if meta_ok:
-                        for cand_fn in dict.fromkeys((inter_fn, legacy_inter, core_fn, legacy_core)):
-                            rr = await C.PROV.machine(p, "POST", "/api/cache/restore", body={"slot": 1, "model": asset, "filename": cand_fn}, timeout=25.0)
+                        for cand_fn in dict.fromkeys((core_fn, inter_fn, legacy_core, legacy_inter)):
+                            rr = await C.PROV.machine(p, "POST", "/api/cache/restore", body={"slot": 1, "model": asset, "filename": cand_fn, "stream_sig": cur_sig if not rec_msgs else ""}, timeout=25.0)
                             if rr.get("restored"): break
-                    inter_txt = f"{st_txt}\n\n{C.AV.router.STATIC_INTERACTIVE_ROLE}".strip()
                     if rr.get("restored"):
                         kv_note = "Core KV restored"
                     else:
                         why_w = "identity updated" if not meta_ok else ("n_stream mismatch" if rr.get("mismatch") else f"building {live_slots}s {live_pool}")
                         await _stage(f"""2/3 warming Slot 1 Core KV ({why_w}) ...""")
-                        fres = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": inter_txt}], "filename": inter_fn}, timeout=600.0)
+                        fres = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": inter_txt}], "filename": core_fn, "stream_sig": cur_sig if not rec_msgs else ""}, timeout=600.0)
                         if fres.get("saved"):
                             _core_kv_save_meta(acct, cur_h, cur_m, fres, b["provider"])
                             kv_note = f"""Core KV warmed ({fres.get("n_saved", "?")} tok)"""
                         else:
                             kv_note = f"""Core KV failed ({fres.get("reason") or rr.get("reason") or "check logs"})"""
-                    # Stage 3: Warm CURRENT STREAM KV on Slot 1 using the EXACT arranged messages (with ctx_note, turn_note, start blocks) that Turn N+1 will send!
-                    _, rec_msgs = _arranged_stream_prefix(spec, t, user)
-                    rec_msgs = [{"role": m["role"], "content": str(m.get("content") or "")} for m in rec_msgs if m.get("role") in ("user", "assistant") and str(m.get("content") or "").strip()]
                     if rec_msgs:
                         s_fn = _stream_kv_filename(acct, live_slots_n, live_pool)
-                        s_hash = hashlib.sha256((cur_h + json.dumps(rec_msgs, ensure_ascii=False)).encode("utf-8")).hexdigest()[:16]
                         s_meta_p = _stream_kv_meta_path(acct)
                         s_ok = False
                         if s_meta_p.exists():
-                            try: s_ok = (json.loads(s_meta_p.read_text()).get("hash") == s_hash)
+                            try: s_ok = (json.loads(s_meta_p.read_text()).get("hash") == cur_sig)
                             except Exception: pass
                         sr = {"restored": False}
                         if s_ok:
                             await _stage(f"3/3 restoring Current Stream KV ({len(rec_msgs)} msgs) ...")
-                            sr = await C.PROV.machine(p, "POST", "/api/cache/restore", body={"slot": 1, "model": asset, "filename": s_fn}, timeout=30.0)
+                            sr = await C.PROV.machine(p, "POST", "/api/cache/restore", body={"slot": 1, "model": asset, "filename": s_fn, "stream_sig": cur_sig}, timeout=30.0)
                         if sr.get("restored"):
                             kv_note += f" + Stream KV restored ({len(rec_msgs)} msgs)"
                         else:
                             await _stage(f"3/3 warming Current Stream KV delta ({len(rec_msgs)} msgs) ...")
-                            sfres = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": inter_txt}, *rec_msgs], "filename": s_fn}, timeout=600.0)
+                            sfres = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": inter_txt}, *rec_msgs], "filename": s_fn, "stream_sig": cur_sig}, timeout=600.0)
                             if sfres.get("saved"):
-                                C.BI.write_json_atomic(s_meta_p, {"hash": s_hash, "msgs": len(rec_msgs), "n_saved": sfres.get("n_saved"), "file": s_fn, "at": time.strftime("%Y-%m-%d %H:%M:%S")})
+                                C.BI.write_json_atomic(s_meta_p, {"hash": cur_sig, "msgs": len(rec_msgs), "n_saved": sfres.get("n_saved"), "file": s_fn, "at": time.strftime("%Y-%m-%d %H:%M:%S")})
                                 kv_note += f""" + Stream KV warm ({sfres.get("n_saved", "?")} tok, {len(rec_msgs)} msgs)"""
                             else:
                                 kv_note += " + Stream KV delta skipped"
@@ -609,7 +673,8 @@ async def _h_prepare(request, payload, imr):
                     # Keep Slot 0 dormant (0 tokens) when idle so a cold executive tick does NOT contend with Slot 1's first user message!
                     if not ex.active_runs():
                         ex._just_started = False
-                LIVE_RESIDENCY.setdefault(cid, {})["prepared"] = ("Core KV failed" not in kv_note)
+                kv_ok_now = ("Core KV failed" not in kv_note) and ("Stream KV delta skipped" not in kv_note)
+                LIVE_RESIDENCY.setdefault(cid, {}).update(prepared=kv_ok_now, prepared_sig=(cur_sig if kv_ok_now else ""), stale_reason=("" if kv_ok_now else kv_note))
                 got = {"main": {"provider": p.get("name") or p["id"], "asset": asset, "seconds": round(time.time() - t0, 1), "read_ahead": "restored" in kv_note, "how": f"""{live_slots} parallel slot(s); {kv_note or w.get("how", "")}{dm_note}"""}}
             else:
                 got = await C.AV.warm(C._pipe(spec, t), ins, owner=user, profiles=C._profiles(face), pins=pins, may=C._may(request), case=face.get("case"), hold=True)
@@ -719,13 +784,7 @@ async def _h_finalize(request, payload, imr):
             res = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": st_txt}], "filename": core_fn}, timeout=900.0)
             if not res.get("saved"):
                 raise RuntimeError(f"""{core_fn} not saved: {res.get("reason") or res}""")
-            CORE_KV_JOBS[acct]["stage"] = f"3/3 saving {inter_fn} (reusing prefix) ..."
-            await C._push_changed(user, "tessa:core_kv")
-            inter_txt = f"{st_txt}\n\n{C.AV.router.STATIC_INTERACTIVE_ROLE}".strip()
-            ires = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": inter_txt}], "filename": inter_fn}, timeout=900.0)
-            if not ires.get("saved"):
-                raise RuntimeError(f"""{inter_fn} not saved: {ires.get("reason") or ires}""")
-            _core_kv_save_meta(acct, cur_h, cur_m, ires, b["provider"])
+            _core_kv_save_meta(acct, cur_h, cur_m, res, b["provider"])
             CORE_KV_JOBS[acct] = {"running": False, "stage": "", "started": 0.0, "error": ""}
             await C._push_changed(user, "tessa:core_kv", "tessa:status")
         except Exception as e:
@@ -818,14 +877,21 @@ async def _h_clear_today(request, payload, imr):
         mp = _core_kv_meta_path(acct)
         if mp.exists(): meta_fn = str(json.loads(mp.read_text()).get("file") or "")
     except Exception: pass
-    cand_fns = [x for x in dict.fromkeys((meta_fn, f"core__{acct}__interactive.bin")) if x]
+    invalidate_stream_kv(cid, reason="cleared today's messages", notify_magpie=True)
+    face_cl = C.AV.lib.get("face", payload["face"]) if C.AV.lib.has("face", payload.get("face", "")) else {}
+    spec_cl = C._conv_spec(face_cl) if face_cl else {}
+    new_sig = _stream_state_sig(spec_cl, cleaned, user)[0] if spec_cl else ""
+    cand_fns = [x for x in dict.fromkeys((meta_fn, f"core__{acct}.bin", f"core__{acct}__interactive.bin")) if x]
     async def _reseed():
         for p in C.AV.lib.list("provider"):
             if p.get("speaks"): continue
             for fn in cand_fns:
                 try:
-                    rr = await C.PROV.machine(p, "POST", "/api/cache/restore", body={"slot": 1, "filename": fn}, timeout=15.0)
-                    if rr.get("restored"): return
+                    rr = await C.PROV.machine(p, "POST", "/api/cache/restore", body={"slot": 1, "filename": fn, "stream_sig": new_sig}, timeout=15.0)
+                    if rr.get("restored"):
+                        LIVE_RESIDENCY.setdefault(cid, {}).update(prepared=True, prepared_sig=new_sig, stale_reason="")
+                        await C._push_changed(user, "tessa:status")
+                        return
                 except Exception: pass
     C._spawn(_reseed())
     C._changed(imr, "tessa:core_kv", "tessa:day", "tessa:status")

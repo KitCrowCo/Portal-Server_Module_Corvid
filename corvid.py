@@ -876,7 +876,7 @@ async def _h_say(request, payload, imr):
             AV.executive.interject(user, cid, content, active_rid=t["pending"], priority=2)
         return imr
     t_tags = await COLLAB.tags(request, t)
-    csig, cnote = COLLAB.project_state_note(t, user, t_tags.get("project", "")) if COLLAB.is_stream(cid) else ("", "")
+    csig, cnote = COLLAB.project_state_note(t, user, t_tags.get("project", ""), ptab=t_tags.get("ptab", "")) if COLLAB.is_stream(cid) else ("", "")
     mine = _msg("user", content, user_name=user, **({"files": files} if files else {}), **t_tags, **({"ctx_sig": csig} if csig else {}), **({"ctx_note": cnote} if cnote else {}))
     ov_once = str(t.get("next_route_override") or "")
     if ov_once:
@@ -903,6 +903,9 @@ async def _again(request, imr, t: dict, i: int):
     if t["messages"][i + 1:]: t.setdefault("earlier", []).append({"cut": time.time(), "messages": t["messages"][i + 1:]})
     t["messages"] = t["messages"][:i + 1]
     _talk_save(user, {**t, "changed": time.time()})
+    if COLLAB.is_stream(cid):
+        BESIDE["status_view"].invalidate_stream_kv(cid, reason="conversation cut/retried")
+        _changed(imr, "tessa:status")
     await _shown_everywhere(t, user)
     imr.oob(_msgs_html(t, user), "cm-msgs-" + cid)
     imr.raw(_cm(t["face"]).working_html(cid, None if COLLAB.is_stream(cid) else _stop_vals(cid)))
@@ -926,6 +929,9 @@ async def _h_msg_edit_save(request, payload, imr):
     if not payload.get("cancel") and (payload.get("content") or "").strip():
         t["messages"][i].update(content=payload["content"].strip(), edited=True)
         _talk_save(user, t)
+        if COLLAB.is_stream(t["id"]):
+            BESIDE["status_view"].invalidate_stream_kv(t["id"], reason="message edited")
+            _changed(imr, "tessa:status")
         if payload.get("resend"): return await _again(request, imr, t, i)
         await _shown_everywhere(t, user)
     return imr.oob(_msgs_html(t, user), "cm-msgs-" + t["id"])
@@ -1011,8 +1017,10 @@ def _on_run_state(r, state: str):
     gives = [g for s in r.plan["steps"][-1:] for g in s.get("gives", [])]
     results = {k: str(r.data.get(k))[:2000] for k in gives if k in r.data} if state == "done" else {}
     recovery = _recovery_packet(r) if (state != "done" or r.data.get("status") not in (None, "done", "answered")) else {}
-    if state in ("failed", "unplaced") and hasattr(AV, "executive"):
-        AV.executive.on_run_failed(r.id, r.meta.get("label") or r.plan.get("name") or r.id, str(r.meta.get("error") or state), user=user, cid=cid)
+    err_s = str(r.meta.get("error") or state)
+    is_transient_node = any(k in err_s.lower() for k in ("503", "unreachable", "connecterror", "remoteprotocolerror", "active pace watchdog"))
+    if state in ("failed", "unplaced") and not is_transient_node and hasattr(AV, "executive"):
+        AV.executive.on_run_failed(r.id, r.meta.get("label") or r.plan.get("name") or r.id, err_s, user=user, cid=cid)
     _NOTIFY_Q.setdefault((user, cid), []).append({"task": r.id, "label": r.meta.get("label") or r.meta.get("tool") or r.plan.get("name") or r.id, "tool": r.meta.get("tool", ""), "state": state, "priority": int(r.meta.get("priority", 0)), "error": r.meta.get("error", ""), "results": results, "recovery": recovery})
     key = (user, cid)
     if (old := _NOTIFY_TIMERS.get(key)) and not old.done(): old.cancel()
@@ -1074,13 +1082,22 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, rout
     bind_ms = None
     try:
         inputs = _turn_inputs(spec, t, user, think, route_override=route_override)
-        rid = await AV.start(_pipe(spec, t), inputs, owner=user, profiles=_profiles(face), pins=_pins(spec, t), priority=2 if t.get("focus") else 0, watch=watch, may=may, case=face.get("case"), notify_cid=cid)
+        turn_prio = 2 if t.get("focus") else (1 if is_stream else 0)
+        rid = await AV.start(_pipe(spec, t), inputs, owner=user, profiles=_profiles(face), pins=_pins(spec, t), priority=turn_prio, watch=watch, may=may, case=face.get("case"), notify_cid=cid)
         bind_ms = round((time.perf_counter() - t_turn0) * 1000, 1)
     except Exception as e:
         traceback.print_exc()
         if sp: sp.cancel()
+        err_txt = f"No answer: {type(e).__name__}: {e}"
         t = _talk(user, cid)
-        t["messages"].append(note := _msg("system", f"No answer: {type(e).__name__}: {e}"))
+        if is_stream:
+            BESIDE["status_view"]._append_log(cid, err_txt)
+            BESIDE["status_view"].PREPARE_JOBS[cid] = {"running": False, "stage": "", "started": 0.0, "result": err_txt, "ok": False}
+            BESIDE["status_view"].invalidate_stream_kv(cid, reason="turn start failed")
+            _talk_save(user, {**t, "pending": "", "changed": time.time()})
+            _spawn(_push_changed(user, "tessa:status", "tessa:tasks"))
+            return await push(cm.working_hide_html(cid) + _note_oob(err_txt, True))
+        t["messages"].append(note := _msg("system", err_txt))
         _talk_save(user, {**t, "pending": "", "changed": time.time()})
         return await push(cm.append_message_html(cid, note, viewer_name=user) + cm.working_hide_html(cid))
     _talk_save(user, {**t, "pending": rid, "changed": time.time()})
@@ -1120,9 +1137,24 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, rout
         if r.data.get("seen_text"):
             asked["seen"] = r.data["seen_text"]
             await push(cm.render_message(asked, is_me=True, can_edit=True, can_delete=True).replace("<div ", """<div hx-swap-oob="outerHTML" """, 1))
-    t["messages"].append({**out, **COLLAB.answer_tags(t), "id": mid})
-    _talk_save(user, {**t, "pending": "", "changed": time.time()})
-    await push(cm.append_message_html(cid, t["messages"][-1], viewer_name=user) + cm.stream_clear_html(cid) + cm.working_hide_html(cid) + (f"""<div id="cv-run-view" hx-swap-oob="innerHTML">{_run_view(r)}</div>""" if state != "done" else ""))
+    if is_stream and state != "done":
+        err_txt = f"""No answer: run {state}. {r.meta.get("error", "")}""".strip()
+        BESIDE["status_view"]._append_log(cid, err_txt)
+        BESIDE["status_view"].PREPARE_JOBS[cid] = {"running": False, "stage": "", "started": 0.0, "result": err_txt, "ok": False}
+        BESIDE["status_view"].invalidate_stream_kv(cid, reason=f"turn {state}")
+        _talk_save(user, {**t, "pending": "", "changed": time.time()})
+        await push(cm.stream_clear_html(cid) + cm.working_hide_html(cid) + _note_oob(err_txt, True) + f"""<div id="cv-run-view" hx-swap-oob="innerHTML">{_run_view(r)}</div>""")
+    else:
+        t["messages"].append({**out, **COLLAB.answer_tags(t), "id": mid})
+        _talk_save(user, {**t, "pending": "", "changed": time.time()})
+        if is_stream and state == "done":
+            kv_toks = None
+            if isinstance(r.data.get("route"), dict):
+                lr_d = BESIDE["status_view"].LAST_ROUTE.get(cid) or {}
+                if lr_d.get("prompt_n") is not None:
+                    kv_toks = int(lr_d.get("cache_n") or 0) + int(lr_d.get("prompt_n") or 0) + int(lr_d.get("gen_n") or 0)
+            _spawn(BESIDE["status_view"].sync_stream_sig(spec, _talk(user, cid), user, n_tokens=kv_toks))
+        await push(cm.append_message_html(cid, t["messages"][-1], viewer_name=user) + cm.stream_clear_html(cid) + cm.working_hide_html(cid) + (f"""<div id="cv-run-view" hx-swap-oob="innerHTML">{_run_view(r)}</div>""" if state != "done" else ""))
     _spawn(_push_changed(user, "tessa:tasks", "tessa:status", "approvals", "tessa:day"))
     if sp and state == "done": _spawn(MEDIA.spoken(user, t, mid, sp, _shown(r.data.get(spec.get("answer", "text")))))
     elif sp: sp.cancel()
@@ -1167,6 +1199,9 @@ async def _h_msg_delete(request, payload, imr):
                 if idx > 0: upd["day_after"] = ms[idx - 1]["id"]
                 else: upd.pop("day_after", None)
         _talk_save(user, upd)
+        if COLLAB.is_stream(t["id"]) and removed.get("role") in ("user", "assistant"):
+            BESIDE["status_view"].invalidate_stream_kv(t["id"], reason="message deleted")
+            _changed(imr, "tessa:status")
         await _shown_everywhere(upd, user)
     return imr.oob("", f"""cm-msg-{mid}""", swap="delete")
 
@@ -1276,7 +1311,16 @@ async def _region_inner(request, state: dict, region: str, msg: str = "") -> str
     body = "".join(_sec(spec.get("title", ""), html_) for spec, html_ in parts)
     is_collab = any(sp.get("panel") == "stream" for sp in lay.get("right", []))
     mob_bar = """<button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-leftbar')" title="Toggle Projects / Approvals">&#x2630; Projects</button><button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-rightbar')" title="Toggle Interaction">&#x1F4AC; Interaction</button><button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-bottombar')" title="Toggle Bottom Drawer">&#x25BC; Drawer</button>""" if is_collab else ""
-    top = f"""<div class="row" style="flex-wrap:wrap;gap:.25rem">{mob_bar}{_dim(_esc(face.get("about", "")))}<span class="grow"></span>{help_}<button type="button" class="ui-btn cv-small" onpointerdown="cvChanged(['*'])">&#x21BB;</button></div><div id="cv-msg">{msg}</div><div id="cv-modal"></div><div id="cv-sig" style="display:none"></div>""" if region == "main" else ""
+    if region == "main":
+        top = f"""<div class="row" style="flex-wrap:wrap;gap:.25rem">{mob_bar}{_dim(_esc(face.get("about", "")))}<span class="grow"></span>{help_}<button type="button" class="ui-btn cv-small" onpointerdown="cvChanged(['*'])">&#x21BB;</button></div><div id="cv-msg">{msg}</div><div id="cv-modal"></div><div id="cv-sig" style="display:none"></div>"""
+    elif region == "left":
+        left_lbl = "Projects & Scope" if is_collab else ((specs[0].get("title") or "Sidebar") if specs else "Sidebar")
+        top = f"""<div class="row" style="padding:.15rem .25rem .3rem;border-bottom:var(--border-thick) solid var(--border);margin-bottom:.3rem;gap:.25rem;align-items:center"><b style="font-size:.82rem">{_esc(left_lbl)}</b><span class="grow"></span><button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-leftbar')" title="Hide projects / left toolbar">&#x2715;</button></div>"""
+    elif region == "right":
+        right_lbl = (specs[0].get("title") or "Details") if specs else "Details"
+        top = f"""<div class="row" style="padding:.15rem .25rem .3rem;border-bottom:var(--border-thick) solid var(--border);margin-bottom:.3rem;gap:.25rem;align-items:center"><b style="font-size:.82rem">{_esc(right_lbl)}</b><span class="grow"></span><button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-rightbar')" title="Hide right toolbar">&#x2715;</button></div>"""
+    else:
+        top = ""
     view_here = region == lay.get("run_view", "right")
     return f"""<div class="scroll-pane cv">{top}{"<div id='cv-run-view'></div>" if view_here and region == "main" else ""}{body}{"<div id='cv-run-view'></div>" if view_here and region != "main" else ""}</div>"""
 

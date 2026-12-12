@@ -120,7 +120,8 @@ def today(t: dict) -> list:
 
 async def tags(request, t: dict) -> dict:
     if not is_stream(t["id"]): return {}
-    return {"with": C._user(request), "project": (C._tabs(await C.TM._load(request))["tabs"].get(t["face"]) or {}).get("project", "")}
+    tb = C._tabs(await C.TM._load(request), C._user(request))["tabs"].get(t["face"]) or {}
+    return {"with": C._user(request), "project": tb.get("project", ""), "ptab": tb.get("ptab", "")}
 
 def answer_tags(t: dict) -> dict: return {k: v for k, v in next((m for m in reversed(t["messages"]) if m["role"] == "user"), {}).items() if k in ("with", "project")} if is_stream(t["id"]) else {}
 def cut_refused(t: dict, i: int, user: str) -> str: return "Someone else has spoken in this stream since then: say it again as a new message instead." if is_stream(t["id"]) and any(m.get("with", user) != user for m in t["messages"][i + 1:]) else ""
@@ -132,13 +133,30 @@ def with_project(t: dict, user: str, params: dict, inputs: dict) -> dict:
     if is_stream(t["id"]) and "reach" in params and not inputs.get("reach"): inputs = {**inputs, "reach": t["ai"]}
     if is_stream(t["id"]) and "loras" in params and not inputs.get("loras") and (have := own(t)["loras"]): inputs = {**inputs, "loras": have}
     if not (is_stream(t["id"]) and "system" in params): return inputs
-    extra = ["This is the live interactive main stream (capped at a few quick rounds so conversation is never blocked). Never run multi-step coding, file-editing, or deep-research loops inline here: hand them to `delegate` (runs in background by default; you may pass a specialized `profile`, `skills`, `instructions`, or `model`/`~pool|...`) and reply immediately."]
+    extra = []
     if (mem := own(t)["memory"]) and not (t.get("inputs") or {}).get("auto_recall"):
         extra.append(f"""Your long-term memory knowledge group is "{mem}". Query it on demand (preferably asynchronously via start_task with tool "knowledge_ask") when past context is actually needed; it is not queried synchronously on every message.""")
     return {**inputs, "system": "\n\n".join(x for x in (inputs.get("system", ""), *extra) if x).strip()} if extra else inputs
 
-def project_state_note(t: dict, user: str, proj_id: str) -> tuple:
-    """Returns (proj_sig, compact_note) for append-only KV-safe focus tracking. Emits a note ONLY when the focused project changes since the last noted message in today's stream."""
+def _open_center_tab(p: dict, ptab: str) -> str:
+    """Describes the currently open tab in the Center Workspace pane (e.g. Muninn file path, chat, or panel)."""
+    want = [int(x) for x in str(ptab or "").split(".") if x.isdigit()]
+    if not want: return ""
+    level, node = p.get("tabs") or [], None
+    for idx in want:
+        if idx < 0 or idx >= len(level): return ""
+        node = level[idx]
+        level = node.get("tabs") or []
+    if not node: return ""
+    sh = node.get("show") or {}
+    if rel := sh.get("mfile"): return f"Muninn file `{rel}` (read with project_read, edit with project_propose)"
+    if cid := sh.get("chat"): return f"chat tab `{node.get('name') or cid}`"
+    if rid := sh.get("run"): return f"run `{rid}`"
+    if f := sh.get("face"): return f"panel `{f}:{sh.get('view', '')}`"
+    return str(node.get("name") or "")
+
+def project_state_note(t: dict, user: str, proj_id: str, ptab: str = "") -> tuple:
+    """Returns (proj_sig, compact_note) for append-only KV-safe focus tracking. Emits a note ONLY when the focused project or open Center Workspace tab changes."""
     if not is_stream(t["id"]): return "", ""
     last_sig = next((m["ctx_sig"] for m in reversed(today(t)) if m.get("ctx_sig") is not None), None)
     if not proj_id:
@@ -148,11 +166,14 @@ def project_state_note(t: dict, user: str, proj_id: str) -> tuple:
     p = _proj(user, proj_id, t.get("face", ""))
     if not p: return "", ""
     eff_perm = "focus read-only (changes require owner grant/proposal)" if (p.get("scope") == "user" and (p.get("tessa") or "none") == "none") else (p.get("tessa") or "none")
-    sig = f"""{p["id"]}|{p.get("muninn_slug") or ""}|{eff_perm}|{p.get("title") or ""}"""
+    center_open = _open_center_tab(p, ptab)
+    sig = f"""{p["id"]}|{p.get("muninn_slug") or ""}|{eff_perm}|{p.get("title") or ""}|{center_open}"""
     if last_sig == sig: return sig, ""
     parts = [f"""Focused project: {p.get("title") or p["id"]}"""]
     if p.get("muninn_slug"):
         parts.append(f"""Muninn ref: {p["muninn_slug"]} (space: {p.get("scope") or "user"}, your access: {eff_perm})""")
+    if center_open:
+        parts.append(f"Open in center pane: {center_open}")
     if p.get("about"): parts.append(f"""About: {p["about"][:220]}""")
     if p.get("context"): parts.append(f"""Notes: {p["context"][:400]}""")
     seen = "".join(_seen_chat(user, t["ai"], p, cid) for cid in chats_of(p))
