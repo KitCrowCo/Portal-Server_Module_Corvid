@@ -1070,9 +1070,12 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, rout
         if sp and ev["type"] == "text": sp.feed(ev["text"])
         if time.time() - seen["sent"] > 0.12: seen["sent"] = time.time(); asyncio.ensure_future(push(cm.stream_content_html(cid, MEDIA.plain(seen["text"]), "" if is_stream else seen["thinking"][-2000:])))
     if is_stream and think is None and "think" not in (t.get("inputs") or {}): think = False
+    t_turn0 = time.perf_counter()
+    bind_ms = None
     try:
         inputs = _turn_inputs(spec, t, user, think, route_override=route_override)
         rid = await AV.start(_pipe(spec, t), inputs, owner=user, profiles=_profiles(face), pins=_pins(spec, t), priority=2 if t.get("focus") else 0, watch=watch, may=may, case=face.get("case"), notify_cid=cid)
+        bind_ms = round((time.perf_counter() - t_turn0) * 1000, 1)
     except Exception as e:
         traceback.print_exc()
         if sp: sp.cancel()
@@ -1095,13 +1098,15 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, rout
                     ev_u = json.loads(ln_u)
                     if ev_u.get("what") == "work" and ev_u.get("step") == "reply" and isinstance(ev_u.get("usage"), dict):
                         u_r = ev_u["usage"]
-                        kv_u = {k: u_r.get(k) for k in ("cache_n", "prompt_n", "prompt_ms", "gen_n", "tps") if u_r.get(k) is not None}
+                        kv_u = {k: u_r.get(k) for k in ("cache_n", "prompt_n", "prompt_ms", "gen_n", "tps", "wait_ms", "ttft_ms") if u_r.get(k) is not None}
                         break
         except Exception:
             pass
         dec_rec = {
             **rt_d,
             **kv_u,
+            **({"bind_ms": bind_ms} if bind_ms is not None else {}),
+            "total_ms": round((time.perf_counter() - t_turn0) * 1000, 1),
             "at": time.strftime("%H:%M:%S"),
             "decision": "Tool Loop" if rt_d.get("needs_task") else ("Reason" if rt_d.get("needs_reasoning") else "Chat"),
         }

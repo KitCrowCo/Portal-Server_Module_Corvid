@@ -186,12 +186,16 @@ async def p_tessa_controls(c) -> str:
     lr_ms = f" {int(round(float(lr['ms'])))}ms" if lr.get("ms") is not None else ""
     lr_chip = f"""<span class="chip cv-dim cv-link" onclick="UI_toggleToolbar('cv-bottombar', true)" title="Decision node: {C._esc(lr.get('reason', ''))} ({C._esc(lr.get('model', 'script'))}) — tap for full questions/results">{C._esc(lr.get('decision', ''))}{lr_ms}</span>""" if lr.get("decision") else ""
 
+    is_prepared = bool(main_up and (LIVE_RESIDENCY.get(cid) or {}).get("prepared"))
+    if not main_up and cid in LIVE_RESIDENCY:
+        LIVE_RESIDENCY[cid]["prepared"] = False
     actual_on = exec_on and main_reach
     on_chip = (f"""<span class="chip cv-bad" title="Intent: On, but target node is offline/unreachable">Off (node down)</span>""" if (exec_on and not main_reach)
                else f"""<span class="chip {'cv-ok' if actual_on else 'cv-dim'}" title="Executive loop (Slot 0): {'ON' if actual_on else 'OFF'}">{'On' if actual_on else 'Off'}</span>""")
     foc_chip = """<span class="chip cv-mid" title="High resource priority (Focus active)">Focus</span>""" if focused else ""
     prep_chip = ("""<span class="chip cv-mid">Preparing...</span>""" if pj.get("running")
-                 else f"""<span class="chip cv-ok" title="Models + Core & Stream KV warm ({main_slots} slots)">Prepared ({main_slots}s)</span>""" if main_up
+                 else f"""<span class="chip cv-ok" title="Models + Core & Stream KV warmed on Slot 1 ({main_slots} slots)">Prepared ({main_slots}s)</span>""" if is_prepared
+                 else f"""<span class="chip cv-mid" title="Model is loaded on the node ({main_slots} slots), but Prepare has not warmed this stream's KV cache yet">Loaded ({main_slots}s)</span>""" if main_up
                  else f"""<span class="chip cv-bad" title="Main node unreachable or rebooting">Node Offline</span>""" if not main_reach
                  else f"""<span class="chip {'cv-bad' if main_err else 'cv-dim'}" title="Main model offline{': ' + main_err if main_err else ''}">{'Crashed' if main_err else 'Unloaded'}</span>""")
     dec_chip = f"""<span class="chip {'cv-ok' if decide_up else ('cv-bad' if not decide_reach else 'cv-dim')}" title="Decision model (N3)">Dec:{'up' if decide_up else ('down' if not decide_reach else 'off')}</span>""" if dpid else ""
@@ -204,10 +208,13 @@ async def p_tessa_controls(c) -> str:
         <button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-rightbar')" title="Hide interaction toolbar">&#x2715;</button>
     </div>"""
 
+    prep_btn = C._btn("Prepare", "talk_warm", "ui-btn cv-small", face=fid, cid=cid, title="Load models (if needed) + warm Core KV & current Stream KV on Slot 1 (also turns On & Focus)") if not is_prepared else ""
+    off_btn = C._btn("Offload", "talk_offload", "ui-btn cv-small cv-danger", face=fid, cid=cid, confirm="Unload models & cancel active jobs cleanly?", title="Unload models & cancel active jobs cleanly") if main_up else ""
+
     act_row = f"""<div class="row" style="flex-wrap:wrap;gap:.22rem;margin-top:.25rem;align-items:center">
         {C._btn("Off" if exec_on else "On", "tessa_power", "ui-btn cv-small" + (" cv-on" if exec_on else ""), face=fid, cid=cid, on="0" if exec_on else "1", confirm="Turn AI Off (stops executive loop, releases focus, and offloads models)?" if exec_on else None, title="Executive loop On/Off (Off also clears Focus and Offloads)")}
         {C._btn("Let go" if focused else "Focus", "talk_let_go" if focused else "talk_focus", "ui-btn cv-small" + (" cv-on" if focused else ""), face=fid, cid=cid, title="Toggle high resource priority (independent of On/Off and Prepare)")}
-        {C._btn("Offload" if main_up else "Prepare", "talk_offload" if main_up else "talk_warm", "ui-btn cv-small" + (" cv-danger" if main_up else ""), face=fid, cid=cid, confirm="Unload models & cancel active jobs cleanly?" if main_up else None, title="Prepare: load models + warm Core KV & current Stream KV (also turns On & Focus) | Offload: unload cleanly")}
+        {prep_btn}{off_btn}
         {C._btn("Nudge", "tessa_nudge", "ui-btn cv-small", face=fid, cid=cid, title="Wake executive loop now to inspect stalled/stopped branches")}
         {C._btn(ov_lbl, "tessa_override", ov_cls, face=fid, cid=cid, title="One-shot decision node override (cycles Auto / Tool Loop / Deep Reason / Chat Only; auto-resets on send)")}
         <button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-bottombar')" title="Toggle Bottom Toolbar (Logs, Opened Traces & History)">Logs &amp; History</button>
@@ -602,6 +609,7 @@ async def _h_prepare(request, payload, imr):
                     # Keep Slot 0 dormant (0 tokens) when idle so a cold executive tick does NOT contend with Slot 1's first user message!
                     if not ex.active_runs():
                         ex._just_started = False
+                LIVE_RESIDENCY.setdefault(cid, {})["prepared"] = ("Core KV failed" not in kv_note)
                 got = {"main": {"provider": p.get("name") or p["id"], "asset": asset, "seconds": round(time.time() - t0, 1), "read_ahead": "restored" in kv_note, "how": f"""{live_slots} parallel slot(s); {kv_note or w.get("how", "")}{dm_note}"""}}
             else:
                 got = await C.AV.warm(C._pipe(spec, t), ins, owner=user, profiles=C._profiles(face), pins=pins, may=C._may(request), case=face.get("case"), hold=True)
@@ -1019,7 +1027,14 @@ async def p_collab_bottom(c) -> str:
         probs_s = f" | probs={json.dumps(de['probabilities'])}" if de.get("probabilities") else ""
         err_s = f" | err={de['error']}" if de.get("error") else ""
         q_s = f"Q: {de['instructions']} | Choices: {list((de.get('choices') or {}).keys())}" if de.get("instructions") else "deterministic fast-path / override"
-        kv_line = f'<div class="mono cv-dim">Slot 1 KV: cached={de.get("cache_n", "?")} tok | read={de.get("prompt_n", "?")} tok ({de.get("prompt_ms", "?")}ms) | write={de.get("gen_n", "?")} tok ({de.get("tps", "?")} t/s)</div>' if de.get("prompt_n") is not None else ""
+        time_parts = [x for x in (
+            f'place={de["bind_ms"]}ms' if de.get("bind_ms") is not None else "",
+            f'wait={de["wait_ms"]}ms' if de.get("wait_ms") is not None else "",
+            f'ttft={de["ttft_ms"]}ms' if de.get("ttft_ms") is not None else "",
+            f'total={de["total_ms"]}ms' if de.get("total_ms") is not None else "",
+        ) if x]
+        t_str = (" | " + " ".join(time_parts)) if time_parts else ""
+        kv_line = f'<div class="mono cv-dim">Slot 1 KV: cached={de.get("cache_n", "?")} tok | read={de.get("prompt_n", "?")} tok ({de.get("prompt_ms", "?")}ms) | write={de.get("gen_n", "?")} tok ({de.get("tps", "?")} t/s){t_str}</div>' if (de.get("prompt_n") is not None or time_parts) else ""
         dec_rows += f"""<div class="list-row" style="font-size:.7rem;padding:.2rem .3rem">
             <div class="row" style="gap:.3rem;flex-wrap:wrap"><span class="mono cv-dim">{C._esc(de.get('at', ''))}</span><span class="chip cv-ok">{C._esc(de.get('decision', ''))}</span><b class="mono">{de.get('ms', 0)}ms</b><span class="cv-dim">{C._esc(de.get('mode', ''))} {C._esc(de.get('model') or '')}</span></div>
             <div class="cv-dim">{C._esc(q_s)}</div>

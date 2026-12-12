@@ -413,7 +413,10 @@ async def _heard_info(face: dict, user: str, pipeline: str, role: str, info: str
     got = (pins or {}).get(role) or await C.BESIDE["needs_view"].now(pl["id"], role, pl["roles"][role], user, face.get("profiles", []))
     if not got.get("provider"): return {}
     p = C.AV.lib.get("provider", got["provider"])
-    return C.AV.seen.get(f"""{p["id"]}:info:{info}""", lambda: C.PROV.machine(p, "GET", f"/info/{info}", timeout=8.0), 60.0)["value"] or {}
+    key = f"""{p["id"]}:info:{info}"""
+    cur = (getattr(C.AV.seen, "data", {}) or {}).get(key, {}).get("value") or {}
+    has_data = bool(cur.get("installed") or cur.get("languages"))
+    return C.AV.seen.get(key, lambda p=p, info=info: C.PROV.machine(p, "GET", f"/info/{info}", timeout=8.0), 60.0 if has_data else EMPTY_VOICES_S)["value"] or {}
 
 async def p_speech(c) -> str:
     """How the open conversation is spoken and heard: whether answers are spoken, sentence by sentence while they are written or once at the end, the voice, its pace, the language listened for, and a voice per language. The speaker button under the conversation mutes this browser without changing any of it."""
@@ -467,13 +470,20 @@ def voice_rows(request) -> list:
         for a in tts:
             if eng := next((e for pre, e in ENGINES if a["name"].startswith(pre)), ""): rows.append({**base, "voice": a["name"].split(":", 1)[1], "id": a["name"], "asset": a["name"], "where": f"""{p.get("name") or p["id"]} - {eng}"""})
         plain = [a for a in tts if not any(a["name"].startswith(pre) for pre, _ in ENGINES)]
-        vl = (C.AV.seen.get(f"""{p["id"]}:info:voice_list""", lambda p=p: C.PROV.machine(p, "GET", "/info/voice_list", timeout=8.0), OFFER_VOICES_S)["value"] or {}) if plain else {}
+        if plain:
+            vkey = f"""{p["id"]}:info:voice_list"""
+            cur_vl = (getattr(C.AV.seen, "data", {}) or {}).get(vkey, {}).get("value") or {}
+            vttl = OFFER_VOICES_S if cur_vl.get("installed") else EMPTY_VOICES_S
+            vl = C.AV.seen.get(vkey, lambda p=p: C.PROV.machine(p, "GET", "/info/voice_list", timeout=8.0), vttl)["value"] or {}
+        else:
+            vl = {}
         if many := next((a for a in plain if a.get("adapter") == vl.get("_program")), None) or next((a for a in plain if "voice_clone_add" not in (a.get("capabilities") or [])), None):   # one program with one model and many voices (Piper, Kokoro): its voices as it lists them, tied to the program that lists them (not a voice-making program's model on the same machine)
             rows += [{**base, "voice": v, "id": v, "asset": many["name"], "where": f"""{p.get("name") or p["id"]} - {many["name"]}"""} for v in vl.get("installed") or []]
     one = {}   # a voice named with different capitals on different machines (Sylus, sylus) is one voice: shown once, under the first spelling met
     return [{**r, "voice": one.setdefault(r["voice"].lower(), r["voice"])} for r in rows]
 
-OFFER_VOICES_S = 600.0   # a machine's voice list is asked again in the background when older than this (a voice made here asks at once)
+OFFER_VOICES_S = 600.0   # a populated voice list is kept 10 min before background refresh
+EMPTY_VOICES_S = 10.0    # an empty voice list (e.g. speech service stopped at boot) retries quickly instead of sticking for 10 min
 
 def voice_pin(user: str, voice: str, pin: dict) -> dict:
     """The voice role's pin for one voice id: the place pinned when it lists that voice; otherwise (Auto, or a pin elsewhere - a voice per language on another machine) the machine and program that list it, answered most recently first; the pin as it is when nothing lists the voice (placement decides, and says what failed). A voice decides its engine and the machines that can speak it."""
@@ -609,6 +619,9 @@ class Speaker:
                     p, b = await _placed(self.face, self.user, "voice", _role_of(self.spec["speak"], "voice"), {**self.pins, "voice": voice_pin(self.user, self._voice_of(lang), (self.pins or {}).get("voice"))})   # spoken where that voice is
                     r = (await C.PROV.run(p, "text_to_speech", {k: v for k, v in {**(b.get("body") or {}), "model": b.get("asset", ""), "text": said, "voice": self._voice_of(lang) or None, "language": lang or None, "length_scale": self.s["length_scale"]}.items() if v not in (None, "")}))["result"] or {}
                     self.audio.append(r["audio_b64"])
+                    vkey = f"""{p["id"]}:info:voice_list"""
+                    if not ((getattr(C.AV.seen, "data", {}) or {}).get(vkey, {}).get("value") or {}).get("installed"):
+                        C.AV.seen.forget(vkey)
                     await self._push({"seq": self.seq, "audio_b64": r["audio_b64"], "format": r.get("format") or "wav", "text": said, "lang": lang, "voice": self._voice_of(lang)})
                 except (ValueError, KeyError, C.PROV.ProviderError) as e:
                     self.failed = self.failed or str(e)
