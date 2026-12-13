@@ -482,8 +482,8 @@ async def _h_prepare(request, payload, imr):
     t, spec, sid = C._talk(user, cid), C._conv_spec(face), f"""cv-warm-{C._elid(cid)}"""
     is_stream = C.COLLAB.is_stream(t["id"])
     ins0 = C._turn_inputs(spec, t, user, think=False)
-    dm_method0 = str(ins0.get("decision_method") or "auto").strip().lower()
-    use_decide = is_stream and dm_method0 in ("auto", "model")
+    dm_method0 = str(ins0.get("decision_method") or "triggers").strip().lower()
+    use_decide = is_stream and dm_method0 == "model"
     s1_lbl = "1/3 loading main + decision models ..." if use_decide else "1/2 loading main model ..."
     PREPARE_JOBS[cid] = {"running": True, "stage": s1_lbl, "started": time.time(), "result": "", "ok": True}
 
@@ -545,10 +545,11 @@ async def _h_prepare(request, payload, imr):
         raise RuntimeError(f"{label} failed after active recovery retry on {pn}")
 
     async def _warm_decide(ins: dict) -> str:
-        dm_method = str(ins.get("decision_method") or "auto").strip().lower()
-        if dm_method not in ("auto", "model"):
-            LIVE_RESIDENCY.setdefault(cid, {})["decide"] = "decide: script"
-            return "; router: script only"
+        dm_method = str(ins.get("decision_method") or "triggers").strip().lower()
+        if dm_method != "model":
+            lbl_r = "live Slot 1 triggers" if dm_method in ("", "triggers", "auto") else f"router: {dm_method}"
+            LIVE_RESIDENCY.setdefault(cid, {})["decide"] = lbl_r
+            return f"; {lbl_r}"
         try:
             dm_str = str(ins.get("decision_model") or "").strip()
             dp, dasset = None, ""
@@ -1092,7 +1093,13 @@ async def p_collab_bottom(c) -> str:
     for de in d_entries:
         probs_s = f" | probs={json.dumps(de['probabilities'])}" if de.get("probabilities") else ""
         err_s = f" | err={de['error']}" if de.get("error") else ""
-        q_s = f"Q: {de['instructions']} | Choices: {list((de.get('choices') or {}).keys())}" if de.get("instructions") else "deterministic fast-path / override"
+        if de.get("triggers"):
+            t_items = [f"{x.get('kind')}:{x.get('scope') or x.get('rid') or x.get('target') or 'ok'}" + (f" ({x['build_ms']}ms+{x['cont_ms']}ms)" if x.get("cont_ms") is not None else "") for x in de["triggers"]]
+            q_s = "Inline triggers fired: " + ", ".join(t_items)
+        elif de.get("mode") == "triggers":
+            q_s = "live Slot 1 inline triggers (no trigger emitted -> direct chat)"
+        else:
+            q_s = f"Q: {de['instructions']} | Choices: {list((de.get('choices') or {}).keys())}" if de.get("instructions") else "deterministic fast-path / override"
         time_parts = [x for x in (
             f'place={de["bind_ms"]}ms' if de.get("bind_ms") is not None else "",
             f'wait={de["wait_ms"]}ms' if de.get("wait_ms") is not None else "",

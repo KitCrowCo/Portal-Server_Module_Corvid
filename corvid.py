@@ -1103,7 +1103,10 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, rout
     _talk_save(user, {**t, "pending": rid, "changed": time.time()})
     state, r, mid = await AV.director.wait(rid), AV.director.runs[rid], uuid.uuid4().hex[:8]
     acts = [{"icon": "&#x2699;", "title": "The run behind this", "vals": {"type": "corvid_run_view", "id": rid, "lvl": 1, "branch": IM.branch_id}}, {"icon": "&#x21BA;", "title": "Answer again", "vals": {"type": "corvid_msg_retry", "id": mid, "lvl": 1, "branch": IM.branch_id}}, *([{"icon": "&#x1F4C4;", "title": "Save as a Word file", "vals": {"type": "corvid_msg_docx", "id": mid, "lvl": 1, "branch": IM.branch_id}}] if _office() else [])]
-    out = _msg("assistant", MEDIA.plain(_shown(r.data.get(spec.get("answer", "text")))), persona_name=face.get("name") or face["id"], thinking=_shown(r.data.get(spec.get("thinking", ""))), model=(next(iter((r.meta.get("bound") or {}).values()), {}) or {}).get("asset", ""), actions=acts) if state == "done" else _msg("system", f"""No answer: the run is {state}. {r.meta.get("error", "")}""", actions=acts[:1] + _short_of_memory(r, cid))
+    ans_raw = r.data.get("final_text") if (r.data.get("final_text") is not None and str(r.data.get("final_text")).strip()) else r.data.get(spec.get("answer", "text"))
+    trigs_fired = r.data.get("triggers") if isinstance(r.data.get("triggers"), list) else []
+    trig_badge = ", ".join((f"state({x.get('scope', 'all')})" if x.get("kind") == "state" else str(x.get("kind") or "")) for x in trigs_fired if x.get("kind"))
+    out = _msg("assistant", MEDIA.plain(_shown(ans_raw)), persona_name=face.get("name") or face["id"], thinking=_shown(r.data.get(spec.get("thinking", ""))), model=(next(iter((r.meta.get("bound") or {}).values()), {}) or {}).get("asset", ""), **({"badge": f"triggers: {trig_badge}"} if trig_badge else {}), actions=acts) if state == "done" else _msg("system", f"""No answer: the run is {state}. {r.meta.get("error", "")}""", actions=acts[:1] + _short_of_memory(r, cid))
     t = _talk(user, cid)
     if isinstance(r.data.get("route"), dict):
         rt_d = r.data["route"]
@@ -1119,13 +1122,18 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, rout
                         break
         except Exception:
             pass
+        if trigs_fired:
+            dec_lbl = "Trigger: " + ", ".join((f"state({x.get('scope', 'all')})" if x.get("kind") == "state" else str(x.get("kind") or "")) for x in trigs_fired)
+        else:
+            dec_lbl = "Tool Loop" if rt_d.get("needs_task") else ("Reason" if rt_d.get("needs_reasoning") else "Chat")
         dec_rec = {
             **rt_d,
             **kv_u,
+            **({"triggers": trigs_fired} if trigs_fired else {}),
             **({"bind_ms": bind_ms} if bind_ms is not None else {}),
             "total_ms": round((time.perf_counter() - t_turn0) * 1000, 1),
             "at": time.strftime("%H:%M:%S"),
-            "decision": "Tool Loop" if rt_d.get("needs_task") else ("Reason" if rt_d.get("needs_reasoning") else "Chat"),
+            "decision": dec_lbl,
         }
         BESIDE["status_view"].LAST_ROUTE[cid] = dec_rec
         dlog = BESIDE["status_view"].DECISION_LOG.setdefault(cid, [])
@@ -1156,7 +1164,7 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, rout
             _spawn(BESIDE["status_view"].sync_stream_sig(spec, _talk(user, cid), user, n_tokens=kv_toks))
         await push(cm.append_message_html(cid, t["messages"][-1], viewer_name=user) + cm.stream_clear_html(cid) + cm.working_hide_html(cid) + (f"""<div id="cv-run-view" hx-swap-oob="innerHTML">{_run_view(r)}</div>""" if state != "done" else ""))
     _spawn(_push_changed(user, "tessa:tasks", "tessa:status", "approvals", "tessa:day"))
-    if sp and state == "done": _spawn(MEDIA.spoken(user, t, mid, sp, _shown(r.data.get(spec.get("answer", "text")))))
+    if sp and state == "done": _spawn(MEDIA.spoken(user, t, mid, sp, _shown(ans_raw)))
     elif sp: sp.cancel()
 
 def _short_of_memory(r, cid: str) -> list:

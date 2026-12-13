@@ -393,8 +393,13 @@ KINDS = {"lang_voices": "json", "while_writing": "checkbox", "identify": "checkb
 _SENT_END = re.compile(r"\n+|(?<=[.!?\u2026])[\"')\]]*[ \t]+|(?<=[\u3002\uff01\uff1f\uff1b])[\u201d\u300d\u300f\uff09]*|(?<=</lang>)")   # a line break; sentence punctuation (plus closing quotes and brackets) followed by a space; Chinese and Japanese sentence ends, which need no space; the end of a language tag
 _LANG = re.compile(r"""<lang\b[^>]*?(?:code\s*=\s*)?["']?([A-Za-z]{2,3}(?:[-_][A-Za-z]{2,4})?)["']?\s*>|</lang\s*>""", re.I)   # <lang code="zh"> (also <lang zh>, <lang="zh">) and </lang>: group 1 is the code of an opening tag
 _LANG_TAIL = re.compile(r"<(?:/?l(?:a(?:n(?:g[^>]*)?)?)?)?$")   # a tag still being written at the end of streamed text
+_TRIG = re.compile(r"""<trigger(?:\s*:\s*[a-z_]+|\s+name\s*=\s*["'][a-z_]+["'])[^>]*?(?:/>|>.*?</trigger(?:\s*:\s*[a-z_]+)?>)""", re.I | re.S)
+_TRIG_TAIL = re.compile(r"<(?:/?t(?:r(?:i(?:g(?:g(?:e(?:r[^<]*)?)?)?)?)?)?)?$", re.I | re.S)
 
-def plain(text: str) -> str: return _LANG_TAIL.sub("", _LANG.sub("", text))   # an answer as shown: its language tags left out (they only choose voices)
+def plain(text: str) -> str:
+    """An answer as shown: strips language tags and internal `<trigger:...>` commands (including partial streaming tags)."""
+    s = _TRIG_TAIL.sub("", _TRIG.sub("", str(text or "")))
+    return _LANG_TAIL.sub("", _LANG.sub("", s)).strip()
 
 def speech(spec: dict, t: dict) -> dict:
     """How this conversation is spoken and heard: the defaults, the face's own ("speech" in its conversation panel), the identity's own voice (who it is: "voice", and "lang_voices" when it has a voice per language), then the conversation's (a voice chosen there is a voice it puts on, not its own). Which machine speaks is not part of any of these: that is the voice pin (where)."""
@@ -597,7 +602,8 @@ class Speaker:
     async def _push(self, detail: dict): await C.ENV["push_to_client"](self.user, {"t": "trigger", "event": "cm-voice-audio", "detail": {"sid": self.cid, "turn": self.turn, **detail}})
 
     def _runs(self, text: str) -> list:
-        """A piece as (text, language) runs: the language tags it opens and closes (carried over to the next piece while open), else the language of its writing system."""
+        """A piece as (text, language) runs: strips internal trigger tags first, then splits by language tags."""
+        text = _TRIG_TAIL.sub("", _TRIG.sub("", str(text or "")))
         out, at = [], 0
         for m in _LANG.finditer(text):
             out.append((text[at:m.start()], self.tag))
