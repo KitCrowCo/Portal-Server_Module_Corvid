@@ -113,11 +113,11 @@ async def _monitored_call(p: dict, coro, label: str, expected_s: float = 30.0, i
                         ls = await C.PROV.machine(p, "GET", "/api/llama/slots", timeout=5.0)
                         gpu_g = float(ls.get("gpu_used_gb") or 0.0)
                         rss_g = float(ls.get("rss_gb") or 0.0)
-                        if is_load:
-                            if ls.get("status") == "starting" and ls.get("alive"):
-                                actively_alive = True
-                                cur_sig = ("loading", round(gpu_g, 1), round(rss_g, 1))
-                                prog = f" | loading (GPU {gpu_g:.1f}GB, RSS {rss_g:.1f}GB)"
+                        in_loading = is_load or (act_j and act_j.get("phase") == "loading") or (ls.get("status") == "starting")
+                        if in_loading and ls.get("alive") and el < hard_cap_s:
+                            actively_alive = True
+                            cur_sig = ("loading", round(gpu_g, 1), round(rss_g, 1))
+                            prog = f" | loading (GPU {gpu_g:.1f}GB, RSS {rss_g:.1f}GB)"
                         elif ls.get("processing", 0) > 0:
                             # llama-server confirms at least one slot is actively prefilling/decoding!
                             if act_j and act_j.get("phase") == "reading" and el < hard_cap_s:
@@ -131,9 +131,9 @@ async def _monitored_call(p: dict, coro, label: str, expected_s: float = 30.0, i
                         # Older Magpie without /api/llama/slots: fall back to /control/status GPU+RSS
                         cs = await C.PROV.machine(p, "GET", "/control/status", timeout=5.0)
                         gpu_g = float((cs.get("memory") or {}).get("gpu_used_gb") or 0.0)
-                        if is_load:
+                        if is_load or (act_j and act_j.get("phase") == "loading"):
                             cur_sig = ("loading", round(gpu_g, 1))
-                            if any(s.get("status") == "starting" for s in (cs.get("services") or [])):
+                            if el < hard_cap_s and (any(s.get("status") == "starting" for s in (cs.get("services") or [])) or (act_j and act_j.get("phase") == "loading")):
                                 actively_alive = True
                         elif act_j and act_j.get("phase") == "reading" and el < hard_cap_s:
                             actively_alive = True

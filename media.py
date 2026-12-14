@@ -37,18 +37,20 @@ async def thumb_file(request: Request, space: str, path: str):
 
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 PICTURE_PX = 1600   # the longest side a picture is sent at: enough for a whiteboard's handwriting, small enough for a vision model's context
-FILE_CHARS = 30000   # of one attached file's text, at most, given to the model
+FILE_CHARS = 0      # 0 = unconstrained (warn on large chat attachments instead of truncating or blocking)
+FILE_WARN_CHARS = 6000          # soft advisory threshold (~1.5K tokens): warn that large files add Slot 1 read time and fit better in Center Temp Pool
+FILE_WARN_BYTES = 2 * 1024 * 1024   # soft advisory threshold for large binary/image uploads
 
 def _files_dir(user: str, cid: str) -> Path: return C._talk_dir(user) / "files" / Path(cid).name
 def _url(cid: str, name: str, small: bool = False) -> str: return f"""{C._P}/talkfile/{quote(cid)}/{quote(name)}{"?small=1" if small else ""}"""
 def _free(d: Path, name: str) -> str: return next(n for n in (name, *(f"{Path(name).stem}-{i}{Path(name).suffix}" for i in range(2, 10000))) if not (d / n).exists())
 
 def attach_html(cid: str) -> str:
-    """The footer's attach button (on a phone it offers the camera too) and the chips of what is picked; the chips sit inside the chat form, so Send carries their names."""
-    return f"""<label class="cm-qbtn" title="Attach pictures or files">&#x1F4CE;<input type="file" name="files" multiple hidden hx-post="{C._P}/attach" hx-encoding="multipart/form-data" hx-trigger="change" hx-include="this" hx-vals='{{"cid": "{C._esc(cid)}"}}' hx-target="#cm-att-{cid}" hx-swap="beforeend" hx-on::after-request="this.value=''"></label><span id="cm-att-{cid}" class="row" style="flex-wrap:wrap"></span>"""
+    """The footer's attach button (best for quick/small files or pictures; large files warn and suggest Center Temp Pool without blocking)."""
+    return f"""<label class="cm-qbtn" title="Attach quick/small files or pictures (for large files, use Center Temp Pool)">&#x1F4CE;<input type="file" name="files" multiple hidden hx-post="{C._P}/attach" hx-encoding="multipart/form-data" hx-trigger="change" hx-include="this" hx-vals='{{"cid": "{C._esc(cid)}"}}' hx-target="#cm-att-{cid}" hx-swap="beforeend" hx-on::after-request="this.value=''"></label><span id="cm-att-{cid}" class="row" style="flex-wrap:wrap"></span>"""
 
 async def attach(request: Request):
-    """Files picked in a conversation's footer, kept with it; answers a chip for each, holding the name Send carries."""
+    """Files picked in a conversation's footer, kept with it; answers a chip for each, holding the name Send carries. Warns (never constrains) on large files."""
     form, user = await request.form(), C._user(request)
     cid = str(form["cid"])
     C._talk(user, cid)   # only into a conversation of this person's
@@ -56,8 +58,21 @@ async def attach(request: Request):
     d.mkdir(parents=True, exist_ok=True)
     for up in form.getlist("files"):
         name = _free(d, re.sub(r"[^\w.\- ]", "_", Path(up.filename or "file").name)[:120].strip() or "file")
-        (d / name).write_bytes(await up.read())
-        out += f"""<span class="chip">{"&#x1F5BC;" if Path(name).suffix.lower() in IMAGE_EXT else "&#x1F4C4;"} {C._esc(name)}<input type="hidden" name="att" value="{C._esc(name)}"><button type="button" class="cm-act" onclick="this.parentNode.remove()" title="Leave it out of this message">&#x2715;</button></span>"""
+        raw = await up.read()
+        fp = d / name
+        fp.write_bytes(raw)
+        is_img = Path(name).suffix.lower() in IMAGE_EXT
+        warn_html = ""
+        if is_img:
+            if len(raw) > FILE_WARN_BYTES:
+                mb = len(raw) / (1024 * 1024)
+                warn_html = f""" <span class="cv-mid" title="Large image ({mb:.1f} MB): downscaled for vision; consider Center Temp Pool for multi-image sets">&#x26A0; {mb:.1f}MB</span>"""
+        else:
+            t_len = len(_text_of(fp))
+            if t_len > FILE_WARN_CHARS:
+                tok_k = t_len / 4000.0
+                warn_html = f""" <span class="cv-mid" title="Large for live chat (~{tok_k:.1f}K tok adds Slot 1 read time). Still allowed - or drop it in Center Temp Pool for Slot 2+ background reading.">&#x26A0; ~{tok_k:.1f}K tok (large; consider Center Temp Pool)</span>"""
+        out += f"""<span class="chip">{"&#x1F5BC;" if is_img else "&#x1F4C4;"} {C._esc(name)}{warn_html}<input type="hidden" name="att" value="{C._esc(name)}"><button type="button" class="cm-act" onclick="this.parentNode.remove()" title="Leave it out of this message">&#x2715;</button></span>"""
     return C.HTMLResponse(out)
 
 async def talk_file(request: Request, cid: str, name: str, small: bool = False):
@@ -95,7 +110,7 @@ def _text_of(f: Path) -> str:
 def for_model(user: str, cid: str, m: dict) -> str:
     """A message as the model that answers reads it: who said it when the voice was told apart ("(Name): ", "(Name?): " when only likely, "(another voice): "), its words, the text of its attached files (each up to FILE_CHARS), and what was read in its pictures."""
     d, parts = _files_dir(user, cid), [("(said to others in the room, not to you) " if m.get("aside") else "") + (f"""({m["speaker"]["said"]}): """ if m.get("speaker") else "") + str(m.get("content") or "")]
-    parts += [f"""[Attached file {f["name"]}:]\n{_text_of(d / f["name"])[:FILE_CHARS]}""" for f in m.get("files") or [] if not f.get("image")]
+    parts += [f"""[Attached file {f["name"]}:]\n{(_text_of(d / f["name"])[:FILE_CHARS] if FILE_CHARS else _text_of(d / f["name"]))}""" for f in m.get("files") or [] if not f.get("image")]
     if m.get("seen"): parts.append(m["seen"])
     return "\n\n".join(x for x in parts if x)
 
@@ -569,6 +584,24 @@ def _script_lang(text: str) -> str:
     cjk, kana, hangul = (len(re.findall(r, text)) for r in (r"[\u4e00-\u9fff]", r"[\u3040-\u30ff]", r"[\uac00-\ud7af\u1100-\u11ff]"))
     return "ko" if hangul * 2 >= letters else ("ja" if kana else "zh") if (cjk + kana) * 2 >= letters else ""
 
+def _pad_wav_lead(b64: str, lead_ms: int = 280) -> str:
+    """Prepends silent PCM lead-in to a WAV recording so waking the browser/OS/Bluetooth audio sink never clips the first syllable."""
+    if not b64 or lead_ms <= 0: return b64
+    try:
+        raw = base64.b64decode(b64.split(",", 1)[-1])
+        with wave.open(io.BytesIO(raw), "rb") as r:
+            params = r.getparams()
+            frames = r.readframes(r.getnframes())
+        pad_frames = int(params.framerate * lead_ms / 1000)
+        silence = b"\x00" * (pad_frames * params.nchannels * params.sampwidth)
+        out = io.BytesIO()
+        with wave.open(out, "wb") as w:
+            w.setparams(params)
+            w.writeframes(silence + frames)
+        return base64.b64encode(out.getvalue()).decode()
+    except Exception:
+        return b64
+
 def _join_wavs(segments: list) -> str:
     """WAV recordings (base64) joined into one, for playing an answer again; one whose format differs from the first is left out."""
     out, first = io.BytesIO(), None
@@ -628,11 +661,14 @@ class Speaker:
                 try:
                     p, b = await _placed(self.face, self.user, "voice", _role_of(self.spec["speak"], "voice"), {**self.pins, "voice": voice_pin(self.user, self._voice_of(lang), (self.pins or {}).get("voice"))})   # spoken where that voice is
                     r = (await C.PROV.run(p, "text_to_speech", {k: v for k, v in {**(b.get("body") or {}), "model": b.get("asset", ""), "text": said, "voice": self._voice_of(lang) or None, "language": lang or None, "length_scale": self.s["length_scale"]}.items() if v not in (None, "")}))["result"] or {}
-                    self.audio.append(r["audio_b64"])
+                    fmt = (r.get("format") or "wav").lower()
+                    raw_b64 = r["audio_b64"]
+                    play_b64 = _pad_wav_lead(raw_b64, 280 if self.seq == 0 else 60) if fmt == "wav" else raw_b64
+                    self.audio.append(raw_b64)
                     vkey = f"""{p["id"]}:info:voice_list"""
                     if not ((getattr(C.AV.seen, "data", {}) or {}).get(vkey, {}).get("value") or {}).get("installed"):
                         C.AV.seen.forget(vkey)
-                    await self._push({"seq": self.seq, "audio_b64": r["audio_b64"], "format": r.get("format") or "wav", "text": said, "lang": lang, "voice": self._voice_of(lang)})
+                    await self._push({"seq": self.seq, "audio_b64": play_b64, "format": fmt, "text": said, "lang": lang, "voice": self._voice_of(lang)})
                 except (ValueError, KeyError, C.PROV.ProviderError) as e:
                     self.failed = self.failed or str(e)
                     await self._push({"seq": self.seq, "audio_b64": "", "text": said, "lang": lang, "voice": self._voice_of(lang), "error": str(e)})

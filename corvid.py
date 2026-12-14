@@ -924,9 +924,14 @@ async def _h_say(request, payload, imr):
         return imr
     t_tags = await COLLAB.tags(request, t)
     csig, cnote = COLLAB.project_state_note(t, user, t_tags.get("project", ""), ptab=t_tags.get("ptab", "")) if COLLAB.is_stream(cid) else ("", "")
-    # Anything sent into Stream 1 stays visible in chat (no invisible text inserted behind the scenes!)
-    shown_content = f"{content}\n\n{cnote}" if (cnote and content) else (cnote or content)
-    mine = _msg("user", shown_content, user_name=user, **({"files": files} if files else {}), **t_tags, **({"ctx_sig": csig} if csig else {}))
+    # Distinct message boundaries: state updates are their OWN system-badged message BEFORE the user's message (never appended to the user's text!)
+    if cnote:
+        st_m = _msg("user", cnote, user_name="system", badge="state update", **t_tags, **({"ctx_sig": csig} if csig else {}))
+        t["messages"].append(st_m)
+        _talk_save(user, {**t, "changed": time.time()})
+        if len(t["messages"]) > 1:
+            imr.raw(cm.append_message_html(cid, st_m, viewer_name=user))
+    mine = _msg("user", content, user_name=user, **({"files": files} if files else {}), **t_tags, **({"ctx_sig": csig} if (csig and not cnote) else {}))
     ov_once = str(t.get("next_route_override") or "")
     if ov_once:
         t["next_route_override"] = ""
@@ -1406,13 +1411,15 @@ async def _region_inner(request, state: dict, region: str, msg: str = "") -> str
         top = f"""<div class="row" style="flex-wrap:wrap;gap:.25rem">{mob_bar}{_dim(_esc(face.get("about", "")))}<span class="grow"></span>{help_}<button type="button" class="ui-btn cv-small" onpointerdown="cvChanged(['*'])">&#x21BB;</button></div><div id="cv-msg">{msg}</div><div id="cv-modal"></div><div id="cv-sig" style="display:none"></div>"""
     elif region == "left":
         left_lbl = "Projects & Scope" if is_collab else ((specs[0].get("title") or "Sidebar") if specs else "Sidebar")
-        top = f"""<div class="row" style="padding:.15rem .25rem .3rem;border-bottom:var(--border-thick) solid var(--border);margin-bottom:.3rem;gap:.25rem;align-items:center"><b style="font-size:.82rem">{_esc(left_lbl)}</b><span class="grow"></span><button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-leftbar')" title="Hide projects / left toolbar">&#x2715;</button></div>"""
+        top = f"""<div class="row" style="gap:.25rem;align-items:center"><b style="font-size:.82rem">{_esc(left_lbl)}</b><span class="grow"></span><button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-leftbar')" title="Hide projects / left toolbar">&#x2715;</button></div>"""
     elif region == "right":
         right_lbl = (specs[0].get("title") or "Details") if specs else "Details"
-        top = f"""<div class="row" style="padding:.15rem .25rem .3rem;border-bottom:var(--border-thick) solid var(--border);margin-bottom:.3rem;gap:.25rem;align-items:center"><b style="font-size:.82rem">{_esc(right_lbl)}</b><span class="grow"></span><button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-rightbar')" title="Hide right toolbar">&#x2715;</button></div>"""
+        top = f"""<div class="row" style="gap:.25rem;align-items:center"><b style="font-size:.82rem">{_esc(right_lbl)}</b><span class="grow"></span><button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-rightbar')" title="Hide right toolbar">&#x2715;</button></div>"""
     else:
         top = ""
     view_here = region == lay.get("run_view", "right")
+    if region in ("left", "right") and top:
+        return f"""<div class="cv-bar-frame"><div class="cv-bar-top">{top}</div><div class="scroll-pane cv cv-bar-body">{body}{"<div id='cv-run-view'></div>" if view_here else ""}</div></div>"""
     return f"""<div class="scroll-pane cv">{top}{"<div id='cv-run-view'></div>" if view_here and region == "main" else ""}{body}{"<div id='cv-run-view'></div>" if view_here and region != "main" else ""}</div>"""
 
 async def _region(request, state: dict, region: str, msg: str = "") -> str:
@@ -1497,6 +1504,12 @@ async def upload(request: Request):
 async def attach(request: Request): return await MEDIA.attach(request)
 @router.get("/talkfile/{cid}/{name}")
 async def talk_file(request: Request, cid: str, name: str, small: int = 0): return await MEDIA.talk_file(request, cid, name, bool(small))
+@router.post("/temp_pool/upload", response_class=HTMLResponse)
+async def temp_pool_upload(request: Request): return await COLLAB.temp_pool_upload(request)
+@router.get("/temp_pool/file/{name}")
+async def temp_pool_file(request: Request, name: str): return await COLLAB.temp_pool_file(request, name)
+@router.get("/temp_pool", response_class=HTMLResponse)
+async def temp_pool_get(request: Request, face: str = "tessa"): return await COLLAB.temp_pool_get(request, face)
 @router.get("/media/{space}/{path:path}")
 async def media_file(request: Request, space: str, path: str): return await MEDIA.media_file(request, space, path)
 @router.get("/thumb/{space}/{path:path}")
@@ -1638,9 +1651,9 @@ CSS = """
 .cv-l2-host{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;position:relative}
 #cv-left,#cv-right,#cv-bottom{height:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden}
 #cv-left>.cv,#cv-right>.cv,#cv-bottom>.cv{flex:1;min-height:0;overflow-y:auto}
-#cv-bottom{overflow-y:auto}
-.cv-interaction-frame{height:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden}
-.cv-interaction-top{flex:none;padding:.35rem .45rem;border-bottom:var(--border-thick) solid var(--border);background:var(--bg_panel);z-index:5}
+.cv-bar-frame,.cv-interaction-frame{height:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.cv-bar-top,.cv-interaction-top{flex:none;padding:.35rem .45rem;border-bottom:var(--border-thick) solid var(--border);background:var(--bg_panel);z-index:5}
+.cv-bar-body{flex:1;min-height:0;overflow-y:auto;padding:.35rem .5rem}
 .cv-interaction-chat{flex:1;min-height:0;overflow:hidden;height:auto!important}
 .cv-slots-strip::-webkit-scrollbar{width:.25rem}
 """

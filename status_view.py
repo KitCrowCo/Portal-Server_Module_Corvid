@@ -603,9 +603,30 @@ async def _h_prepare(request, payload, imr):
             pass
         return await _active_warm(p, "chat", asset, {"options": warm_opts}, hold={"by": user}, label=f"Main {asset[:22]}", expected_s=exp_s)
 
+    # Capture current focused project / open center tab while request is live so Prepare can seed an initial distinct state message before warming Stream KV
+    prep_proj, prep_ptab = "", ""
+    if is_stream:
+        try:
+            st_tb = C._tabs(await C.TM._load(request), user)["tabs"].get(face["id"]) or {}
+            prep_proj, prep_ptab = st_tb.get("project", ""), st_tb.get("ptab", "")
+        except Exception:
+            pass
+
     async def both():
         try:
-            ins = C._turn_inputs(spec, t, user, think=False)
+            if is_stream:
+                t_now = C._talk(user, cid)
+                psig, pnote = C.COLLAB.project_state_note(t_now, user, prep_proj, ptab=prep_ptab)
+                if pnote:
+                    st_m = C._msg("user", pnote, user_name="system", badge="prepared state", project=prep_proj, ptab=prep_ptab, ctx_sig=psig)
+                    t_now["messages"].append(st_m)
+                    C._talk_save(user, {**t_now, "changed": time.time()})
+                    try:
+                        await C.WS.send_personal_message(C._cm(t_now["face"]).append_message_html(cid, st_m, viewer_name=user), user)
+                    except Exception:
+                        pass
+            t_cur = C._talk(user, cid)
+            ins = C._turn_inputs(spec, t_cur, user, think=False)
             pins = C._pins(spec, t)
             if is_stream:
                 pl_id = C._pipe(spec, t)
@@ -625,7 +646,7 @@ async def _h_prepare(request, payload, imr):
                 legacy_inter, legacy_core = f"core__{acct}__interactive.bin", f"core__{acct}.bin"
                 kv_note = ""
                 try:
-                    cur_sig, cur_h, st_txt, rec_msgs = _stream_state_sig(spec, t, user)
+                    cur_sig, cur_h, st_txt, rec_msgs = _stream_state_sig(spec, C._talk(user, cid), user)
                     cur_m = str(C.COLLAB.ident_of(t).get("model") or "")
                     inter_txt = st_txt.strip()   # unified messages[0] shared identically by Slot 1 AND cloned Slot 2+ branches!
                     meta_p = _core_kv_meta_path(acct)
@@ -1092,7 +1113,7 @@ async def p_collab_bottom(c) -> str:
 
     today_n = len(C.COLLAB.today(t)) if C.COLLAB.is_stream(cid) else len(t.get("messages") or [])
     clr_today = C._btn(f"Clear today ({today_n})", "tessa_clear_today", "ui-btn cv-small", face=fid, cid=cid, confirm=f"Clear today's {today_n} message(s)?") if today_n > 0 else ""
-    tools_row = f"""<div class="row" style="flex-wrap:wrap;gap:.3rem;margin-bottom:.35rem;padding-bottom:.3rem;border-bottom:1px solid var(--border)">
+    tools_row = f"""<div class="row" style="flex-wrap:wrap;gap:.3rem;align-items:center">
         <b>Collab Bottom Toolbar</b>
         {C._btn("Node Logs (Mobile Copy)", "tessa_logs", "ui-btn cv-small", face=fid, cid=cid, pid=mpid)}
         {clr_today}
@@ -1128,4 +1149,4 @@ async def p_collab_bottom(c) -> str:
             <div class="cv-dim">in: &ldquo;{C._esc(str(de.get('input_preview', ''))[:100])}&rdquo;</div>
         </div>"""
     dec_h = f"""<details id="cv-bot-decide"><summary><b>Decision Node Telemetry ({len(d_entries)})</b></summary>{dec_rows or C._dim("No turns routed yet.")}</details>"""
-    return f"""<div id="cv-collab-bottom" data-tags="tessa:status tessa:tasks" hx-get="{bot_url}" hx-trigger="cv-refresh" hx-swap="outerHTML" style="padding:.35rem .55rem">{tools_row}<div id="cv-run-view"></div><div id="cv-tessa-logs-{C._elid(cid)}"></div>{dec_h}{plog_h}{hist_h}</div>"""
+    return f"""<div id="cv-collab-bottom" class="cv-bar-frame" data-tags="tessa:status tessa:tasks" hx-get="{bot_url}" hx-trigger="cv-refresh" hx-swap="outerHTML"><div class="cv-bar-top">{tools_row}</div><div class="cv-bar-body"><div id="cv-run-view"></div><div id="cv-tessa-logs-{C._elid(cid)}"></div>{dec_h}{plog_h}{hist_h}</div></div>"""
