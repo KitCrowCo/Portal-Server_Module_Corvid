@@ -924,7 +924,9 @@ async def _h_say(request, payload, imr):
         return imr
     t_tags = await COLLAB.tags(request, t)
     csig, cnote = COLLAB.project_state_note(t, user, t_tags.get("project", ""), ptab=t_tags.get("ptab", "")) if COLLAB.is_stream(cid) else ("", "")
-    mine = _msg("user", content, user_name=user, **({"files": files} if files else {}), **t_tags, **({"ctx_sig": csig} if csig else {}), **({"ctx_note": cnote} if cnote else {}))
+    # Anything sent into Stream 1 stays visible in chat (no invisible text inserted behind the scenes!)
+    shown_content = f"{content}\n\n{cnote}" if (cnote and content) else (cnote or content)
+    mine = _msg("user", shown_content, user_name=user, **({"files": files} if files else {}), **t_tags, **({"ctx_sig": csig} if csig else {}))
     ov_once = str(t.get("next_route_override") or "")
     if ov_once:
         t["next_route_override"] = ""
@@ -1070,11 +1072,12 @@ def _recovery_packet(r) -> dict:
     return out
 
 async def _exec_wake_main(user: str, cid: str, summary: str, kind: str = "status"):
-    """Wakes Tessa's main stream (via the debounced/non-overlapping queue) for an executive status update or failure recovery handoff."""
-    _NOTIFY_Q.setdefault((user, cid), []).append({"task": "executive", "label": f"Executive {kind}", "tool": "executive", "state": kind, "priority": 1 if kind == "recovery" else 0, "error": "", "results": {"update": summary}})
+    """Wakes Slot 1 asynchronously (never blocking Slot 1!) for a state block, status ping, or recovery handoff."""
+    lbl = "state block" if kind == "state_block" else f"Executive {kind}"
+    _NOTIFY_Q.setdefault((user, cid), []).append({"task": kind, "label": lbl, "tool": kind, "state": kind, "priority": 1 if kind in ("recovery", "state_block") else 0, "error": "", "results": {"update": summary}, "raw_summary": summary if kind == "state_block" else ""})
     key = (user, cid)
     if (old := _NOTIFY_TIMERS.get(key)) and not old.done(): old.cancel()
-    _NOTIFY_TIMERS[key] = _spawn(_flush_notify(user, cid))
+    _NOTIFY_TIMERS[key] = _spawn(_flush_notify(user, cid, delay_s=0.25 if kind == "state_block" else None))
 
 def _on_run_state(r, state: str):
     """Director state listener: when a background run launched from a stream finishes (or fails/hits context limit), stack its summary + recovery packet and trigger a debounced response."""
@@ -1094,11 +1097,11 @@ def _on_run_state(r, state: str):
     _NOTIFY_TIMERS[key] = _spawn(_flush_notify(user, cid))
     _spawn(_push_changed(user, "tessa:tasks", "tessa:status", "approvals", "runs"))
 
-async def _flush_notify(user: str, cid: str):
-    """Debounces for NOTIFY_DEBOUNCE_S, waits for any active stream turn (unless a higher-priority task interrupts), drains all stacked completions into one update, and starts a response turn."""
+async def _flush_notify(user: str, cid: str, delay_s: float = None):
+    """Debounces for NOTIFY_DEBOUNCE_S (or 0.25s for state blocks), waits for any active stream turn, drains all stacked completions into one visible update, and starts a response turn."""
     key = (user, cid)
     try:
-        await asyncio.sleep(NOTIFY_DEBOUNCE_S)
+        await asyncio.sleep(NOTIFY_DEBOUNCE_S if delay_s is None else delay_s)
         t = _talk(user, cid)
         if _working(t):
             active = AV.director.runs.get(t["pending"])
@@ -1120,9 +1123,14 @@ async def _flush_notify(user: str, cid: str):
             lines.append(head + detail + rec_str)
         has_rec = any(x.get("recovery") or x.get("error") for x in items)
         hint = " A task stopped/failed — you can reuse its recovery_packet (working_notes / proposed files) to tweak the brief or switch to a specialized profile/model and launch a fresh delegate(background=true), or inform the user." if has_rec else ""
-        note_text = f"""[Background task update ({len(items)} event(s)) - respond concisely to the user.{hint}]\n""" + "\n".join(lines)
+        if len(items) == 1 and items[0].get("raw_summary"):
+            note_text = items[0]["raw_summary"]
+            badge_n = "state block"
+        else:
+            note_text = f"""[Background task update ({len(items)} event(s)) - reply concisely if needed, or leave empty if already clear.{hint}]\n""" + "\n".join(lines)
+            badge_n = "branch update"
         t = _talk(user, cid)
-        m = _msg("user", note_text, user_name="system", badge="task update", **COLLAB.answer_tags(t))
+        m = _msg("user", note_text, user_name="system", badge=badge_n, **COLLAB.answer_tags(t))
         await WS.send_personal_message(_take(user, t, m), user)
         _spawn(_turn(user, _talk(user, cid), None, _may_for(user)))
     except asyncio.CancelledError:
@@ -1223,6 +1231,10 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, rout
         BESIDE["status_view"].invalidate_stream_kv(cid, reason=f"turn {state}")
         _talk_save(user, {**t, "pending": "", "changed": time.time()})
         await push(cm.stream_clear_html(cid) + cm.working_hide_html(cid) + _note_oob(err_txt, True) + f"""<div id="cv-run-view" hx-swap-oob="innerHTML">{_run_view(r)}</div>""")
+    elif is_stream and state == "done" and not str(out.get("content") or "").strip():
+        _talk_save(user, {**t, "pending": "", "changed": time.time()})
+        _spawn(BESIDE["status_view"].sync_stream_sig(spec, _talk(user, cid), user))
+        await push(cm.stream_clear_html(cid) + cm.working_hide_html(cid))
     else:
         t["messages"].append({**out, **COLLAB.answer_tags(t), "id": mid})
         _talk_save(user, {**t, "pending": "", "changed": time.time()})

@@ -320,14 +320,19 @@ def _core_system_text(spec: dict, t: dict, user: str) -> str:
     return _arranged_stream_prefix(spec, t, user)[0]
 
 def _stream_warm_opts(b: dict, ins: dict) -> dict:
-    """Single source of truth for stream warm options used by BOTH Prepare and Build / Finalize Core KV so n_stream (slots + kv_pool) always matches."""
+    """Single source of truth for stream warm options used by BOTH Prepare and Build / Finalize Core KV so n_stream (slots + kv_pool) always matches.
+    Passes `portal_plan: True` with exact per-slot `num_ctx` (default 32768) and `q8_0` KV so N2 allocates 3-4 independent slots (0=Exec, 1=Interactive, 2+=Branches) instead of collapsing into 2 giant 61K slots."""
     req_slots = int(ins.get("at_once") or 0) or 4
+    per_ctx = int(ins.get("num_ctx") or 0) or 32768
+    kv_t = str(ins.get("kv_type") or "").strip().lower() or "q8_0"
     base_o = b.get("body", {}).get("options") or {}
     return {
         **base_o,
+        "portal_plan": True,
         "min_slots": req_slots,
         "parallel": max(req_slots, int(base_o.get("parallel") or 1)),
-        **({"num_ctx": int(ins["num_ctx"])} if ins.get("num_ctx") else {}),
+        "num_ctx": per_ctx,
+        "kv_cache_type": kv_t,
         **({"kv_pool": str(ins["kv_pool"])} if ins.get("kv_pool") else {}),
     }
 
@@ -775,6 +780,14 @@ async def _h_finalize(request, payload, imr):
             p, asset = C.AV.lib.get("provider", b["provider"]), b["asset"]
             CORE_KV_JOBS[acct]["stage"] = f"""1/3 loading {asset} on {p.get("name") or p["id"]} ..."""
             await C._push_changed(user, "tessa:core_kv")
+            # Clear any stale crash caps on this model before Core KV build so old crashes don't over-police memory
+            try:
+                ld = await C.PROV.machine(p, "GET", "/api/optimizer/learned", timeout=6.0)
+                ml = (ld.get("learned") or {}).get(asset) or {}
+                if any(k in ml for k in ("bad_gpu_gb", "bad_ram_gb", "boot_faults")):
+                    await C.PROV.machine(p, "POST", f"/api/optimizer/forget?model={C.quote(asset)}", {}, timeout=6.0)
+            except Exception:
+                pass
             ins = C._turn_inputs(spec, t, user, think=False)
             warm_opts = _stream_warm_opts(b, ins)
             await C.PROV.warm(p, "chat", asset, {"options": warm_opts}, hold=None)

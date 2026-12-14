@@ -4,7 +4,7 @@ Zero duplicate calculations and zero device-kind ordering:
 - Route mapping & failover ranking live in `Aviary/resources.py` (`map_portal_routes`) + `Aviary/providers.py` (`ROUTES` ordered failover).
 - Operating Envelope mapping lives in `Aviary/fit.py` (`envelope_for`), deriving limits directly from live `GET /node` + empirical `resources.db` measurements.
 - Live calibration sweeps feed measured speeds/memory directly back into `resources.db` (`record_runtime_observation`) so placement, fit, and Asio stay unified.
-- Runs an integrated Combined "All Together" Proof (Slot 2 agentic tools + Slot 0 executive clock + Decide model + Slot 1 warm Core KV interactive reply concurrently) with live Magpie `/jobs` monitoring (no arbitrary timeouts)."""
+- Runs an integrated Combined "All Together" Proof (Slot 2 agentic tools + Slot 0 executive clock + Slot 1 warm Core KV interactive reply concurrently) with live Magpie `/jobs` monitoring (no arbitrary timeouts)."""
 import json, time, uuid, asyncio
 from pathlib import Path
 
@@ -73,7 +73,6 @@ def _default_cfg() -> dict:
     return {
         "identity": cur.get("identity") or ("primary" if C.AV.lib.has("identity", "primary") else ""),
         "main": cur.get("main") if "main" in cur else str(ident.get("model") or ""),
-        "decide": cur.get("decide") or "",
         "min_ctx": int(cur.get("min_ctx") or 32768),
         "min_streams": int(cur.get("min_streams") or 3),
         "objective": cur.get("objective") or "balanced",
@@ -293,19 +292,7 @@ async def _execute_all(user: str, cfg: dict, mode: str):
             wb = round(time.perf_counter() - tb, 2)
             b_meas[f"B={b_n}"] = {"wall_s": wb, "agg_tps": round(sum(x[0] for x in outs) / max(wb, 0.01), 1), "min_stream_tps": min((x[1] for x in outs if x[1]), default=0.0)}
 
-        dp, dasset = await _resolve_decide(cfg, user)
-        dec_g = {"configured": False, "skipped": str(cfg.get("decide") or "").strip().lower() in ("none", "skip", "script", "off")}
-        warmed_same_node_decide = None
-        if dp and dasset:
-            touched_ps.append(dp)
-            same_node = (dp["id"] == p["id"])
-            if same_node: warmed_same_node_decide = dp
-            await _monitored_call(dp, C.PROV.warm(dp, "decide", dasset, {"_warm_role": "decide", "options": {"num_ctx": 4096, "parallel": 1, "keep": not same_node}}, hold=None), f"Warming decide {dasset}", expected_s=45.0, is_load=True)
-            ts = time.perf_counter()
-            dr = await C.PROV.run(dp, "decide", {"model": dasset, "instructions": "Route message.", "state": "create a new Muninn project", "input": "create a new Muninn project", "choices": {"chat": "Casual chat", "task": "Needs tools or projects", "reason": "Deep reasoning"}})
-            dms = round((time.perf_counter() - ts) * 1000, 1)
-            dsvcs = (await C.PROV.machine(dp, "GET", "/services", timeout=8.0)).get("services") or []
-            dec_g = {"configured": True, "provider": dp.get("name") or dp["id"], "asset": dasset, "ms": dms, "mode": (dr.get("result") or {}).get("mode"), "resident": any(s.get("name") == "llama:decide" and s.get("status") == "up" for s in dsvcs)}
+        dec_g = {"configured": False, "mode": "inline_triggers"}
 
         ex_b = {"model": asset, "messages": [{"role": "system", "content": "Slot 0 executive clock. Reply with {\"action\":\"idle\"}."}, {"role": "user", "content": "Clock: 12:00:00 | Active: 0"}], "think": False, "options": {"id_slot": 0, "cache_prompt": True, "num_predict": 20, "temperature": 0, "reasoning_budget": 0}}
         await C.PROV.run(p, "chat", ex_b)
@@ -374,7 +361,7 @@ async def _execute_all(user: str, cfg: dict, mode: str):
 
         if mode == "quick": return
 
-        STATE["current"] = "Phase 5/5: Running Combined 'All Together' Proof (Slot 2 Tools + Slot 0 Clock + Decide + Slot 1 Warm Chat) ..."
+        STATE["current"] = "Phase 5/5: Running Combined 'All Together' Proof (Slot 2 Tools + Slot 0 Clock + Slot 1 Warm Chat) ..."
         await C.PROV.machine(p, "POST", "/api/cache/restore", body={"slot": 1, "model": asset, "filename": kv_fn}, timeout=25.0)
         branch_plan = {
             "id": "asio_together_branch", "name": "Asio Together: Slot 2 Tool Branch",
@@ -396,16 +383,11 @@ async def _execute_all(user: str, cfg: dict, mode: str):
         try:
             await asyncio.sleep(0.35)
             async def _slot1_interactive():
-                td0 = time.perf_counter()
-                dec_ms_live = 0.0
-                if dp and dasset:
-                    await C.PROV.run(dp, "decide", {"model": dasset, "instructions": "Route.", "state": "hi quick check", "input": "hi quick check", "choices": {"chat": "chat", "task": "task"}})
-                    dec_ms_live = round((time.perf_counter() - td0) * 1000, 1)
                 ts1 = time.perf_counter()
                 rs1 = await C.PROV.run(p, "chat", {"model": asset, "messages": [{"role": "system", "content": sys_probe}, {"role": "user", "content": "Quick check while Slot 2 works: reply in 1 short sentence."}], "think": False, "options": {"id_slot": 1, "cache_prompt": True, "num_predict": 30, "temperature": 0, "reasoning_budget": 0}})
                 s1_end = time.perf_counter()
                 u_s1 = rs1.get("usage") or {}
-                return {"decide_ms": dec_ms_live, "wall_s": round(s1_end - ts1, 2), "end_t": s1_end, "cache_n": int(u_s1.get("cache_n") or 0), "prompt_n": int(u_s1.get("prompt_n") or 0), "decode_tps": round(u_s1["gen_n"] / (u_s1["gen_ms"] / 1000.0), 1) if u_s1.get("gen_n") and u_s1.get("gen_ms") else 0.0}
+                return {"wall_s": round(s1_end - ts1, 2), "end_t": s1_end, "cache_n": int(u_s1.get("cache_n") or 0), "prompt_n": int(u_s1.get("prompt_n") or 0), "decode_tps": round(u_s1["gen_n"] / (u_s1["gen_ms"] / 1000.0), 1) if u_s1.get("gen_n") and u_s1.get("gen_ms") else 0.0}
             async def _slot0_tick():
                 ts0 = time.perf_counter()
                 await C.PROV.run(p, "chat", ex_b)
@@ -413,7 +395,7 @@ async def _execute_all(user: str, cfg: dict, mode: str):
             async def _wait_branch():
                 return await C.AV.director.wait(br_rid), time.perf_counter()
 
-            s1_res, s0_s, (br_st, br_end) = await _monitored_call(p, asyncio.gather(_slot1_interactive(), _slot0_tick(), _wait_branch()), "Combined Slot 0+1+2 + Decide", expected_s=120.0)
+            s1_res, s0_s, (br_st, br_end) = await _monitored_call(p, asyncio.gather(_slot1_interactive(), _slot0_tick(), _wait_branch()), "Combined Slot 0+1+2", expected_s=120.0)
             br_r = C.AV.director.runs[br_rid]
             br_calls = [c.get("name") for c in (br_r.data.get("calls") or []) if isinstance(c, dict)]
             br_ok = (br_st == "done" and "read_block" in br_calls and "TOGETHER_PASS_99" in str(br_r.data.get("text") or ""))
@@ -455,9 +437,6 @@ async def _execute_all(user: str, cfg: dict, mode: str):
                     await C.PROV.machine(tp, "POST", "/control/kill", {"scope": "requests"}, timeout=6.0)
                     await asyncio.sleep(0.8)
             except Exception: pass
-        if (wdp := locals().get("warmed_same_node_decide")):
-            try: await C.PROV.machine(wdp, "POST", "/services/llama:decide/stop", {}, timeout=10.0)
-            except Exception: pass
             try: await C.PROV.machine(tp, "POST", "/warm/let_go", body={}, timeout=4.0)
             except Exception: pass
         STATE["running"] = False
@@ -488,7 +467,7 @@ def _md_report() -> str:
             f"- **Loaded:** {g.get('slots')} slots ({g.get('kv_pool')}), `{g.get('ctx_tot', 0):,}` total ctx, kv=`{g.get('kv')}`, **`ngl={g.get('ngl')}/{g.get('layers')}`** (load `{g.get('load_s')}s`)",
             f"- **B=1:** prefill `{g.get('prefill_tps')} t/s`, decode `{g.get('decode_b1')} t/s`, warm append `{g.get('warm_append_s')}s` (cached `{g.get('warm_cache_n')}`)",
             f"- **Core KV:** save `{g.get('kv_finalize_s')}s` (`{g.get('kv_method')}`, `{g.get('kv_tokens')}` tok) -> restore `{g.get('kv_restore_ms')}ms` -> `'hi'` `{g.get('hi_s')}s` (cached `{g.get('hi_cache_n')}`, read `{g.get('hi_read_n')}`) | clone `{g.get('clone_ms')}ms`",
-            f"- **Batching:** `{g.get('batching')}` | **Decide:** `{g.get('decide')}` | **Slot 0 Min Tick Gauge:** `{g.get('exec_min_s')}s`",
+            f"- **Batching:** `{g.get('batching')}` | **Routing:** `live Slot 1 inline triggers (0ms ingress)` | **Slot 0 Min Tick Gauge:** `{g.get('exec_min_s')}s`",
         ]
         if g.get("ngl_diag"): lines.append(f"- **GPU DIAG:** {g['ngl_diag']}")
     if tog:
@@ -496,7 +475,7 @@ def _md_report() -> str:
         lines += [
             "", "## 4. Combined 'All Together' Concurrent Proof",
             f"- **Result:** `{'PASS' if tog.get('ok') else 'OBSTACLE'}` (total `{tog.get('total_s')}s`, Slot 1 finished before Slot 2: `{tog.get('slot1_finished_first')}`)",
-            f"- **Slot 1:** decide `{s1.get('decide_ms')}ms` + reply `{s1.get('wall_s')}s` (cached `{s1.get('cache_n')}`, read `{s1.get('prompt_n')}`, decode `{s1.get('decode_tps')} t/s`)",
+            f"- **Slot 1:** reply `{s1.get('wall_s')}s` (cached `{s1.get('cache_n')}`, read `{s1.get('prompt_n')}`, decode `{s1.get('decode_tps')} t/s`)",
             f"- **Slot 0:** `{tog.get('slot0_s')}s` | **Slot 2 Tools:** `{s2.get('state')}` in `{s2.get('wall_s')}s`, calls=`{s2.get('calls')}`, verified=`{s2.get('verified')}`",
         ]
         if tog.get("culprit"): lines.append(f"- **Culprit:** {tog['culprit']}")
@@ -506,7 +485,6 @@ async def p_verify(c) -> str:
     cfg, running, fid = _default_cfg(), bool(STATE.get("running")), c.face["id"]
     poll = C.BESIDE["status_view"]._again(c, 2) if running and c.key else ""
     chats = [("", "(Identity model)")] + _models_with("chat")
-    decs = [("", "(Auto-discover decide model)"), ("none", "Skip / Script-only (no decide model)")] + _models_with("decide")
     idents = [("", "(none)")] + [(i["id"], f"{i.get('name') or i['id']} ({i.get('account') or 'default'})") for i in C.AV.lib.list("identity")]
     opt = lambda pairs, cur: "".join(f"""<option value="{C._esc(v)}"{" selected" if str(v) == str(cur) else ""}>{C._esc(lbl)}</option>""" for v, lbl in pairs)
     form_id = "cv-verify-f"
@@ -515,7 +493,6 @@ async def p_verify(c) -> str:
         <div class="row" style="flex-wrap:wrap;gap:.35rem">
             <label class="grow">Entity<select name="identity" class="module-select" style="width:100%">{opt(idents, cfg["identity"])}</select></label>
             <label class="grow">Main model<select name="main" class="module-select" style="width:100%">{opt(chats, cfg["main"])}</select></label>
-            <label class="grow">Decide model<select name="decide" class="module-select" style="width:100%">{opt(decs, cfg["decide"])}</select></label>
         </div>
         <div class="row" style="flex-wrap:wrap;gap:.45rem;margin-top:.35rem;align-items:center">
             <label>Min Ctx Floor<input type="number" name="min_ctx" value="{cfg["min_ctx"]}" min="8192" step="4096" class="module-select" style="width:7em"></label>
@@ -572,8 +549,7 @@ async def p_verify(c) -> str:
     if g:
         ngl_chip = """<span class="chip cv-bad">ngl=0 (CPU!)</span>""" if g.get("ngl_diag") else f"""<span class="chip cv-ok">ngl={g.get("ngl")}/{g.get("layers") or "?"}</span>"""
         kv_chip = """<span class="chip cv-ok">KV Reuse OK</span>""" if (g.get("hi_cache_n") or 0) > 0 else """<span class="chip cv-bad">KV Reuse Broken</span>"""
-        dec = g.get("decide") or {}
-        dec_s = f"""{dec.get("asset")} on {dec.get("provider")}: {dec.get("ms")}ms ({dec.get("mode")}), resident={dec.get("resident")}""" if dec.get("configured") else "script only"
+        dec_s = "live Slot 1 inline triggers (0ms ingress)"
         b_s = " | ".join(f"""{k}: agg {v["agg_tps"]} t/s, min {v["min_stream_tps"]} t/s ({v["wall_s"]}s)""" for k, v in (g.get("batching") or {}).items()) or "single slot"
         g_h = f"""<div class="list-row"><div class="row" style="gap:.35rem;flex-wrap:wrap"><b>3. Live Engine &amp; KV Gauges (Recorded to resources.db)</b>{ngl_chip}{kv_chip}</div>
             {C._note(g["ngl_diag"], True) if g.get("ngl_diag") else ""}
@@ -581,7 +557,7 @@ async def p_verify(c) -> str:
                 <tr><td><b>Loaded</b></td><td>{g.get("slots")} slots ({C._esc(g.get("kv_pool"))}) | {g.get("ctx_tot", 0):,} total ctx | kv={C._esc(g.get("kv"))} | load {g.get("load_s")}s</td></tr>
                 <tr><td><b>B=1 Speed</b></td><td>Prefill <b>{g.get("prefill_tps")} t/s</b> | Decode <b>{g.get("decode_b1")} t/s</b> | Warm append <b>{g.get("warm_append_s")}s</b> (cached {g.get("warm_cache_n")} tok)</td></tr>
                 <tr><td><b>Core KV</b></td><td>Save {g.get("kv_finalize_s")}s ({C._esc(g.get("kv_method"))}, {g.get("kv_tokens")} tok) -&gt; Restore <b>{g.get("kv_restore_ms")}ms</b> -&gt; 'hi' <b>{g.get("hi_s")}s</b> (cached {g.get("hi_cache_n")}, read {g.get("hi_read_n")}) | Clone 1-&gt;2: {g.get("clone_ms")}ms</td></tr>
-                <tr><td><b>Batching &amp; Decide</b></td><td>{C._esc(b_s)} | Decide: {C._esc(dec_s)}</td></tr>
+                <tr><td><b>Batching &amp; Routing</b></td><td>{C._esc(b_s)} | Routing: {C._esc(dec_s)}</td></tr>
                 <tr><td><b>Exec Clock Gauge</b></td><td>Slot 0 min tick <b>{g.get("exec_min_s")}s</b> (informational gauge — set clock to any interval &gt;= {max(5, int((g.get("exec_min_s") or 3) * 2))}s)</td></tr>
             </table></div>"""
 
@@ -592,7 +568,7 @@ async def p_verify(c) -> str:
         t_h = f"""<div class="list-row"><div class="row" style="gap:.35rem"><b>4. Combined "All Together" Concurrent Proof</b>{t_chip}<span class="cv-dim">total {tog.get("total_s")}s</span></div>
             {C._note("Culprit: " + tog["culprit"], True) if tog.get("culprit") else ""}
             <table class="cv-tbl" style="width:100%">
-                <tr><td><b>Slot 1 (Interactive)</b></td><td>Decide {s1.get("decide_ms")}ms + Reply <b>{s1.get("wall_s")}s</b> | cached {s1.get("cache_n")}, read {s1.get("prompt_n")}, decode {s1.get("decode_tps")} t/s | Finished before Slot 2: <b>{tog.get("slot1_finished_first")}</b></td></tr>
+                <tr><td><b>Slot 1 (Interactive)</b></td><td>Reply <b>{s1.get("wall_s")}s</b> | cached {s1.get("cache_n")}, read {s1.get("prompt_n")}, decode {s1.get("decode_tps")} t/s | Finished before Slot 2: <b>{tog.get("slot1_finished_first")}</b></td></tr>
                 <tr><td><b>Slot 0 (Exec Tick)</b></td><td><b>{tog.get("slot0_s")}s</b> concurrent</td></tr>
                 <tr><td><b>Slot 2 (Tools)</b></td><td>{C._esc(s2.get("state"))} in <b>{s2.get("wall_s")}s</b> | rounds={s2.get("rounds")} | calls={C._esc(s2.get("calls"))} | verified={s2.get("verified")}</td></tr>
             </table></div>"""
@@ -611,7 +587,6 @@ async def _h_run(request, payload, imr):
     cfg = {
         "identity": str(payload.get("identity") or ""),
         "main": str(payload.get("main") or ""),
-        "decide": str(payload.get("decide") or ""),
         "min_ctx": max(8192, int(payload.get("min_ctx") or 32768)),
         "min_streams": max(1, min(16, int(payload.get("min_streams") or 3))),
         "objective": str(payload.get("objective") or "balanced"),

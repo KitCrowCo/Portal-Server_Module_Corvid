@@ -397,10 +397,13 @@ _TRIG = re.compile(r"""<trigger(?:\s*:\s*[a-z_]+|\s+name\s*=\s*["'][a-z_]+["'])[
 _TRIG_BARE = re.compile(r"""<trigger(?:\s*:\s*(?:task|reason|nudge|stop|state|steer)|\s+name\s*=\s*["'](?:task|reason|nudge|stop|state|steer)["'])[^>]*?>""", re.I)
 _TRIG_TAIL = re.compile(r"<(?:/?t(?:r(?:i(?:g(?:g(?:e(?:r[^<]*)?)?)?)?)?)?)?$", re.I | re.S)
 
+def strip_triggers_for_tts(text: str) -> str:
+    """TTS-only cleanup: strips paired, bare, and partial `<trigger:...>` commands so voice synthesis never reads raw trigger tags aloud."""
+    return _TRIG_TAIL.sub("", _TRIG_BARE.sub("", _TRIG.sub("", str(text or ""))))
+
 def plain(text: str) -> str:
-    """An answer as shown: strips language tags and internal `<trigger:...>` commands (paired, bare, and partial streaming tags)."""
-    s = _TRIG_TAIL.sub("", _TRIG_BARE.sub("", _TRIG.sub("", str(text or ""))))
-    return _LANG_TAIL.sub("", _LANG.sub("", s)).strip()
+    """An answer as shown in chat: strips `<lang>` tags only, keeping `<trigger:...>` tags visible in chat so you always see what triggered."""
+    return _LANG_TAIL.sub("", _LANG.sub("", str(text or "")))
 
 def speech(spec: dict, t: dict) -> dict:
     """How this conversation is spoken and heard: the defaults, the face's own ("speech" in its conversation panel), the identity's own voice (who it is: "voice", and "lang_voices" when it has a voice per language), then the conversation's (a voice chosen there is a voice it puts on, not its own). Which machine speaks is not part of any of these: that is the voice pin (where)."""
@@ -604,7 +607,7 @@ class Speaker:
 
     def _runs(self, text: str) -> list:
         """A piece as (text, language) runs: strips internal trigger tags first, then splits by language tags."""
-        text = _TRIG_TAIL.sub("", _TRIG_BARE.sub("", _TRIG.sub("", str(text or ""))))
+        text = strip_triggers_for_tts(text)
         out, at = [], 0
         for m in _LANG.finditer(text):
             out.append((text[at:m.start()], self.tag))
