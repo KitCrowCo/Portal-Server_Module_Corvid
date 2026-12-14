@@ -394,11 +394,12 @@ _SENT_END = re.compile(r"\n+|(?<=[.!?\u2026])[\"')\]]*[ \t]+|(?<=[\u3002\uff01\u
 _LANG = re.compile(r"""<lang\b[^>]*?(?:code\s*=\s*)?["']?([A-Za-z]{2,3}(?:[-_][A-Za-z]{2,4})?)["']?\s*>|</lang\s*>""", re.I)   # <lang code="zh"> (also <lang zh>, <lang="zh">) and </lang>: group 1 is the code of an opening tag
 _LANG_TAIL = re.compile(r"<(?:/?l(?:a(?:n(?:g[^>]*)?)?)?)?$")   # a tag still being written at the end of streamed text
 _TRIG = re.compile(r"""<trigger(?:\s*:\s*[a-z_]+|\s+name\s*=\s*["'][a-z_]+["'])[^>]*?(?:/>|>.*?</trigger(?:\s*:\s*[a-z_]+)?>)""", re.I | re.S)
+_TRIG_BARE = re.compile(r"""<trigger(?:\s*:\s*(?:task|reason|nudge|stop|state|steer)|\s+name\s*=\s*["'](?:task|reason|nudge|stop|state|steer)["'])[^>]*?>""", re.I)
 _TRIG_TAIL = re.compile(r"<(?:/?t(?:r(?:i(?:g(?:g(?:e(?:r[^<]*)?)?)?)?)?)?)?$", re.I | re.S)
 
 def plain(text: str) -> str:
-    """An answer as shown: strips language tags and internal `<trigger:...>` commands (including partial streaming tags)."""
-    s = _TRIG_TAIL.sub("", _TRIG.sub("", str(text or "")))
+    """An answer as shown: strips language tags and internal `<trigger:...>` commands (paired, bare, and partial streaming tags)."""
+    s = _TRIG_TAIL.sub("", _TRIG_BARE.sub("", _TRIG.sub("", str(text or ""))))
     return _LANG_TAIL.sub("", _LANG.sub("", s)).strip()
 
 def speech(spec: dict, t: dict) -> dict:
@@ -603,7 +604,7 @@ class Speaker:
 
     def _runs(self, text: str) -> list:
         """A piece as (text, language) runs: strips internal trigger tags first, then splits by language tags."""
-        text = _TRIG_TAIL.sub("", _TRIG.sub("", str(text or "")))
+        text = _TRIG_TAIL.sub("", _TRIG_BARE.sub("", _TRIG.sub("", str(text or ""))))
         out, at = [], 0
         for m in _LANG.finditer(text):
             out.append((text[at:m.start()], self.tag))

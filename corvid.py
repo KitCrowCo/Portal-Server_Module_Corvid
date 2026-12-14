@@ -613,14 +613,52 @@ def _may_review_space(request, space_id: str, ow: str) -> bool:
     if _admin(request): return True
     return bool(ow and ow == _user(request))
 
+def _force_reject_shadow(shadow, target_path: str) -> bool:
+    """Rejects a Space proposal and falls back to scanning shadow.dir by normalized path so mismatched slash/hash entries can NEVER reappear after reload."""
+    ok = bool(shadow.reject(target_path))
+    norm = lambda s: str(s or "").replace("\\", "/").lstrip("./")
+    want = norm(target_path)
+    if getattr(shadow, "dir", None) and Path(shadow.dir).is_dir():
+        for jf in list(Path(shadow.dir).glob("*.json")):
+            try:
+                e = json.loads(jf.read_text(encoding="utf-8", errors="replace"))
+            except Exception:
+                continue
+            if norm(e.get("path")) == want:
+                jf.unlink(missing_ok=True)
+                jf.with_suffix(".bin").unlink(missing_ok=True)
+                ok = True
+    return ok
+
+def _compact_muninn_jsonl(path: Path, pid: str, status: str):
+    """Safely rewrites a Muninn proposals .jsonl (fixing any missing trailing newline / duplicate pending id) so declined proposals stay gone across reloads."""
+    if not path.is_file(): return
+    rows = {}
+    for ln in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        ln = ln.strip()
+        if not ln: continue
+        try:
+            r = json.loads(ln)
+            if r.get("id"): rows[r["id"]] = r
+        except Exception:
+            continue
+    if pid in rows and rows[pid].get("status") == "pending":
+        rows[pid] = {**rows[pid], "status": status}
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text("".join(json.dumps(v, ensure_ascii=False) + "\n" for v in rows.values()), encoding="utf-8")
+        tmp.replace(path)
+
 async def _h_review(request, payload, imr):
     ow = str(payload.get("owner") or "")
     if not _may_review_space(request, payload["space"], ow): return imr.oob(_note("Only the space owner or a portal admin accepts or rejects changes here.", True), "cv-msg")
     shadow = AV.space(payload["space"], ow)[1]
     if payload["action"] == "diff": return imr.oob(_esc(shadow.diff(payload["path"])), payload["diff_target"])
-    shadow.accept(payload["path"], force=bool(payload.get("force"))) if payload["action"] == "accept" else shadow.reject(payload["path"])
+    if payload["action"] == "accept":
+        done = shadow.accept(payload["path"], force=bool(payload.get("force")))
+    else:
+        done = _force_reject_shadow(shadow, payload["path"])
     _changed(imr, "review", "approvals")
-    return imr.oob(_note(f"""{payload["path"]}: {payload["action"]}ed."""), "cv-msg")
+    return imr.oob(_note(f"""{payload["path"]}: {payload["action"]}ed.""" if done else f"""{payload["path"]}: could not {payload["action"]} (stale or already removed).""", not done), "cv-msg")
 
 async def _h_review_batch(request, payload, imr):
     ow, act = str(payload.get("owner") or ""), payload.get("action")
@@ -628,7 +666,7 @@ async def _h_review_batch(request, payload, imr):
     shadow = AV.space(payload["space"], ow)[1]
     ok_n = skip_n = 0
     for e in list(shadow.pending()):
-        done = shadow.accept(e["path"], force=False) if act == "accept" else shadow.reject(e["path"])
+        done = shadow.accept(e["path"], force=False) if act == "accept" else _force_reject_shadow(shadow, e["path"])
         if done: ok_n += 1
         else: skip_n += 1
     _changed(imr, "review", "approvals")
@@ -638,21 +676,30 @@ async def _h_review_batch(request, payload, imr):
 async def _h_review_project(request, payload, imr):
     from tools.muninn import projects as PR
     user, accept = _user(request), str(payload.get("accept", "1")) in ("1", "true", "True")
+    st_lbl = "accepted" if accept else "declined"
     try:
         kind = payload.get("kind")
         if kind == "new":
             res = PR.answer_new(payload["pid"], accept, user)
+            if hasattr(PR, "_pending_path"):
+                _compact_muninn_jsonl(PR._pending_path(), payload["pid"], st_lbl)
             msg = f"""Project {res["slug"]}: {res["done"]}."""
             if accept:
                 COLLAB.ensure_overlay(user, res["slug"], payload.get("face") or "")
         elif kind == "group":
             slug = payload["slug"]
             items = PR.proposals(slug, "pending", who=user)
-            for r in items: PR.answer(slug, r["id"], accept, user)
-            msg = f"""Project {slug}: {len(items)} proposal(s) {"accepted" if accept else "declined"}."""
+            for r in items:
+                PR.answer(slug, r["id"], accept, user)
+                if hasattr(PR, "_dir"):
+                    _compact_muninn_jsonl(PR._dir(slug) / ".muninn" / "proposals.jsonl", r["id"], st_lbl)
+            msg = f"""Project {slug}: {len(items)} proposal(s) {st_lbl}."""
         else:
-            res = PR.answer(payload["slug"], payload["pid"], accept, user)
-            msg = f"""Project {payload["slug"]} proposal: {res["done"]}."""
+            slug, pid = payload["slug"], payload["pid"]
+            res = PR.answer(slug, pid, accept, user)
+            if hasattr(PR, "_dir"):
+                _compact_muninn_jsonl(PR._dir(slug) / ".muninn" / "proposals.jsonl", pid, st_lbl)
+            msg = f"""Project {slug} proposal: {res["done"]}."""
         _changed(imr, "review", "approvals", "projects")
         return imr.oob(_note(msg), "cv-msg")
     except Exception as e:
@@ -960,14 +1007,34 @@ def _turn_inputs(spec: dict, t: dict, user: str, think: bool = None, route_overr
         if m.get("ctx_note"): parts.append(str(m["ctx_note"]))
         if m.get("turn_note"): parts.append(str(m["turn_note"]))
         return "\n\n".join(x for x in parts if x)
-    msgs = [{"role": m["role"], "content": _msg_for_model(m)} for m in COLLAB.recalled(t, user) if m["role"] in ("user", "assistant")]
+    msgs = []
+    for m in COLLAB.recalled(t, user):
+        if m.get("role") not in ("user", "assistant"): continue
+        if m.get("role") == "assistant" and isinstance(m.get("state_exchange"), dict):
+            se = m["state_exchange"]
+            if se.get("first_raw"): msgs.append({"role": "assistant", "content": str(se["first_raw"])})
+            if se.get("state_msg"): msgs.append({"role": "user", "content": str(se["state_msg"])})
+            if se.get("cont_raw"): msgs.append({"role": "assistant", "content": str(se["cont_raw"])})
+            continue
+        if m.get("role") == "assistant" and m.get("model_content"):
+            msgs.append({"role": "assistant", "content": str(m["model_content"])})
+        else:
+            msgs.append({"role": m["role"], "content": _msg_for_model(m)})
     talk_only = {"reach": "none"} if "reach" in params and not _beyond(spec, t, "tools") else {}
     out = {**BESIDE["blocks_view"].for_turn(spec, params, COLLAB.with_project(t, user, params, {**{k: v for k, v in {**_base(spec, t), **t.get("inputs", {})}.items() if not (v == "" and k in params and "default" not in params[k])}, "messages": msgs, **({"pictures": MEDIA.pictures(user, t["id"], last)} if unread and "pictures" in params and _beyond(spec, t, "see") else {}), **({"think": think} if think is not None else {}), **({"session": f"""{user}-{t["id"]}"""} if "session" in params else {}), **({"route_override": route_override} if route_override and "route_override" in params else {})})), **talk_only}
     if "fill" in params and hasattr(STEPS, "reach_fill"):
         ident_ti = COLLAB.ident_of(t) if COLLAB.is_stream(t["id"]) else _identity(spec)
         acct_ti = str(out.get("reach") or t.get("ai") or (ident_ti or {}).get("account") or "").strip()
+        clk_s = "off"
+        try:
+            ex_ti = getattr(AV, "executive", None)
+            if ex_ti:
+                c_ex = ex_ti.calibrate()
+                if c_ex.get("cycle_s"): clk_s = f"""{c_ex["cycle_s"]}s"""
+        except Exception:
+            pass
         if acct_ti and acct_ti != "none":
-            out["fill"] = {**STEPS.reach_fill(AV, acct_ti, ident_ti), **(out.get("fill") or {})}
+            out["fill"] = {"clock_period": clk_s, **STEPS.reach_fill(AV, acct_ti, ident_ti), **(out.get("fill") or {})}
     return out
 
 # --- Async background task completion -> debounced, stacked auto-turn ---
@@ -1104,9 +1171,13 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, rout
     state, r, mid = await AV.director.wait(rid), AV.director.runs[rid], uuid.uuid4().hex[:8]
     acts = [{"icon": "&#x2699;", "title": "The run behind this", "vals": {"type": "corvid_run_view", "id": rid, "lvl": 1, "branch": IM.branch_id}}, {"icon": "&#x21BA;", "title": "Answer again", "vals": {"type": "corvid_msg_retry", "id": mid, "lvl": 1, "branch": IM.branch_id}}, *([{"icon": "&#x1F4C4;", "title": "Save as a Word file", "vals": {"type": "corvid_msg_docx", "id": mid, "lvl": 1, "branch": IM.branch_id}}] if _office() else [])]
     ans_raw = r.data.get("final_text") if (r.data.get("final_text") is not None and str(r.data.get("final_text")).strip()) else r.data.get(spec.get("answer", "text"))
+    model_raw = str(r.data.get("model_raw_text") or "")
+    st_ex = r.data.get("state_exchange") if isinstance(r.data.get("state_exchange"), dict) else None
+    vis_txt = MEDIA.plain(_shown(ans_raw))
     trigs_fired = r.data.get("triggers") if isinstance(r.data.get("triggers"), list) else []
     trig_badge = ", ".join((f"state({x.get('scope', 'all')})" if x.get("kind") == "state" else str(x.get("kind") or "")) for x in trigs_fired if x.get("kind"))
-    out = _msg("assistant", MEDIA.plain(_shown(ans_raw)), persona_name=face.get("name") or face["id"], thinking=_shown(r.data.get(spec.get("thinking", ""))), model=(next(iter((r.meta.get("bound") or {}).values()), {}) or {}).get("asset", ""), **({"badge": f"triggers: {trig_badge}"} if trig_badge else {}), actions=acts) if state == "done" else _msg("system", f"""No answer: the run is {state}. {r.meta.get("error", "")}""", actions=acts[:1] + _short_of_memory(r, cid))
+    kv_extra = {**({"state_exchange": st_ex} if st_ex else ({"model_content": model_raw} if (model_raw and model_raw.strip() != vis_txt.strip()) else {}))}
+    out = _msg("assistant", vis_txt, persona_name=face.get("name") or face["id"], thinking=_shown(r.data.get(spec.get("thinking", ""))), model=(next(iter((r.meta.get("bound") or {}).values()), {}) or {}).get("asset", ""), **({"badge": f"triggers: {trig_badge}"} if trig_badge else {}), **kv_extra, actions=acts) if state == "done" else _msg("system", f"""No answer: the run is {state}. {r.meta.get("error", "")}""", actions=acts[:1] + _short_of_memory(r, cid))
     t = _talk(user, cid)
     if isinstance(r.data.get("route"), dict):
         rt_d = r.data["route"]
