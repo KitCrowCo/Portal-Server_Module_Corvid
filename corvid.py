@@ -1367,7 +1367,7 @@ def _panel_tags(spec: dict) -> list:
     return list(dict.fromkeys(tags))
 
 def _panel_box(face_id: str, vid: str, region: str, n: int, host: str, spec: dict, inner: str) -> str:
-    if spec.get("panel") in ("conversation", "stream", "workspace"): return inner
+    if spec.get("panel") in ("conversation", "stream", "workspace", "collab_bottom"): return inner
     url = _panel_url(face_id, vid, region, n, host)
     return f"""<div class="cv-panel" data-tags="{_esc(" ".join(_panel_tags(spec)))}" hx-get="{url}" hx-trigger="cv-refresh" hx-swap="innerHTML">{inner}</div>"""
 
@@ -1649,11 +1649,13 @@ CSS = """
 .cv-note{border-left:3px solid var(--accent);padding:.3rem .5rem;margin:.3rem 0}.cv-err{border-left:.2em solid #ff6b6b;padding:.3rem .5rem;margin:.3rem 0}
 .cv-tbl{border-collapse:collapse;font-size:.72rem;margin:.2rem 0 .5rem}.cv-tbl td,.cv-tbl th{border:var(--border-thick) solid var(--border);padding:.12rem .4rem;text-align:left;vertical-align:top;word-break:normal;overflow-wrap:anywhere}.cv-tbl td:first-child{min-width:7em}.cv-tbl tr.cv-group td{border-top:calc(var(--border-thick) * 3) solid var(--border)}.cv-tbl.cv-roomy td,.cv-tbl.cv-roomy th{padding:.25rem .7rem}
 .cv-l2-host{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;position:relative}
-#cv-left,#cv-right,#cv-bottom{height:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden}
-#cv-left>.cv,#cv-right>.cv,#cv-bottom>.cv{flex:1;min-height:0;overflow-y:auto}
-.cv-bar-frame,.cv-interaction-frame{height:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+#cv-left,#cv-right,#cv-bottom{flex:1;height:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+#cv-bottom>.cv-panel,#cv-left>.cv-panel{flex:1;height:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+#cv-left>.cv,#cv-right>.cv,#cv-bottom>.cv{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.toolbar-bottom>.toolbar-internal{overflow:hidden}
+.cv-bar-frame,.cv-interaction-frame{flex:1;height:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden}
 .cv-bar-top,.cv-interaction-top{flex:none;padding:.35rem .45rem;border-bottom:var(--border-thick) solid var(--border);background:var(--bg_panel);z-index:5}
-.cv-bar-body{flex:1;min-height:0;overflow-y:auto;padding:.35rem .5rem}
+.cv-bar-body{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:.35rem .5rem}
 .cv-interaction-chat{flex:1;min-height:0;overflow:hidden;height:auto!important}
 .cv-slots-strip::-webkit-scrollbar{width:.25rem}
 """
