@@ -24,6 +24,7 @@ def init(c):
         "corvid_tessa_override": [_h_override],
         "corvid_tessa_audio": [_h_audio_toggle],
         "corvid_tessa_clear_history": [_h_clear_history],
+        "corvid_tessa_stats": [_h_toggle_stats],
     })
 
 def _again(c, seconds: int) -> str:
@@ -106,6 +107,38 @@ def _configured_targets(t: dict) -> tuple:
         dm = str((t.get("inputs") or {}).get("decision_model") or "")
         if "|" in dm: dpid, dasset = dm.split("|", 1)
     return mpid, masset, dpid, dasset
+
+def _slot_stats_strip(main_sv: dict, main_slots: int, fallback_ctx: int) -> str:
+    """Optional compact per-slot telemetry strip (context fill + read/write t/s for Slot 0, 1, 2+). Shown only when user toggles Stats ON."""
+    if not (isinstance(main_sv, dict) and main_slots > 0):
+        return ""
+    smeta = main_sv.get("slot_meta") or {}
+    meta_d = main_sv.get("meta") or {}
+    plan_p = (main_sv.get("plan") or {}).get("params") or {}
+    tot_ctx = int(meta_d.get("ctx") or plan_p.get("ctx") or 0)
+    per_ctx_def = (tot_ctx // max(1, main_slots)) if tot_ctx else fallback_ctx
+    rows = ""
+    for i in range(main_slots):
+        sm = smeta.get(str(i)) or {}
+        role_s = "S0 Exec" if i == 0 else ("S1 Chat" if i == 1 else f"S{i} Br")
+        st_s = str(sm.get("state") or ("warm" if sm.get("valid") else "idle"))
+        st_cls = "cv-mid" if st_s in ("reading", "writing") else ("cv-ok" if sm.get("valid") else "cv-dim")
+        n_tok = int(sm.get("n_tokens") or 0)
+        cap_tok = int(sm.get("n_ctx") or per_ctx_def or 32768)
+        pct = min(100, round(100 * n_tok / max(1, cap_tok))) if n_tok else 0
+        fill_cls = "cv-bad" if pct >= 85 else ("cv-mid" if pct >= 65 else "cv-dim")
+        fill_s = f"{n_tok / 1000:.1f}K/{cap_tok // 1000}K ({pct}%)" if n_tok else f"0/{cap_tok // 1000}K"
+        c_n = int(sm.get("cache_n") or 0)
+        c_s = f" [{c_n / 1000:.1f}K kv]" if c_n else ""
+        r_s = f"R {sm['read_tps']} t/s" if sm.get("read_tps") else "R -"
+        w_s = f"W {sm['write_tps']} t/s" if sm.get("write_tps") else "W -"
+        rows += f"""<div class="row mono" style="gap:.35rem;font-size:.66rem;padding:.1rem .25rem;border-bottom:1px solid var(--border);align-items:center">
+            <span style="min-width:4.4em"><b>{role_s}</b></span>
+            <span class="chip {st_cls}" style="font-size:.6rem;padding:0 .3rem">{C._esc(st_s)}</span>
+            <span class="{fill_cls} grow">{fill_s}{c_s}</span>
+            <span class="cv-dim">{r_s} &middot; {w_s}</span>
+        </div>"""
+    return f"""<div class="cv-slots-stats" style="margin-top:.2rem;border-top:1px solid var(--border);background:var(--bg)">{rows}</div>"""
 
 def _active_slots_strip(cid: str, fid: str, user: str, is_admin: bool) -> str:
     """Compact scrollable list of ACTIVE Slots 2+ ONLY (placed below status indicators and ABOVE chat so it never interferes with Send; excludes Slot 0/1 and finished runs)."""
@@ -234,6 +267,7 @@ async def p_tessa_controls(c) -> str:
         {prep_btn}{off_btn}
         {C._btn("Nudge", "tessa_nudge", "ui-btn cv-small", face=fid, cid=cid, title="Wake executive loop now to inspect stalled/stopped branches")}
         {C._btn(ov_lbl, "tessa_override", ov_cls, face=fid, cid=cid, title="One-shot decision node override (cycles Auto / Tool Loop / Deep Reason / Chat Only; auto-resets on send)")}
+        {C._btn("Stats", "tessa_stats", "ui-btn cv-small" + (" cv-on" if t.get("show_slot_stats") else ""), face=fid, cid=cid, title="Show/hide live per-slot context fill and read/write speeds")}
         <button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-bottombar')" title="Toggle Bottom Toolbar (Logs, Opened Traces & History)">Logs &amp; History</button>
     </div>"""
 
@@ -250,12 +284,14 @@ async def p_tessa_controls(c) -> str:
     full_tip = str(pj.get("result") or one_line or "")
     status_line = f"""<div id="cv-warm-{C._elid(cid)}" class="{line_cls} cv-link" onclick="UI_toggleToolbar('cv-bottombar', true)" style="font-size:.68rem;margin-top:.18rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="{C._esc(full_tip)} (Tap to open &amp; copy full message in Bottom Toolbar)">{one_line}</div>""" if one_line else f"""<div id="cv-warm-{C._elid(cid)}" class="cv-dim" style="font-size:.68rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>"""
 
+    show_stats = bool(t.get("show_slot_stats"))
+    stats_strip = _slot_stats_strip(locals().get("main_sv"), main_slots, tok_cap) if (show_stats and main_up) else ""
     slots_strip = _active_slots_strip(cid, fid, user, is_adm)
     active_any = bool(slots_strip)
-    sec_p = 3 if (pj.get("running") or active_any) else 15
+    sec_p = 3 if (pj.get("running") or active_any or show_stats) else 15
     ctl_url = f"""{C._P}/tessa_ctl?face={C.quote(fid)}&amp;host={C.quote(c.host)}"""
-    poll = f"""hx-get="{ctl_url}" hx-trigger="every {sec_p}s, cv-refresh" hx-swap="outerHTML" """ if (pj.get("running") or exec_on or focused or active_any) else f"""hx-get="{ctl_url}" hx-trigger="cv-refresh" hx-swap="outerHTML" """
-    return f"""<div id="cv-tessa-ctl" class="cv-static-ctl" data-tags="tessa:status tessa:tasks" {poll}>{head_row}{act_row}{status_line}{slots_strip}</div>"""
+    poll = f"""hx-get="{ctl_url}" hx-trigger="every {sec_p}s, cv-refresh" hx-swap="outerHTML" """ if (pj.get("running") or exec_on or focused or active_any or show_stats) else f"""hx-get="{ctl_url}" hx-trigger="cv-refresh" hx-swap="outerHTML" """
+    return f"""<div id="cv-tessa-ctl" class="cv-static-ctl" data-tags="tessa:status tessa:tasks" {poll}>{head_row}{act_row}{status_line}{stats_strip}{slots_strip}</div>"""
 
 
 
@@ -1058,6 +1094,15 @@ async def _h_audio_toggle(request, payload, imr):
         sv = C._esc(json.dumps({"type": "corvid_tessa_audio", "face": payload.get("face", "tessa"), "cid": cid, "ch": "speaker", "lvl": 1, "branch": C.IM.branch_id}))
         imr.raw(f"""<button type="button" id="cm-spk-btn-{cid}" class="cm-qbtn cm-tts{' active' if s_on else ''}" hx-swap-oob="outerHTML" hx-post="/im/in" hx-swap="none" hx-vals='{sv}' onclick="cmVoice.setMuted('{cid}', {'true' if s_on else 'false'})" title="Toggle speaker audio out: {'ON' if s_on else 'OFF'}">{'&#x1F50A; Audio' if s_on else '&#x1F507; Audio'}</button>""")
     return imr.oob(C._note(msg), "cv-msg")
+
+async def _h_toggle_stats(request, payload, imr):
+    """Toggles optional live per-slot telemetry strip (context fill + read/write speeds) in Collab header."""
+    user, cid = C._user(request), payload["cid"]
+    t = C._talk(user, cid)
+    now_on = not bool(t.get("show_slot_stats"))
+    C._talk_save(user, {**t, "show_slot_stats": now_on})
+    C._changed(imr, "tessa:status")
+    return imr.oob(C._note("Live slot stats shown." if now_on else "Live slot stats hidden."), "cv-msg")
 
 async def _h_clear_history(request, payload, imr):
     cid = payload["cid"]

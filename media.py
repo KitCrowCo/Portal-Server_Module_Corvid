@@ -46,8 +46,8 @@ def _url(cid: str, name: str, small: bool = False) -> str: return f"""{C._P}/tal
 def _free(d: Path, name: str) -> str: return next(n for n in (name, *(f"{Path(name).stem}-{i}{Path(name).suffix}" for i in range(2, 10000))) if not (d / n).exists())
 
 def attach_html(cid: str) -> str:
-    """The footer's attach button (best for quick/small files or pictures; large files warn and suggest Center Temp Pool without blocking)."""
-    return f"""<label class="cm-qbtn" title="Attach quick/small files or pictures (for large files, use Center Temp Pool)">&#x1F4CE;<input type="file" name="files" multiple hidden hx-post="{C._P}/attach" hx-encoding="multipart/form-data" hx-trigger="change" hx-include="this" hx-vals='{{"cid": "{C._esc(cid)}"}}' hx-target="#cm-att-{cid}" hx-swap="beforeend" hx-on::after-request="this.value=''"></label><span id="cm-att-{cid}" class="row" style="flex-wrap:wrap"></span>"""
+    """The footer's attach button (chips render on their own full-width row above Send so long filenames never push Send off-screen on mobile)."""
+    return f"""<label class="cm-qbtn" title="Attach quick/small files or pictures (for large files, use Center Temp Pool)">&#x1F4CE;<input type="file" name="files" multiple hidden hx-post="{C._P}/attach" hx-encoding="multipart/form-data" hx-trigger="change" hx-include="this" hx-vals='{{"cid": "{C._esc(cid)}"}}' hx-target="#cm-att-{cid}" hx-swap="beforeend" hx-on::after-request="this.value=''"></label><span id="cm-att-{cid}" class="cm-att-list"></span>"""
 
 async def attach(request: Request):
     """Files picked in a conversation's footer, kept with it; answers a chip for each, holding the name Send carries. Warns (never constrains) on large files."""
@@ -72,7 +72,7 @@ async def attach(request: Request):
             if t_len > FILE_WARN_CHARS:
                 tok_k = t_len / 4000.0
                 warn_html = f""" <span class="cv-mid" title="Large for live chat (~{tok_k:.1f}K tok adds Slot 1 read time). Still allowed - or drop it in Center Temp Pool for Slot 2+ background reading.">&#x26A0; ~{tok_k:.1f}K tok (large; consider Center Temp Pool)</span>"""
-        out += f"""<span class="chip">{"&#x1F5BC;" if is_img else "&#x1F4C4;"} {C._esc(name)}{warn_html}<input type="hidden" name="att" value="{C._esc(name)}"><button type="button" class="cm-act" onclick="this.parentNode.remove()" title="Leave it out of this message">&#x2715;</button></span>"""
+        out += f"""<span class="chip cm-att-chip"><span>{"&#x1F5BC;" if is_img else "&#x1F4C4;"}</span><span class="cm-att-name" title="{C._esc(name)}">{C._esc(name)}</span>{warn_html}<input type="hidden" name="att" value="{C._esc(name)}"><button type="button" class="cm-act" onclick="this.parentNode.remove()" title="Leave it out of this message">&#x2715;</button></span>"""
     return C.HTMLResponse(out)
 
 async def talk_file(request: Request, cid: str, name: str, small: bool = False):
@@ -97,9 +97,20 @@ def _jpeg(f: Path, px: int) -> bytes:
     return buf.getvalue()
 
 def message_files(user: str, cid: str, names) -> list:
-    """What a message carries: the picked names (one, or a list) that are kept with this conversation."""
+    """What a message carries: picked names kept with this conversation, plus extracted char count & collapsible preview for text files so they stay visible in chat."""
     d = _files_dir(user, cid)
-    return [{"name": n, "url": _url(cid, n, Path(n).suffix.lower() in IMAGE_EXT), "full": _url(cid, n), "image": Path(n).suffix.lower() in IMAGE_EXT} for n in ([names] if isinstance(names, str) else names or []) if (d / Path(n).name).is_file()]
+    out = []
+    for n in ([names] if isinstance(names, str) else names or []):
+        fp = d / Path(n).name
+        if not fp.is_file(): continue
+        is_img = fp.suffix.lower() in IMAGE_EXT
+        rec = {"name": n, "url": _url(cid, n, is_img), "full": _url(cid, n), "image": is_img}
+        if not is_img:
+            txt = _text_of(fp)
+            rec["chars"] = len(txt)
+            rec["preview"] = txt[:2400] + (f"\n... ({len(txt) - 2400} more chars)" if len(txt) > 2400 else "")
+        out.append(rec)
+    return out
 
 def _text_of(f: Path) -> str:
     """A file's text: what the portal reads from documents (text, tables, PDF), else the file itself when it is plain text (code, JSON, HTML ...), else a note that none could be read."""
