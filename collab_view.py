@@ -559,10 +559,10 @@ def _choices(request, host: str, p: dict = None) -> list:
 def _quick_files_bar(user: str, face_id: str, p: dict) -> str:
     pr = _PR()
     if not (pr and p.get("muninn_slug") and pr.exists(p["muninn_slug"], user)): return ""
-    fs = [f for f in pr.files(p["muninn_slug"], user) if not f.startswith("data/") and f != "_project.json"]
+    fs = [f for f in pr.files(p["muninn_slug"], user) if f != "_project.json"]
     if not fs: return C._dim("No files in this Muninn project yet (create them in Muninn, Wiki, FMS, or ask your collaborator to propose them).")
-    btns = "".join(C._btn(f, "proj_mfile_open", "ui-btn cv-small mono", face=face_id, pid=p["id"], file=f) for f in fs[:16])
-    return f"""<div class="list-row"><div class="cv-dim" style="margin-bottom:.25rem">Project files ({C._esc(p["muninn_slug"])}) - click to open in a tab:</div><div class="row" style="flex-wrap:wrap;gap:.3rem">{btns}</div></div>"""
+    btns = "".join(C._btn(f, "proj_mfile_open", "ui-btn cv-small mono", face=face_id, pid=p["id"], file=f) for f in fs)
+    return f"""<div class="list-row"><div class="cv-dim" style="margin-bottom:.25rem">Project files ({C._esc(p["muninn_slug"])}, {len(fs)} file(s)) - click to open in a tab:</div><div class="row" style="flex-wrap:wrap;gap:.3rem;max-height:11rem;overflow-y:auto">{btns}</div></div>"""
 
 async def p_workspace(c) -> str:
     user = C._user(c.request)
@@ -589,9 +589,20 @@ def _mfile_view(user: str, face_id: str, p: dict, rel: str, here: str, editing: 
     pr = _PR()
     slug = p.get("muninn_slug") or ""
     if not (pr and slug and pr.exists(slug, user)): return C._note("This Muninn project is no longer available.", True)
-    try: text = pr.read(slug, rel, user)
-    except Exception as e: return C._note(f"Cannot read {C._esc(rel)}: {C._esc(e)}", True)
     can_w = pr._may(slug, user, "write", rel)
+    try:
+        text = pr.read(slug, rel, user)
+    except UnicodeDecodeError:
+        can_w = False
+        fp = pr._path(slug, rel) if hasattr(pr, "_path") else None
+        ext_t = C.BI.extract_file_text(fp) if (fp and fp.is_file()) else ""
+        if ext_t:
+            text = f"[Extracted text preview of {rel} ({fp.stat().st_size:,} bytes):]\n\n" + ext_t[:40000]
+        else:
+            sz = fp.stat().st_size if (fp and fp.is_file()) else 0
+            text = f"[Binary file: {rel} ({sz:,} bytes) - readable by Slot 2+ via excel_read / inspect_image or openable in FMS/Muninn.]"
+    except Exception as e:
+        return C._note(f"Cannot read {C._esc(rel)}: {C._esc(e)}", True)
     out_btn = C._btn("Close tab", "proj_untab", "ui-btn cv-small", face=face_id, pid=p["id"], at=here)
     edit_btn = C._btn("Edit", "proj_mfile_edit", "ui-btn cv-small", face=face_id, pid=p["id"], file=rel, at=here) if can_w and not editing else ""
     did = f"""cv-mfile-{C._elid(p["id"] + "-" + rel)}"""
