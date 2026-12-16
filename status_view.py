@@ -109,21 +109,15 @@ def _configured_targets(t: dict) -> tuple:
     return mpid, masset, dpid, dasset
 
 def _slot_stats_strip(main_sv: dict, main_slots: int, fallback_ctx: int) -> str:
-    """Optional compact per-slot telemetry strip (context fill + read/write t/s for Slot 0, 1, 2+, plus shared pool header in unified mode)."""
+    """Optional compact per-slot telemetry strip (context fill + read/write t/s for Slot 0, 1, 2+). Shown only when user toggles Stats ON."""
     if not (isinstance(main_sv, dict) and main_slots > 0):
         return ""
     smeta = main_sv.get("slot_meta") or {}
     meta_d = main_sv.get("meta") or {}
     plan_p = (main_sv.get("plan") or {}).get("params") or {}
     tot_ctx = int(meta_d.get("ctx") or plan_p.get("ctx") or 0)
-    is_uni = str(meta_d.get("kv_pool") or "").strip().lower() == "unified"
-    per_ctx_def = tot_ctx if (is_uni and tot_ctx) else ((tot_ctx // max(1, main_slots)) if tot_ctx else fallback_ctx)
-    hdr = ""
-    if is_uni and tot_ctx:
-        used_sum = sum(int((smeta.get(str(i)) or {}).get("n_tokens") or 0) for i in range(main_slots))
-        u_pct = min(100, round(100 * used_sum / max(1, tot_ctx)))
-        u_cls = "cv-bad" if u_pct >= 85 else ("cv-mid" if u_pct >= 65 else "cv-ok")
-        hdr = f"""<div class="row mono" style="gap:.35rem;font-size:.65rem;padding:.1rem .25rem;border-bottom:1px solid var(--border);align-items:center"><span class="chip cv-ok" style="font-size:.58rem;padding:0 .3rem">Unified KV</span><span class="{u_cls} grow">Shared pool: {used_sum / 1000:.1f}K / {tot_ctx // 1000}K ({u_pct}%)</span><span class="cv-dim">ub={plan_p.get("ubatch_size") or "?"}</span></div>"""
+    is_uni_meta = str(meta_d.get("kv_pool") or "").strip().lower() == "unified"
+    per_ctx_def = tot_ctx if (tot_ctx and is_uni_meta) else ((tot_ctx // max(1, main_slots)) if tot_ctx else fallback_ctx)
     rows = ""
     for i in range(main_slots):
         sm = smeta.get(str(i)) or {}
@@ -134,7 +128,7 @@ def _slot_stats_strip(main_sv: dict, main_slots: int, fallback_ctx: int) -> str:
         cap_tok = int(sm.get("n_ctx") or per_ctx_def or 32768)
         pct = min(100, round(100 * n_tok / max(1, cap_tok))) if n_tok else 0
         fill_cls = "cv-bad" if pct >= 85 else ("cv-mid" if pct >= 65 else "cv-dim")
-        fill_s = f"{n_tok / 1000:.1f}K tok" if is_uni else (f"{n_tok / 1000:.1f}K/{cap_tok // 1000}K ({pct}%)" if n_tok else f"0/{cap_tok // 1000}K")
+        fill_s = f"{n_tok / 1000:.1f}K/{cap_tok // 1000}K ({pct}%)" if n_tok else f"0/{cap_tok // 1000}K"
         c_n = int(sm.get("cache_n") or 0)
         c_s = f" [{c_n / 1000:.1f}K kv]" if c_n else ""
         r_s = f"R {sm['read_tps']} t/s" if sm.get("read_tps") else "R -"
@@ -145,7 +139,7 @@ def _slot_stats_strip(main_sv: dict, main_slots: int, fallback_ctx: int) -> str:
             <span class="{fill_cls} grow">{fill_s}{c_s}</span>
             <span class="cv-dim">{r_s} &middot; {w_s}</span>
         </div>"""
-    return f"""<div class="cv-slots-stats" style="margin-top:.2rem;border-top:1px solid var(--border);background:var(--bg)">{hdr}{rows}</div>"""
+    return f"""<div class="cv-slots-stats" style="margin-top:.2rem;border-top:1px solid var(--border);background:var(--bg)">{rows}</div>"""
 
 def _active_slots_strip(cid: str, fid: str, user: str, is_admin: bool) -> str:
     """Compact scrollable list of ACTIVE Slots 2+ ONLY (placed below status indicators and ABOVE chat so it never interferes with Send; excludes Slot 0/1 and finished runs)."""
@@ -363,28 +357,35 @@ def _core_system_text(spec: dict, t: dict, user: str) -> str:
     return _arranged_stream_prefix(spec, t, user)[0]
 
 def _stream_warm_opts(b: dict, ins: dict) -> dict:
-    """Single source of truth for stream warm options used by BOTH Prepare and Build / Finalize Core KV so n_stream (slots + kv_pool) always matches.
-    In `unified` mode, computes `portal_total_ctx` for unequal slot sizes (compact Slot 0 Exec ~16K + Slot 1 + larger `branch_num_ctx` Slot 2+ branches) within the shared pool."""
-    req_slots = int(ins.get("at_once") or 0) or 4
-    per_ctx = int(ins.get("num_ctx") or 0) or 32768
-    br_ctx = int(ins.get("branch_num_ctx") or 0)
-    kv_pool = str(ins.get("kv_pool") or "").strip().lower()
-    kv_t = str(ins.get("kv_type") or "").strip().lower() or "q8_0"
-    base_o = b.get("body", {}).get("options") or {}
-    tot_opt = {}
-    if kv_pool == "unified":
-        eff_br = max(per_ctx, br_ctx) if br_ctx else per_ctx
-        tot_opt["portal_total_ctx"] = max(per_ctx * req_slots, 16384 + per_ctx + max(0, req_slots - 2) * eff_br)
+    """Single source of truth for stream warm options used by BOTH Prepare and Build / Finalize Core KV so n_stream (slots + kv_pool) always matches."""
+    base_o = {k: v for k, v in (b.get("body", {}).get("options") or {}).items() if k != "portal_total_ctx"}
+    req_slots = int(ins.get("at_once") or 0) or int(base_o.get("parallel") or 0) or 4
+    per_ctx = int(ins.get("num_ctx") or 0) or int(base_o.get("num_ctx") or 0) or 32768
+    kv_t = str(ins.get("kv_cache_type") or ins.get("kv_type") or base_o.get("kv_cache_type") or "").strip().lower() or "q8_0"
+    kv_pool = str(ins.get("kv_pool") or base_o.get("kv_pool") or "").strip().lower()
     return {
         **base_o,
         "portal_plan": True,
         "min_slots": req_slots,
-        "parallel": max(req_slots, int(base_o.get("parallel") or 1)),
+        "parallel": req_slots,
         "num_ctx": per_ctx,
         "kv_cache_type": kv_t,
-        **tot_opt,
         **({"kv_pool": kv_pool} if kv_pool else {}),
     }
+
+async def _fitted_stream_warm_opts(p: dict, asset: str, b: dict, ins: dict) -> dict:
+    """Runs Portal's fit solver with the actual stream options (num_ctx, parallel, kv_pool, kv_cache_type) so the node receives a memory-fitted plan rather than an unscaled raw cap."""
+    opts = _stream_warm_opts(b, ins)
+    fit_mod = getattr(C.ROLES, "fit", None)
+    if fit_mod and not p.get("speaks"):
+        try:
+            pl = await fit_mod.plan_for(p, "chat", asset, {"options": opts}, resources=getattr(C.AV, "resources", None))
+            ov = (pl or {}).get("override") or {}
+            if ov:
+                opts = {**opts, **ov, "req_num_ctx": opts["num_ctx"], "min_slots": opts["min_slots"], **({"kv_pool": opts["kv_pool"]} if opts.get("kv_pool") else {})}
+        except Exception:
+            pass
+    return opts
 
 async def _live_topology(p: dict, asset: str, ins: dict) -> tuple:
     """Reads live (slots, kv_pool) from the node's running service so Core KV files are keyed to exact llama.cpp n_stream topology."""
@@ -684,7 +685,7 @@ async def _h_prepare(request, payload, imr):
                 need = (pl.get("roles") or {}).get("main") or {"needs": ["chat"]}
                 b = await C.ROLES.place(C.AV.lib, "main", need, C._cands("main", face.get("profiles", [])), pins.get("main"), face.get("case") or {}, user)
                 p, asset = C.AV.lib.get("provider", b["provider"]), b["asset"]
-                warm_opts = _stream_warm_opts(b, ins)
+                warm_opts = await _fitted_stream_warm_opts(p, asset, b, ins)
                 t0 = time.time()
                 w, dm_note = await asyncio.gather(_warm_main(p, asset, warm_opts), _warm_decide(ins))
                 live_slots_n, live_pool = await _live_topology(p, asset, ins)
@@ -860,7 +861,7 @@ async def _h_finalize(request, payload, imr):
             except Exception:
                 pass
             ins = C._turn_inputs(spec, t, user, think=False)
-            warm_opts = _stream_warm_opts(b, ins)
+            warm_opts = await _fitted_stream_warm_opts(p, asset, b, ins)
             await C.PROV.warm(p, "chat", asset, {"options": warm_opts}, hold=None)
             live_slots_n, live_pool = await _live_topology(p, asset, ins)
             inter_fn, core_fn = _core_kv_filenames(acct, live_slots_n, live_pool)
