@@ -119,7 +119,12 @@ async def cat_users(ctx, it) -> list:
     return [{"value": a, "label": a, "says": "the engine's own AI user" if a == C.BESIDE["reach_view"].R().PRIMARY else ""} for a in sorted(sc["accounts"]()) if "/" not in a and not sc["admin"](a)]   # an AI acts through an account of its own, never a primary user's
 async def cat_modes(ctx, it) -> list: return [{"value": m["id"], "label": m.get("name") or m["id"], "says": m.get("about", "")[:200]} for m in C.AV.lib.list("mode")]
 
-CATALOGUES = {"knowledge": cat_knowledge, "loras": cat_loras, "eyes": cat_eyes, "decide": cat_decide, "users": cat_users, "modes": cat_modes, "voices": cat_voices, "voice_places": cat_voice_places, "recognizers": cat_recognizers, "models": cat_models, "pipelines": cat_pipelines, "languages": cat_languages, "wake_words": cat_wake_words, "wake_recognizers": cat_wake_recognizers, "attend": cat_attend, "accounts": cat_accounts}
+async def cat_avatar_providers(ctx, it) -> list: return C.AVATAR.cat_providers()
+async def cat_avatar_presets(ctx, it) -> list: return C.AVATAR.cat_presets(ctx.t, ctx.user)
+async def cat_avatar_palettes(ctx, it) -> list: return C.AVATAR.cat_palettes(ctx.t, ctx.user)
+async def cat_avatar_models(ctx, it) -> list: return C.AVATAR.cat_models(ctx.t, ctx.user)
+
+CATALOGUES = {"knowledge": cat_knowledge, "loras": cat_loras, "eyes": cat_eyes, "decide": cat_decide, "users": cat_users, "modes": cat_modes, "voices": cat_voices, "voice_places": cat_voice_places, "recognizers": cat_recognizers, "models": cat_models, "pipelines": cat_pipelines, "languages": cat_languages, "wake_words": cat_wake_words, "wake_recognizers": cat_wake_recognizers, "attend": cat_attend, "accounts": cat_accounts, "avatar_providers": cat_avatar_providers, "avatar_presets": cat_avatar_presets, "avatar_palettes": cat_avatar_palettes, "avatar_models": cat_avatar_models}
 
 def _ids(entries: list) -> set: return {x["value"] for e in entries for x in [e, *(e.get("variants") or [])]}
 
@@ -255,7 +260,9 @@ async def _h_set(request, payload, imr):
         ctx = await _ctx(request, C.AV.lib.get("face", payload["face"]), C._talk(C._user(request), payload["cid"]), payload.get("set", ""))
         raw = {k: v for k, v in {**dict(ctx.vals.get(key) or {}), str(payload["lang"]).strip().lower(): raw}.items() if v}
     said, refused = await _apply(request, payload, [(key, raw)])
-    if not refused: C._changed(imr, "tessa:core_kv", "tessa:status")
+    if not refused:
+        if hasattr(C, "AVATAR"): C.AVATAR.on_settings_changed(C._user(request), payload["cid"], key)
+        C._changed(imr, "tessa:core_kv", "tessa:status", "avatar")
     return await _redraw(request, payload, imr, "; ".join(refused or said), bool(refused))
 
 async def _h_filter(request, payload, imr):

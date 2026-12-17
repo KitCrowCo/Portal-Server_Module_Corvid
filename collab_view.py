@@ -368,7 +368,8 @@ async def p_stream(c) -> str:
         mic_toggle_intent=mic_intent, speaker_toggle_intent=spk_intent,
         voice_opts=C.MEDIA.voice_opts(spec, t), extra_footer=C.MEDIA.attach_html(t["id"]),
     )
-    return f"""<div class="cv-interaction-frame"><div class="cv-interaction-top">{ctl_html}{proj_bar}</div><div class="cv-chat cv-interaction-chat">{chat_html}</div></div>"""
+    av_strip = C.AVATAR.render_slot(c.face["id"], t, user, "chat_top") if hasattr(C, "AVATAR") else ""
+    return f"""<div class="cv-interaction-frame"><div class="cv-interaction-top">{ctl_html}{proj_bar}</div>{av_strip}<div class="cv-chat cv-interaction-chat">{chat_html}</div></div>"""
 
 def _on(p: dict) -> str:
     if not p: return "no project loaded: nothing in particular is set before it"

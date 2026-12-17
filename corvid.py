@@ -4,7 +4,7 @@ import re, json, html, time, uuid, asyncio, traceback, importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import unquote, quote
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, WebSocket
 from fastapi.responses import HTMLResponse
 
 MODULE_META = {"label": "Corvid", "icon": "&#x1F426;", "description": "Faces of Aviary: converse, hand off work, see and steer what runs", "persistence": "user"}
@@ -33,8 +33,8 @@ def _beside(name: str):
     spec.loader.exec_module(mod)
     return mod
 
-BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf", "resources_view", "needs_view", "prompts_view", "loading_view", "status_view", "flow_view", "report_view", "watch_view", "members_view", "trace_view", "catalog_view", "spread_view", "scopes_view", "reach_view", "blocks_view", "collab_view", "sent_view", "voice_lab", "learn_view", "night_view", "voice_train_view", "settings_view", "verify_view")}
-MEDIA, ASSETS, MACHINES, FIGURES, SHELF, COLLAB = BESIDE["media"], BESIDE["assets"], BESIDE["machines"], BESIDE["figures"], BESIDE["shelf"], BESIDE["collab_view"]
+BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf", "resources_view", "needs_view", "prompts_view", "loading_view", "status_view", "flow_view", "report_view", "watch_view", "members_view", "trace_view", "catalog_view", "spread_view", "scopes_view", "reach_view", "blocks_view", "collab_view", "sent_view", "voice_lab", "learn_view", "night_view", "voice_train_view", "settings_view", "verify_view", "avatar_view")}
+MEDIA, ASSETS, MACHINES, FIGURES, SHELF, COLLAB, AVATAR = BESIDE["media"], BESIDE["assets"], BESIDE["machines"], BESIDE["figures"], BESIDE["shelf"], BESIDE["collab_view"], BESIDE["avatar_view"]
 
 # --- Parts ---
 
@@ -1100,6 +1100,7 @@ def _on_run_state(r, state: str):
     key = (user, cid)
     if (old := _NOTIFY_TIMERS.get(key)) and not old.done(): old.cancel()
     _NOTIFY_TIMERS[key] = _spawn(_flush_notify(user, cid))
+    AVATAR.on_branch_state(user, cid, state, r.meta.get("label") or r.meta.get("tool") or "")
     _spawn(_push_changed(user, "tessa:tasks", "tessa:status", "approvals", "runs"))
 
 async def _flush_notify(user: str, cid: str, delay_s: float = None):
@@ -1150,12 +1151,14 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, rout
     sp_on = (t.get("speech") or {}).get("speak_on")
     want_speak = MEDIA.speaks(spec, t, spoken) if sp_on is None else bool(sp_on)
     sp = MEDIA.Speaker(user, t, face, spec, uuid.uuid4().hex[:8], may) if want_speak else None
+    av_r = AVATAR.begin_turn(user, t, face, spec, may)
     is_stream = COLLAB.is_stream(cid)
     def watch(step, ev):
         if ev.get("type") not in ("text", "thinking"): return
         if is_stream and ev.get("type") == "thinking": return
         seen[ev["type"]] += ev["text"]
         if sp and ev["type"] == "text": sp.feed(ev["text"])
+        if av_r and ev["type"] == "text": av_r.feed(ev["text"])
         if time.time() - seen["sent"] > 0.12: seen["sent"] = time.time(); asyncio.ensure_future(push(cm.stream_content_html(cid, MEDIA.plain(seen["text"]), "" if is_stream else seen["thinking"][-2000:])))
     if is_stream and think is None and "think" not in (t.get("inputs") or {}): think = False
     t_turn0 = time.perf_counter()
@@ -1168,6 +1171,7 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, rout
     except Exception as e:
         traceback.print_exc()
         if sp: sp.cancel()
+        if av_r: av_r.cancel()
         err_txt = f"No answer: {type(e).__name__}: {e}"
         t = _talk(user, cid)
         if is_stream:
@@ -1254,6 +1258,7 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, rout
     _spawn(_push_changed(user, "tessa:tasks", "tessa:status", "approvals", "tessa:day"))
     if sp and state == "done": _spawn(MEDIA.spoken(user, t, mid, sp, _shown(ans_raw)))
     elif sp: sp.cancel()
+    if av_r: av_r.close(_shown(ans_raw), state, trigs_fired)
 
 def _short_of_memory(r, cid: str) -> list:
     err, bound = str(r.meta.get("error", "")), [b for b in (r.meta.get("bound") or {}).values() if isinstance(b, dict) and b.get("provider") and AV.lib.has("provider", b["provider"])]
@@ -1420,6 +1425,11 @@ async def _region_inner(request, state: dict, region: str, msg: str = "") -> str
     view_here = region == lay.get("run_view", "right")
     if region in ("left", "right") and top:
         return f"""<div class="cv-bar-frame"><div class="cv-bar-top">{top}</div><div class="scroll-pane cv cv-bar-body">{body}{"<div id='cv-run-view'></div>" if view_here else ""}</div></div>"""
+    if region == "main" and is_collab:
+        st_av = COLLAB.stream_of(host, user=_user(request), ident_id=tab.get("identity", ""))
+        av_top = AVATAR.render_slot(host["id"], st_av, _user(request), "workspace_top")
+        av_ov = AVATAR.render_slot(host["id"], st_av, _user(request), "overlay")
+        return f"""<div class="cv-main-frame">{av_top}<div class="scroll-pane cv cv-main-body">{top}{"<div id='cv-run-view'></div>" if view_here else ""}{body}</div>{av_ov}</div>"""
     return f"""<div class="scroll-pane cv">{top}{"<div id='cv-run-view'></div>" if view_here and region == "main" else ""}{body}{"<div id='cv-run-view'></div>" if view_here and region != "main" else ""}</div>"""
 
 async def _region(request, state: dict, region: str, msg: str = "") -> str:
@@ -1566,6 +1576,10 @@ async def voice_pick(request: Request, face: str, cid: str): return await MEDIA.
 async def res_tests(request: Request, face: str = ""): return HTMLResponse(BESIDE["resources_view"].tests_html(face if _admin(request) else ""))
 @router.get("/runs", response_class=HTMLResponse)
 async def runs(request: Request, face: str, key: str): return HTMLResponse(_run_list(request, AV.lib.get("face", face), key))
+@router.api_route("/avatar/{pid}/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
+async def avatar_proxy(request: Request, pid: str, path: str): return await AVATAR.proxy_http(request, pid, path)
+@router.websocket("/avatar/{pid}/ws")
+async def avatar_ws(websocket: WebSocket, pid: str): await AVATAR.proxy_ws(websocket, pid)
 
 def init_module(env: dict):
     global UI, BI, WS, IM, TM, CM, AV, PROV, ROLES, SEEN, STEPS, DATA, AVP
@@ -1578,6 +1592,7 @@ def init_module(env: dict):
     if hasattr(AV, "executive"):
         AV.executive.stream_reply_cb = _exec_reply
         AV.executive.wake_main_cb = _exec_wake_main
+        AV.executive.event_cb = AVATAR.on_exec_event
     for p in ("now", "runs", "panel", "loading", "machine_age", "machine_section", "machines_grid", "downloads", "install", "offer_status", "res_tests", "voice_pick", "code_updates", "report"): env.get("quiet_log", lambda x: None)(f"{_P}/{p}")
     IM = env["InterfaceManager"](nesting_level=1, db_path=f"""{env["data_dir"]}/im_registry.db""")
     TM = BI.TabManager(namespace="corvid", tab_bar_id="cv-tab-bar", content_id="cv-workspace", render_content_fn=_tab_content, intent_prefix="corvid", IM=IM, scope="user", allow_new=False, closable=False)
@@ -1658,5 +1673,22 @@ CSS = """
 .cv-bar-body{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:.35rem .5rem}
 .cv-interaction-chat{flex:1;min-height:0;overflow:hidden;height:auto!important}
 .cv-slots-strip::-webkit-scrollbar{width:.25rem}
-"""
 
+.cv-main-frame{flex:1;height:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden;position:relative}
+.cv-main-body{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.cv-avatar-drawer{flex:none;height:var(--cv-av-h,24dvh);min-height:8rem;max-height:48dvh;display:flex;flex-direction:column;border-bottom:var(--border-thick) solid var(--border);background:var(--surface);overflow:hidden;transition:height .2s ease}
+.cv-avatar-drawer.cv-avatar-collapsed{height:1.75rem!important;min-height:1.75rem!important}
+.cv-avatar-bar{flex:none;display:flex;align-items:center;gap:.25rem;padding:.15rem .4rem;font-size:.72rem;background:var(--bg_panel);border-bottom:var(--border-thick) solid var(--border)}
+.cv-avatar-drawer.cv-avatar-collapsed .cv-avatar-bar{border-bottom:none}
+.cv-avatar-frame{flex:1;width:100%;height:100%;min-height:0;border:0;background:transparent;display:block}
+.cv-avatar-overlay{position:absolute;right:.6rem;bottom:.6rem;width:min(18rem,42vw);height:min(22rem,42dvh);z-index:18;display:flex;flex-direction:column;pointer-events:none;border-radius:var(--radius);overflow:visible}
+.cv-avatar-overlay.cv-avatar-collapsed{height:auto;width:auto}
+.cv-avatar-ov-bar{pointer-events:auto;align-self:flex-end;display:flex;align-items:center;gap:.2rem;padding:.12rem .35rem;border-radius:var(--radius);background:color-mix(in srgb,var(--bg_panel) 84%,transparent);border:var(--border-thick) solid var(--border);font-size:.68rem}
+.cv-avatar-overlay .cv-avatar-frame{pointer-events:none}
+@media (max-width:46rem){
+  .cv-interaction-top{padding:.22rem .32rem}
+  .cv-avatar-drawer{height:min(var(--cv-av-h,24dvh),13.5rem);min-height:6.5rem}
+  .cv-avatar-overlay{width:min(13rem,52vw);height:min(15rem,36dvh);right:.3rem;bottom:.3rem}
+  .cv-bar-body,.cv-main-body{padding:.25rem .35rem}
+}
+"""

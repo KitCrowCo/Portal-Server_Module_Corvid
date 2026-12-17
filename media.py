@@ -679,6 +679,7 @@ class Speaker:
                     vkey = f"""{p["id"]}:info:voice_list"""
                     if not ((getattr(C.AV.seen, "data", {}) or {}).get(vkey, {}).get("value") or {}).get("installed"):
                         C.AV.seen.forget(vkey)
+                    if hasattr(C, "AVATAR"): C.AVATAR.on_spoken_chunk(C._talk(self.user, self.cid), said)
                     await self._push({"seq": self.seq, "audio_b64": play_b64, "format": fmt, "text": said, "lang": lang, "voice": self._voice_of(lang)})
                 except (ValueError, KeyError, C.PROV.ProviderError) as e:
                     self.failed = self.failed or str(e)

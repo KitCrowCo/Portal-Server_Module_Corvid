@@ -28,6 +28,76 @@
      "about": "0 or empty: all of today, fitted to the model's window."
     }
    ]
+  },
+  {
+   "id": "avatar_window",
+   "title": "Avatar display (off by default)",
+   "about": "Visual avatar surface for this window only (per user). Leaving this off keeps browser and network usage at zero.",
+   "items": [
+    {
+     "key": "avatar_ui",
+     "label": "Avatar placement",
+     "at": "window.avatar_ui",
+     "type": "choice",
+     "options": [
+      [
+       "",
+       "Off (default)"
+      ],
+      [
+       "off",
+       "Off"
+      ],
+      [
+       "chat_top",
+       "Collapsible top strip over Interaction chat (~1/4 screen, mobile-friendly)"
+      ],
+      [
+       "workspace_top",
+       "Collapsible top strip below tabs over Center workspace (~1/4 screen)"
+      ],
+      [
+       "overlay",
+       "Transparent no-BG overlay over working area (click-through)"
+      ]
+     ],
+     "about": "Can also be folded or switched in one tap from the avatar bar while active."
+    }
+   ],
+   "tuning": [
+    {
+     "key": "avatar_height",
+     "label": "Top strip height (% of screen)",
+     "at": "window.avatar_height",
+     "type": "number",
+     "min": 14,
+     "max": 50,
+     "step": 1,
+     "when": {
+      "avatar_ui": [
+       "chat_top",
+       "workspace_top"
+      ]
+     },
+     "about": "Default 24 (about 1/4 of screen height); capped automatically on narrow phones."
+    },
+    {
+     "key": "avatar_provider",
+     "label": "Avatar service provider",
+     "at": "window.avatar_provider",
+     "type": "pick",
+     "source": "avatar_providers",
+     "empty": "Auto (first registered Avatar service)",
+     "when": {
+      "avatar_ui": [
+       "chat_top",
+       "workspace_top",
+       "overlay"
+      ]
+     },
+     "about": "Which registered Portal Avatar server renders this window (proxied same-origin for HTTPS/mobile)."
+    }
+   ]
   }
  ]
 }

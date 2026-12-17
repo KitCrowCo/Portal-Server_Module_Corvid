@@ -29,7 +29,7 @@
      "type": "pick",
      "source": "decide",
      "empty": "Auto (cluster default judge binding if set)",
-     "about": "Fast System One / decide model (e.g. Kev-9B on N3) used to route incoming turns without stalling Tessa's main model."
+     "about": "Fast System One / decide model (e.g. Kev-9B on N3) used to route incoming turns without stalling the AI's main model."
     }
    ],
    "tuning": [
@@ -146,6 +146,104 @@
      "type": "panel",
      "panel": "roles",
      "label": "Deeper: models by role"
+    }
+   ]
+  },
+  {
+   "id": "avatar_ops",
+   "title": "Avatar reaction stream (off by default)",
+   "about": "Operational stream that updates the entity's avatar from chunked reply steps and Executive Function loop events. Off by default to save compute/slots.",
+   "items": [
+    {
+     "key": "avatar_engine",
+     "label": "Avatar stream engine",
+     "at": "input.avatar_engine",
+     "type": "choice",
+     "options": [
+      [
+       "",
+       "Off (default - 0 extra resources)"
+      ],
+      [
+       "off",
+       "Off"
+      ],
+      [
+       "lifecycle",
+       "Lifecycle & TTS lip-sync only (0 LLM tokens)"
+      ],
+      [
+       "chunked_decide",
+       "Chunked decision stream (small model reacts per sentence chunk)"
+      ],
+      [
+       "chunked_slot",
+       "Chunked entity micro-stream (recycled short-context slot on entity model)"
+      ]
+     ],
+     "about": "Mirrors TTS chunking: finished sentences and executive updates flow through an ordered non-blocking queue."
+    },
+    {
+     "key": "avatar_exec_sync",
+     "label": "Respond to Executive Function loop & background branches",
+     "at": "input.avatar_exec_sync",
+     "type": "toggle",
+     "when": {
+      "avatar_engine": [
+       "lifecycle",
+       "chunked_decide",
+       "chunked_slot"
+      ]
+     },
+     "about": "Mirrors Slot 0 lifecycle, interjections, active branch work, and stall alerts onto the avatar."
+    }
+   ],
+   "tuning": [
+    {
+     "key": "avatar_model",
+     "label": "Reaction stream model override",
+     "at": "input.avatar_model",
+     "type": "pick",
+     "source": "decide",
+     "empty": "Auto (Decision model for chunked_decide, entity model for chunked_slot)",
+     "when": {
+      "avatar_engine": [
+       "chunked_decide",
+       "chunked_slot"
+      ]
+     },
+     "about": "Optional small fast model pinned specifically for avatar state decisions."
+    },
+    {
+     "key": "avatar_min_interval",
+     "label": "Minimum seconds between LLM reaction updates",
+     "at": "input.avatar_min_interval",
+     "type": "number",
+     "min": 0.5,
+     "max": 15,
+     "step": 0.5,
+     "when": {
+      "avatar_engine": [
+       "chunked_decide",
+       "chunked_slot"
+      ]
+     },
+     "about": "Default 1.8s so rapid short sentences coalesce cleanly instead of queueing bursts."
+    },
+    {
+     "key": "avatar_id_slot",
+     "label": "Recycled micro-stream slot ID (-1 = ephemeral/auto)",
+     "at": "input.avatar_id_slot",
+     "type": "number",
+     "min": -1,
+     "max": 16,
+     "step": 1,
+     "when": {
+      "avatar_engine": [
+       "chunked_slot"
+      ]
+     },
+     "about": "Optional llama-server slot ID when running the recycled entity micro-stream."
     }
    ]
   }

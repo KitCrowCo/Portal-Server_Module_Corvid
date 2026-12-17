@@ -96,6 +96,15 @@
      ],
      "empty": "none: the speaking machine's",
      "about": "How it sounds wherever it speaks; where it is spoken is decided when it speaks."
+    },
+    {
+     "key": "avatar_preset",
+     "label": "Its visual avatar (preset)",
+     "at": "identity.avatar_preset",
+     "type": "pick",
+     "source": "avatar_presets",
+     "empty": "none (no linked avatar)",
+     "about": "Visual identity linked from the Portal Avatar service (L1-L4 preset). Turn the display and reaction stream on per window or in operations."
     }
    ],
    "tuning": [
@@ -112,6 +121,60 @@
      "at": "identity.voice_about",
      "type": "long",
      "rows": 2
+    },
+    {
+     "key": "avatar_level",
+     "label": "Avatar rendering level override",
+     "at": "identity.avatar_level",
+     "type": "choice",
+     "options": [
+      [
+       "",
+       "from preset"
+      ],
+      [
+       "1",
+       "L1: 2D Cat / Animal SVG"
+      ],
+      [
+       "2",
+       "L2: 2.5D Cel Bust"
+      ],
+      [
+       "3",
+       "L3: 2.5D Cel Full Body"
+      ],
+      [
+       "4",
+       "L4: 3D glTF / VRM"
+      ]
+     ],
+     "about": "Optional level override on top of the linked avatar preset."
+    },
+    {
+     "key": "avatar_palette",
+     "label": "Avatar saved color & adjustment palette",
+     "at": "identity.avatar_palette",
+     "type": "pick",
+     "source": "avatar_palettes",
+     "empty": "preset default",
+     "about": "Optional saved color and motion palette applied when this entity's avatar connects."
+    },
+    {
+     "key": "avatar_model_3d",
+     "label": "Avatar 3D model (.glb / .vrm)",
+     "at": "identity.avatar_model_3d",
+     "type": "pick",
+     "source": "avatar_models",
+     "empty": "preset default",
+     "about": "Optional 3D model file from the Portal Avatar service when running at L4."
+    },
+    {
+     "key": "avatar_stream",
+     "label": "Avatar stream ID (optional)",
+     "at": "identity.avatar_stream",
+     "type": "text",
+     "about": "Stream ID on the Avatar service (empty: uses this identity's account name)."
     }
    ],
    "advanced": [
