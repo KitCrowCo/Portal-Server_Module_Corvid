@@ -494,9 +494,9 @@ class AvatarReactor:
             body["session"] = f"avatar-{self.sid}"
             if self.eng["id_slot"] >= -1: body["id_slot"] = self.eng["id_slot"]
         try:
-            r = await C.PROV.run(p_llm, "chat", body, timeout=8.0)
-            res = r.get("result") or {}
-            txt = res.get("text") or (res.get("message") or {}).get("content") or ""
+            r = await asyncio.wait_for(C.PROV.run(p_llm, "chat", body), timeout=8.0)
+            res = r.get("result") if isinstance(r.get("result"), dict) else {}
+            txt = str(r.get("text") or res.get("text") or (res.get("message") or {}).get("content") or "")
             return _parse_reaction_json(txt) or {"action": "speaking"}
         except Exception:
             return {"action": "speaking"}

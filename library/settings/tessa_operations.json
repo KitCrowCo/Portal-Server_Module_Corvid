@@ -204,7 +204,7 @@
      "label": "Reaction stream model override",
      "at": "input.avatar_model",
      "type": "pick",
-     "source": "decide",
+     "source": "avatar_llm",
      "empty": "Auto (Decision model for chunked_decide, entity model for chunked_slot)",
      "when": {
       "avatar_engine": [

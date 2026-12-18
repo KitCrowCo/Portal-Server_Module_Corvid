@@ -123,8 +123,14 @@ async def cat_avatar_providers(ctx, it) -> list: return C.AVATAR.cat_providers()
 async def cat_avatar_presets(ctx, it) -> list: return C.AVATAR.cat_presets(ctx.t, ctx.user)
 async def cat_avatar_palettes(ctx, it) -> list: return C.AVATAR.cat_palettes(ctx.t, ctx.user)
 async def cat_avatar_models(ctx, it) -> list: return C.AVATAR.cat_models(ctx.t, ctx.user)
+async def cat_avatar_llm(ctx, it) -> list:
+    seen, out = set(), []
+    for e in [*_role_cat(ctx, ["decide"]), *_role_cat(ctx, ["chat"])]:
+        if e["value"] not in seen:
+            seen.add(e["value"]); out.append(e)
+    return out
 
-CATALOGUES = {"knowledge": cat_knowledge, "loras": cat_loras, "eyes": cat_eyes, "decide": cat_decide, "users": cat_users, "modes": cat_modes, "voices": cat_voices, "voice_places": cat_voice_places, "recognizers": cat_recognizers, "models": cat_models, "pipelines": cat_pipelines, "languages": cat_languages, "wake_words": cat_wake_words, "wake_recognizers": cat_wake_recognizers, "attend": cat_attend, "accounts": cat_accounts, "avatar_providers": cat_avatar_providers, "avatar_presets": cat_avatar_presets, "avatar_palettes": cat_avatar_palettes, "avatar_models": cat_avatar_models}
+CATALOGUES = {"knowledge": cat_knowledge, "loras": cat_loras, "eyes": cat_eyes, "decide": cat_decide, "users": cat_users, "modes": cat_modes, "voices": cat_voices, "voice_places": cat_voice_places, "recognizers": cat_recognizers, "models": cat_models, "pipelines": cat_pipelines, "languages": cat_languages, "wake_words": cat_wake_words, "wake_recognizers": cat_wake_recognizers, "attend": cat_attend, "accounts": cat_accounts, "avatar_providers": cat_avatar_providers, "avatar_presets": cat_avatar_presets, "avatar_palettes": cat_avatar_palettes, "avatar_models": cat_avatar_models, "avatar_llm": cat_avatar_llm}
 
 def _ids(entries: list) -> set: return {x["value"] for e in entries for x in [e, *(e.get("variants") or [])]}
 
