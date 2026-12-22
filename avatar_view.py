@@ -85,7 +85,7 @@ def _base_url(p: dict) -> str:
 
 
 async def _fetch_json(url: str, timeout: float = 4.0) -> dict:
-    async with httpx.AsyncClient(timeout=timeout) as cli:
+    async with httpx.AsyncClient(verify=C.PROV.TLS, timeout=timeout) as cli:
         r = await cli.get(url)
         r.raise_for_status()
         return r.json()
@@ -179,7 +179,7 @@ async def send_command(p: dict, payload: dict, timeout: float = 3.0) -> bool:
     base = _base_url(p)
     if not base: return False
     try:
-        async with httpx.AsyncClient(timeout=timeout) as cli:
+        async with httpx.AsyncClient(verify=C.PROV.TLS, timeout=timeout) as cli:
             r = await cli.post(f"{base}/api/command", json=payload)
             return r.status_code < 400
     except Exception:
@@ -192,7 +192,7 @@ async def send_speak(p: dict, sid: str, text: str, emotion: str = "") -> bool:
     body = {"stream_id": sid, "text": str(text)[:400]}
     if emotion in VALID_EMOTIONS: body["emotion"] = emotion
     try:
-        async with httpx.AsyncClient(timeout=3.0) as cli:
+        async with httpx.AsyncClient(verify=C.PROV.TLS, timeout=3.0) as cli:
             r = await cli.post(f"{base}/api/speak", json=body)
             return r.status_code < 400
     except Exception:
@@ -216,7 +216,7 @@ async def sync_identity(t: dict, user: str = "", force: bool = False) -> bool:
     if not force and _SYNCED_FP.get((p["id"], sid)) == fp:
         return True
     try:
-        async with httpx.AsyncClient(timeout=5.0) as cli:
+        async with httpx.AsyncClient(verify=C.PROV.TLS, timeout=5.0) as cli:
             if preset:
                 await cli.post(f"""{base}/api/presets/{quote(preset)}/load?stream_id={quote(sid)}""")
             if palette:
@@ -263,7 +263,7 @@ async def proxy_http(request: Request, pid: str, path: str) -> Response:
     hdrs = {}
     if ct := request.headers.get("content-type"): hdrs["content-type"] = ct
     try:
-        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as cli:
+        async with httpx.AsyncClient(verify=C.PROV.TLS, timeout=20.0, follow_redirects=True) as cli:
             r = await cli.request(request.method, target, content=body if body else None, headers=hdrs)
     except Exception as e:
         return HTMLResponse(f"""<div style="font-family:sans-serif;padding:.6rem;color:#cbd5e1;font-size:.8rem">Avatar service unreachable ({C._esc(type(e).__name__)}).</div>""", status_code=502)
@@ -328,43 +328,31 @@ def _embed_src(p: dict, t: dict, overlay: bool) -> str:
     return f"""{C._P}/avatar/{quote(p["id"])}/embed?{urlencode(q)}"""
 
 
+PLACES = (("off", "off"), ("chat_top", "above the chat"), ("workspace_top", "above the workspace"), ("overlay", "over the workspace"))
+
+def menu_html(face_id: str, t: dict, user: str, on: bool) -> str:
+    """Where the avatar shows and what drives it. The center pane offers it while there is none (on=False); once it shows, the conversation's own controls hold it (on=True). Nothing when no Avatar service is registered and none is switched on."""
+    cfg = ui_config(t, user)
+    if (cfg["mode"] != "off") != on or not (on or avatar_providers()): return ""
+    eng = engine_config(t)["engine"]
+    why = "" if not on else "no Avatar service registered (Parrot &gt; Other servers)" if not resolve_provider(t, user, cfg["provider"]) else "moves with the voice only; what drives it is set in How its turns run" if eng == "off" else C._esc(eng.replace("_", " "))
+    return f"""<select name="mode" class="cv-ctl-pick" title="Where the avatar shows (this window only)" hx-trigger="change" {C._act("avatar_ui", face=face_id, cid=t["id"])}>{"".join(f'<option value="{v}"{" selected" if v == cfg["mode"] else ""}>Avatar: {l}</option>' for v, l in PLACES)}</select>{f'<span class="cv-dim">{why}</span>' if why else ""}"""
+
+def fold_html(face_id: str, t: dict, user: str) -> str:
+    """Folds a shown avatar away and back; "" while none is shown."""
+    cfg = ui_config(t, user)
+    return C._btn("&#x1F464;", "avatar_ui", "cv-ib" + (" cv-dim" if cfg["collapsed"] else ""), face=face_id, cid=t["id"], toggle_collapse="1", title="Show the avatar again" if cfg["collapsed"] else "Fold the avatar away") if cfg["mode"] != "off" else ""
+
 def render_slot(face_id: str, t: dict, user: str, slot: str) -> str:
-    """Renders the collapsible avatar drawer or no-BG overlay for `slot` (`chat_top`, `workspace_top`, or `overlay`).
-    Returns empty string immediately when `window.avatar_ui` is off or assigned to another slot."""
+    """The avatar itself in `slot` (`chat_top`, `workspace_top`, or `overlay`): only its picture, as its controls are in the conversation's own (menu_html). Empty when it is off, folded, shown elsewhere, or no Avatar service is there."""
     if not t: return ""
     cfg = ui_config(t, user)
-    if cfg["mode"] != slot: return ""
-    p = resolve_provider(t, user, cfg["provider"])
-    ident = C.COLLAB.ident_of(t) if C.COLLAB.is_stream(t.get("id", "")) else {}
-    name = str(ident.get("name") or t.get("title") or "AI")
-    cid = t["id"]
-    eng = engine_config(t)["engine"]
-    eng_chip = f"""<span class="chip cv-ok">{C._esc(eng)}</span>""" if eng != "off" else """<span class="chip">stream off</span>"""
-
-    if not p:
-        return f"""<div id="cv-avatar-{slot}" class="cv-avatar-drawer cv-avatar-collapsed"><div class="cv-avatar-bar"><b class="grow">{C._esc(name)} Avatar</b><span class="cv-dim">No Avatar service registered (Parrot &gt; Other servers)</span>{C._btn("Hide", "avatar_ui", "ui-btn cv-small", face=face_id, cid=cid, mode="off")}</div></div>"""
-
+    if cfg["mode"] != slot or cfg["collapsed"] or not (p := resolve_provider(t, user, cfg["provider"])): return ""
+    name = str((C.COLLAB.ident_of(t) if C.COLLAB.is_stream(t.get("id", "")) else {}).get("name") or t.get("title") or "AI")
     _spawn(sync_identity(t, user))
-    src = _embed_src(p, t, overlay=(slot == "overlay"))
-    coll = cfg["collapsed"]
-    tog_lbl = "&#x25BE; Show" if coll else "&#x25B4; Fold"
-    tog_btn = C._btn(tog_lbl, "avatar_ui", "ui-btn cv-small", face=face_id, cid=cid, toggle_collapse="1", title="Collapse or expand avatar")
-    m_btns = (
-        (C._btn("Chat", "avatar_ui", "ui-btn cv-small", face=face_id, cid=cid, mode="chat_top", title="Dock above chat") if slot != "chat_top" else "")
-        + (C._btn("Top", "avatar_ui", "ui-btn cv-small", face=face_id, cid=cid, mode="workspace_top", title="Dock below top tabs over workspace") if slot != "workspace_top" else "")
-        + (C._btn("Overlay", "avatar_ui", "ui-btn cv-small", face=face_id, cid=cid, mode="overlay", title="Transparent no-BG overlay over working area") if slot != "overlay" else "")
-        + C._btn("&#x2715;", "avatar_ui", "ui-btn cv-small", face=face_id, cid=cid, mode="off", title="Turn off avatar display")
-    )
-
-    if slot == "overlay":
-        cls = "cv-avatar-overlay cv-avatar-collapsed" if coll else "cv-avatar-overlay"
-        frame = "" if coll else f"""<iframe class="cv-avatar-frame" src="{C._esc(src)}" title="{C._esc(name)} avatar" allow="autoplay"></iframe>"""
-        return f"""<div id="cv-avatar-overlay" class="{cls}"><div class="cv-avatar-ov-bar"><span class="cv-dim">{C._esc(name)}</span>{eng_chip}{tog_btn}{m_btns}</div>{frame}</div>"""
-
-    cls = "cv-avatar-drawer cv-avatar-collapsed" if coll else "cv-avatar-drawer"
-    h_style = f""" style="--cv-av-h:{cfg["height"]}dvh" """ if not coll else ""
-    frame = "" if coll else f"""<iframe class="cv-avatar-frame" src="{C._esc(src)}" title="{C._esc(name)} avatar" allow="autoplay"></iframe>"""
-    return f"""<div id="cv-avatar-{slot}" class="{cls}"{h_style}><div class="cv-avatar-bar"><b class="grow">{C._esc(name)}</b>{eng_chip}{tog_btn}{m_btns}</div>{frame}</div>"""
+    frame = f"""<iframe class="cv-avatar-frame" src="{C._esc(_embed_src(p, t, overlay=slot == "overlay"))}" title="{C._esc(name)} avatar" allow="autoplay"></iframe>"""
+    if slot == "overlay": return f"""<div id="cv-avatar-overlay" class="cv-avatar-overlay">{frame}</div>"""
+    return f"""<div id="cv-avatar-{slot}" class="cv-avatar-drawer" style="--cv-av-h:{cfg["height"]}dvh">{frame}</div>"""
 
 
 async def _h_avatar_ui(request, payload, imr):
@@ -381,6 +369,7 @@ async def _h_avatar_ui(request, payload, imr):
             cur["avatar_collapsed"] = False
     t = {**t, "window": {**(t.get("window") or {}), user: cur}}
     C._talk_save(user, t)
+    C._changed(imr, "tessa:status")
     return await C._refresh(request, imr, fid)
 
 
@@ -415,11 +404,6 @@ async def _resolve_llm_binding(face: dict, t: dict, user: str, eng: dict) -> tup
         pid, asset = pick.split("|", 1)
         if C.AV.lib.has("provider", pid): return C.AV.lib.get("provider", pid), asset
     if eng["engine"] == "chunked_decide":
-        # Prefer conversation decision_model -> cluster judge role -> decide capability
-        dm = str((t.get("inputs") or {}).get("decision_model") or "").strip()
-        if dm and "|" in dm and not dm.startswith("~pool|"):
-            pid, asset = dm.split("|", 1)
-            if C.AV.lib.has("provider", pid): return C.AV.lib.get("provider", pid), asset
         try:
             b = await C.ROLES.place(C.AV.lib, "judge", {"needs": ["decide"]}, C._cands("judge", face.get("profiles", [])), None, face.get("case") or {}, user)
             return C.AV.lib.get("provider", b["provider"]), b.get("asset", "")
@@ -512,7 +496,7 @@ class AvatarReactor:
                         self.pending_text = ""
                     await self._finish(item.get("state", "done"), item.get("triggers") or [])
                     return
-                # Coalesce rapid chunks so we never flood the decision model or Avatar server
+                # Coalesce rapid chunks so neither the deciding model nor the Avatar server is flooded
                 self.pending_text = f"{self.pending_text} {item}".strip() if self.pending_text else str(item)
                 now = time.monotonic()
                 if self.eng["engine"] == "lifecycle":

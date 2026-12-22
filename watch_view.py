@@ -1,4 +1,4 @@
-"""watch_view.py - a dashboard: small views tied to the keys of a run (Tessa design rule 7). A view names keys and nothing else; the engine knows nothing of views. The views come from the panel's spec ("views"), else from the pipeline's own data ("views"), so a pipeline carries the dashboard its author meant and a face may show another.
+"""watch_view.py - a dashboard: small views tied to the keys of a run . A view names keys and nothing else; the engine knows nothing of views. The views come from the panel's spec ("views"), else from the pipeline's own data ("views"), so a pipeline carries the dashboard its author meant and a face may show another.
 View types, each {"type", "title", ...}:
 - "progress": {"step"}: the items of a for-each pipeline step (in the run, or in any run under it) done, working and failed, of all
 - "count": {"key", "label"}: how many: the length of a list key (or 1 for any other value), over every run under this one that holds it

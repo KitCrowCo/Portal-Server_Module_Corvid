@@ -124,7 +124,7 @@ def _diagnose_structure(plan: dict) -> dict:
         miss = [n for n in _step_needs(s) if n not in giver and n not in start]
         if miss: missing_by_step[s["id"]] = miss
     try:
-        expanded = C.AVP.expand(plan, lambda pid: C.AV.lib.get("pipeline", pid) if C.AV.lib.has("pipeline", pid) else {}) if hasattr(C.AVP, "expand") else plan
+        expanded = C.AVP.expand(plan, resolve=lambda pid: C.AV.lib.get("pipeline", pid) if C.AV.lib.has("pipeline", pid) else {}) if hasattr(C.AVP, "expand") else plan
         C.AVP.check(expanded, C.AV.types)
         unreached = sorted(C.AVP.unreached(expanded, C.AVP.given(expanded)))
     except Exception as e:
@@ -385,7 +385,7 @@ def _step(c, pid: str) -> str:
     return f"""{head}<div class="row" style="gap:.3rem"><b class="mono">{C._esc(path)}</b><span class="chip">{C._esc(s["type"])}</span></div>{C._dim(_what(s))}<div><b>Keys In (needs)</b>{from_ or C._dim("-")}</div><div><b>Keys Out (gives)</b> {_chips(_step_gives(s))}</div>{f"<div><b>Roles</b> {_chips(roles)}</div>" if roles else ""}{edit}"""
 
 def _checked(plan: dict) -> str:
-    expanded = C.AVP.expand(plan, lambda pid: C.AV.lib.get("pipeline", pid) if C.AV.lib.has("pipeline", pid) else {}) if hasattr(C.AVP, "expand") else plan
+    expanded = C.AVP.expand(plan, resolve=lambda pid: C.AV.lib.get("pipeline", pid) if C.AV.lib.has("pipeline", pid) else {}) if hasattr(C.AVP, "expand") else plan
     C.AVP.check(expanded, C.AV.types)
     used = {k for s in expanded["steps"] for k in C.AVP.needs(s)}
     idle = sorted({k for s in expanded["steps"] for k in s.get("gives", []) if k not in used})

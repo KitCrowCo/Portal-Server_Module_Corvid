@@ -4,7 +4,6 @@ Users granted edit on account:create (in addition to admins) may create non-admi
 import time
 
 C = None
-THING_KINDS = ("pool", "pipeline", "machine", "module", "tool", "file", "library", "account")
 
 def init(c):
     global C

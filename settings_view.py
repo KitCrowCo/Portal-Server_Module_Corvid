@@ -113,7 +113,6 @@ def _offered(cap: str) -> list: return sorted({x["name"] for o in C._offers_now(
 async def cat_knowledge(ctx, it) -> list: return [{"value": n, "label": n} for n in _offered("knowledge_query")]
 async def cat_loras(ctx, it) -> list: return [{"value": n, "label": n} for n in _offered("lora")]
 async def cat_eyes(ctx, it) -> list: return _role_cat(ctx, ["vision"])
-async def cat_decide(ctx, it) -> list: return _role_cat(ctx, ["decide"])
 async def cat_users(ctx, it) -> list:
     sc = C.ENV["services"]["scope"]
     return [{"value": a, "label": a, "says": "the engine's own AI user" if a == C.BESIDE["reach_view"].R().PRIMARY else ""} for a in sorted(sc["accounts"]()) if "/" not in a and not sc["admin"](a)]   # an AI acts through an account of its own, never a primary user's
@@ -130,7 +129,7 @@ async def cat_avatar_llm(ctx, it) -> list:
             seen.add(e["value"]); out.append(e)
     return out
 
-CATALOGUES = {"knowledge": cat_knowledge, "loras": cat_loras, "eyes": cat_eyes, "decide": cat_decide, "users": cat_users, "modes": cat_modes, "voices": cat_voices, "voice_places": cat_voice_places, "recognizers": cat_recognizers, "models": cat_models, "pipelines": cat_pipelines, "languages": cat_languages, "wake_words": cat_wake_words, "wake_recognizers": cat_wake_recognizers, "attend": cat_attend, "accounts": cat_accounts, "avatar_providers": cat_avatar_providers, "avatar_presets": cat_avatar_presets, "avatar_palettes": cat_avatar_palettes, "avatar_models": cat_avatar_models, "avatar_llm": cat_avatar_llm}
+CATALOGUES = {"knowledge": cat_knowledge, "loras": cat_loras, "eyes": cat_eyes, "users": cat_users, "modes": cat_modes, "voices": cat_voices, "voice_places": cat_voice_places, "recognizers": cat_recognizers, "models": cat_models, "pipelines": cat_pipelines, "languages": cat_languages, "wake_words": cat_wake_words, "wake_recognizers": cat_wake_recognizers, "attend": cat_attend, "accounts": cat_accounts, "avatar_providers": cat_avatar_providers, "avatar_presets": cat_avatar_presets, "avatar_palettes": cat_avatar_palettes, "avatar_models": cat_avatar_models, "avatar_llm": cat_avatar_llm}
 
 def _ids(entries: list) -> set: return {x["value"] for e in entries for x in [e, *(e.get("variants") or [])]}
 

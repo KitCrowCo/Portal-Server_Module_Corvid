@@ -41,6 +41,26 @@ async def _h_measure_rebuild(request, payload, imr):
     C._changed(imr, "chart", "usage")
     return imr.oob(C._note(f"Read {n} runs again from their folders."), "cv-msg")
 
+# --- What is kept, and for how long ---
+
+_KEEP = (("keep_runs_days", "Runs that are over", "Their folders: every step, text and picture of the run. A run that waits for someone stays."), ("keep_figures_days", "Measurements", "The rows behind the chart and usage above, and the log of the executive looks. What the planner learned about a model is not touched."))
+
+async def p_keeping(c) -> str:
+    pol, runs, n, did = C.AV.policy(), [r for r in C.AV.director.runs.values() if "~" not in r.id], C.AV.measure.counts(), C.AV.tidied
+    now = {"keep_runs_days": f"""{len(runs)} now, the oldest from {C._when(min(float(r.meta["created"]) for r in runs))}""" if runs else "none now", "keep_figures_days": f"""{n["work"]} pieces of work now, since {C._when(n["since"])}"""}
+    rows = "".join(f"""<label class="row" title="{C._esc(about)}">{label} <input type="number" name="{k}" value="{pol[k]:g}" min="0" step="any" class="module-select" style="width:4.5rem"> days <span class="cv-dim">{now[k]}</span></label>""" for k, label, about in _KEEP)
+    if not C._admin(c.request): return rows + C._dim("Set by a portal admin.")
+    last = f"""Last cleared {C._when(did["t"])}: {did["runs"]} runs, {did["work"]} measurements, {did["log"]} log lines.""" if did else "Nothing cleared since the portal started; it looks once an hour."
+    return f"""<form id="cv-keep-f" onsubmit="return false">{rows}<div class="row">{C._btn("Save", "keeping_save", include="#cv-keep-f")}{C._btn("Clear now", "keeping_save", now="1", include="#cv-keep-f", confirm="Save these days and clear what is older now? It cannot be brought back.")}<span class="cv-dim">0: kept for ever. {last}</span></div></form>"""
+
+async def _h_keeping_save(request, payload, imr):
+    if not C._admin(request): return imr.oob(C._note("Only a portal admin sets what is kept.", True), "cv-msg")
+    days = {k: max(0.0, float(payload.get(k) or 0)) for k, _, _ in _KEEP}
+    C.AV.lib.save("policy", {**{k: v for k, v in C.AV.policy().items() if k not in ("modified", "by", "id")}, "id": "aviary", **days}, by=C._user(request))
+    did = await C.AV.tidy() if payload.get("now") else None
+    C._changed(imr, "keeping", "chart", "usage", "runs")
+    return imr.oob(C._note(f"""Cleared {did["runs"]} runs, {did["work"]} measurements, {did["log"]} log lines.""" if did else "Saved. What is older goes within the hour."), "cv-msg")
+
 NOW_EVERY_S = 3
 
 async def p_now(c) -> str:
@@ -76,6 +96,19 @@ def _recent_str(d: dict) -> str:
     tail = f""" [{"; ".join(bits)}]""" if bits else ""
     return f"""{C._esc(str(d.get("model") or d.get("kind")))} {d.get("seconds")} s {C._esc(d.get("outcome") or "")}{C._esc(tail)}"""
 
+def _server_slots(p: dict, s: dict, jobs: list, fid: str) -> tuple:
+    """(html, the ids of the requests shown) of one loaded model: every slot it has, working or not, with what is on it. A request's id starts with the run that sent it, so a slot is named after the work, not after a number."""
+    ST, meta, on = C.BESIDE["status_view"], s.get("slot_meta") or {}, {j["slot"]: j for j in jobs if j.get("service") == s["name"] and j.get("slot") is not None}
+    n, ctx, live = int(s.get("slots") or s.get("parallel") or 1), int(s.get("ctx") or 0), any(m.get("sig") for m in meta.values())
+    each = ctx if s.get("kv_pool") == "unified" else ctx // max(1, n)
+    def one(i: int) -> str:
+        j, sm = on.get(i), meta.get(str(i)) or {}
+        r = ST.run_on(p["id"], s.get("model"), i, {**sm, **({"job": j["id"]} if j else {})})
+        what = "Live conversation" if live and i == 1 else "Executive looks" if live and i == 0 else C._esc(str(r.meta.get("label") or r.meta.get("tool") or r.plan.get("name") or r.id)[:80]) if r and j else C._esc(j["capability"]) if j else "free" + (f""", last: {C._esc(str(r.meta.get("label") or r.id)[:60])} ({C._esc(r.meta.get("state"))})""" if r else "")
+        return ST.slot_row(f"S{i}", what, f"""{C._esc(j["phase"])} {j["age_s"]:.0f} s""" if j else ST.slot_state(sm)[0], "cv-mid" if j else ST.slot_state(sm)[1], " &middot; ".join(filter(None, [_speed_cell(j) if j else "", f"""{j["out_n"]} written""" if j and j.get("out_n") else "", ST._slot_line({k: v for k, v in sm.items() if not (j and (k.endswith("_tps") or k in ("job", "quiet_s")))}, each) if sm.get("n_tokens") else "", ST._miss_line(sm)])), ST.slot_acts(fid, p["id"], r, {**sm, **({"job": j["id"]} if j else {})}, bottom=False))
+    why = " &middot; ".join(filter(None, [f"""{n} slot{"s" if n > 1 else ""}, {f"{ctx:,} tokens shared" if s.get("kv_pool") == "unified" else f"{each:,} tokens each"}""", f"""not more: {C._esc(s["parallel_why"])}""" if s.get("parallel_why") else "", f"""loaded {time.strftime("%H:%M", time.localtime(s["loaded_at"]))}""" if s.get("loaded_at") else "", f"""loaded again: {C._esc(s["loaded_for"])}""" if s.get("loaded_for") else ""]))
+    return f"""<div class="cv-server"><div><b class="mono">{C._esc(s.get("model"))}</b> <span class="cv-dim">{why}</span></div>{"".join(one(i) for i in range(n))}</div>""", {j["id"] for j in on.values()}
+
 def _held_str(s: dict) -> str:
     mem = float(s.get("mem_gb") or 0.0) or float(s.get("rss_gb") or 0.0)
     gpu = float(s.get("gpu_gb") or 0.0)
@@ -107,12 +140,13 @@ async def now_html(request, face_id: str) -> str:
         held = ", ".join(_held_str(s) for s in st.get("services") or [] if s.get("pid"))
         recent = " | ".join(_recent_str(d) for d in list(st.get("recent") or [])[-4:])
         mem = f"""{m.get("ram_avail_gb", "?")} of {m.get("ram_total_gb", "?")} GB free""" + (f""" | GPU {m["gpu_used_gb"]} GB used""" if m.get("gpu_used_gb") else "") + (f""" | load {m["load1"]}""" if m.get("load1") is not None else "") + (f""" | {m["temp_c"]} C""" if m.get("temp_c") else "") if m else ""
-        at_once = "".join(C._dim(f"""{C._esc(s.get("model"))}: started for {s["parallel"]} at once, {int(s.get("ctx") or 0) // max(1, int(s["parallel"]))} tokens each{" - not more: " + C._esc(s["parallel_why"]) if s.get("parallel_why") else ""}""") for s in st.get("services") or [] if s.get("pid") and s.get("parallel"))
+        servers = [_server_slots(p, s, mine, face_id) for s in st.get("services") or [] if s.get("pid") and s.get("model") and (s.get("slots") or s.get("parallel"))]
+        rest = [j for j in mine if not any(j["id"] in ids for _, ids in servers)]
         n_read = sum(1 for j in mine if j["phase"] == "reading")
         n_write = sum(1 for j in mine if j["phase"] in ("writing", "running", "loading"))
         n_wait = sum(1 for j in mine if j["phase"] == "queued")
         st_counts = ", ".join(x for x in (f"{n_read} reading" if n_read else "", f"{n_write} writing" if n_write else "", f"{n_wait} waiting") if x) or "0 working, 0 waiting"
-        out += f"""<div class="cv-machine"><div class="row"><b class="grow">{name}</b><span class="cv-dim">{mem} | {st_counts}</span></div>{_streams(p["id"], mine)}{at_once}{C._dim("holding memory: " + held) if held else ""}{C._dim("last finished: " + recent) if recent else ""}</div>"""
+        out += f"""<div class="cv-machine"><div class="row"><b class="grow">{name}</b><span class="cv-dim">{mem} | {st_counts}</span></div>{"".join(h for h, _ in servers)}{_streams(p["id"], rest) if rest else "" if servers else C._dim("nothing loaded")}{C._dim("holding memory: " + held) if held else ""}{C._dim("last finished: " + recent) if recent else ""}</div>"""
         out += _sources_now(name, {**st, "sources": {n: v for n, v in (st.get("sources") or {}).items() if n not in src and _host(v.get("url")) not in urls}})
     out += "".join(await asyncio.gather(*(_server_now(p) for p in provs if p.get("speaks"))))
     return out + C._dim(f"Every {NOW_EVERY_S} s. Reading = active prompt prefill (not waiting); Writing = streaming output tokens; Waiting = queued in scheduler (with exact reason shown).")
@@ -217,5 +251,5 @@ async def _h_fits_apply(request, payload, imr):
 def init(c):
     global C
     C = c
-    C.IM.scripts.update({"corvid_measure_rebuild": [_h_measure_rebuild], "corvid_fits_ask": [_h_fits_ask], "corvid_fits_apply": [_h_fits_apply]})
+    C.IM.scripts.update({"corvid_measure_rebuild": [_h_measure_rebuild], "corvid_keeping_save": [_h_keeping_save], "corvid_fits_ask": [_h_fits_ask], "corvid_fits_apply": [_h_fits_apply]})
 

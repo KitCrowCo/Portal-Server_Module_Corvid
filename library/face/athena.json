@@ -46,7 +46,7 @@
      "pipeline": "ai_user_turn",
      "answer": "text",
      "thinking": "thinking",
-     "show_last": 200,
+     "show_last": 0,
      "recall_last": 0,
      "hear": "auto",
      "speak": "auto"

@@ -43,7 +43,7 @@
      "pipeline": "ai_user_turn",
      "answer": "text",
      "thinking": "thinking",
-     "show_last": 200,
+     "show_last": 0,
      "recall_last": 0,
      "hear": "auto",
      "speak": "auto"
@@ -60,7 +60,7 @@
   },
   {
    "id": "self",
-   "name": "Tessa",
+   "name": "Your AI",
    "main": [
     {
      "panel": "settings",
@@ -91,7 +91,11 @@
     },
     {
      "panel": "learning",
-     "title": "Adapter Learning Examples"
+     "title": "Learning: examples and adapter (LoRA)"
+    },
+    {
+     "panel": "notes",
+     "title": "Your notes in Muninn: proposals from an AI (Huginn)"
     }
    ],
    "right": [

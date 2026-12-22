@@ -172,24 +172,6 @@ async def _resolve_main(cfg: dict, user: str) -> tuple:
     b = await C.ROLES.place(C.AV.lib, "main", {"needs": ["chat"]}, C._cands("main", ["default"]), None, {}, user)
     return C.AV.lib.get("provider", b["provider"]), b["asset"]
 
-async def _resolve_decide(cfg: dict, user: str) -> tuple:
-    want = str(cfg.get("decide") or "").strip().lower()
-    if want in ("none", "skip", "script", "off"):
-        return None, ""
-    pid, asset = _parse_pick(cfg.get("decide", ""))
-    if pid and asset and C.AV.lib.has("provider", pid): return C.AV.lib.get("provider", pid), asset
-    cands = C._cands("judge", ["default"]) or C._cands("decide", ["default"])
-    if cands:
-        try:
-            b = await C.ROLES.place(C.AV.lib, "judge", {"needs": ["decide"]}, cands, None, {}, user)
-            return C.AV.lib.get("provider", b["provider"]), b["asset"]
-        except Exception:
-            pass
-    for val, _ in _models_with("decide"):
-        p2, a2 = _parse_pick(val)
-        if any(k in a2.lower() for k in ("kev", "jev", "decide")): return C.AV.lib.get("provider", p2), a2
-    return None, ""
-
 async def _execute_all(user: str, cfg: dict, mode: str):
     from tools.aviary import fit as FIT
     STATE.clear()
@@ -244,11 +226,11 @@ async def _execute_all(user: str, cfg: dict, mode: str):
         sv = next((x for x in svcs if x.get("model") == asset and x.get("status") == "up"), None) or {}
         plan_d = sv.get("plan") or {}
         plan_p, plan_e = plan_d.get("params") or {}, plan_d.get("est") or {}
-        live_slots = int(sv.get("slots") or (sv.get("meta") or {}).get("parallel") or 1)
+        live_slots = int(sv.get("slots") or sv.get("parallel") or 1)
         live_ngl = plan_p.get("ngl")
-        live_kv = (sv.get("meta") or {}).get("kv") or plan_p.get("kv_cache_type") or "?"
-        live_pool = (sv.get("meta") or {}).get("kv_pool") or "split"
-        live_ctx_tot = int((sv.get("meta") or {}).get("ctx") or plan_p.get("ctx") or 0)
+        live_kv = sv.get("kv") or plan_p.get("kv_cache_type") or "?"
+        live_pool = sv.get("kv_pool") or "split"
+        live_ctx_tot = int(sv.get("ctx") or plan_p.get("ctx") or 0)
         ngl_diag = ""
         if live_ngl == 0 and env.get("gpu_budget_gb", 0) > 0:
             ngl_diag = f"Loaded ngl=0 on GPU node {pn} (gpu_budget={plan_e.get('gpu_budget_gb')} GB, rules={plan_d.get('rules')}, notes={plan_d.get('notes')})"
@@ -292,8 +274,6 @@ async def _execute_all(user: str, cfg: dict, mode: str):
             wb = round(time.perf_counter() - tb, 2)
             b_meas[f"B={b_n}"] = {"wall_s": wb, "agg_tps": round(sum(x[0] for x in outs) / max(wb, 0.01), 1), "min_stream_tps": min((x[1] for x in outs if x[1]), default=0.0)}
 
-        dec_g = {"configured": False, "mode": "inline_triggers"}
-
         ex_b = {"model": asset, "messages": [{"role": "system", "content": "Slot 0 executive clock. Reply with {\"action\":\"idle\"}."}, {"role": "user", "content": "Clock: 12:00:00 | Active: 0"}], "think": False, "options": {"id_slot": 0, "cache_prompt": True, "num_predict": 20, "temperature": 0, "reasoning_budget": 0}}
         await C.PROV.run(p, "chat", ex_b)
         te0 = time.perf_counter()
@@ -313,7 +293,7 @@ async def _execute_all(user: str, cfg: dict, mode: str):
             "kv_finalize_s": fin_s, "kv_method": fin.get("method"), "kv_tokens": fin.get("n_saved"),
             "kv_restore_ms": rst_ms, "kv_restore_ok": bool(rst.get("restored")), "hi_s": hi_s, "hi_cache_n": int(u_hi.get("cache_n") or 0), "hi_read_n": int(u_hi.get("prompt_n") or 0),
             "clone_ms": cln_ms, "clone_ok": bool(cln.get("cloned")),
-            "batching": b_meas, "decide": dec_g, "exec_min_s": exec_min_s,
+            "batching": b_meas, "exec_min_s": exec_min_s,
         }
         _save_state()
 
@@ -428,7 +408,7 @@ async def _execute_all(user: str, cfg: dict, mode: str):
             except Exception: pass
         STATE["error_detail"] = "\n".join(diag)
     finally:
-        # Guaranteed cleanup: NEVER leave test requests or focus holds blocking N2/N3 for Tessa!
+        # Guaranteed cleanup: NEVER leave test requests or focus holds blocking a machine for the live conversation!
         for tp in {tp["id"]: tp for tp in (locals().get("touched_ps") or [])}.values():
             try:
                 jdoc = await C.PROV.machine(tp, "GET", "/jobs", timeout=4.0)
@@ -456,7 +436,7 @@ def _md_report() -> str:
         rlist = ", ".join(f"`{r['iface']}@{r['ip']}` ({r.get('to_mb_s') or r.get('negotiated_mbit', 0)/8:.1f} MB/s, {r.get('rtt_ms', '?')}ms)" for r in info.get("routes") or [] if r.get("reachable"))
         lines.append(f"- **{info['name']}** (current `{info['current_url']}`): {rlist or 'no reachable routes'}")
     for d in rmap.get("deficits") or []:
-        lines.append(f"- **[HARDWARE DEFICIT]** {d['name']}:{d['iface']} negotiated {d['negotiated_mbit']}M vs stated {d['stated_mbit']}M ({d['cause']}) — {'0 operational impact (bypassed via ' + d['active_route'] + ')' if d['bypassed'] else 'ACTIVE BOTTLENECK'}")
+        lines.append(f"- **[HARDWARE DEFICIT]** {d['name']}:{d['iface']} negotiated {d['negotiated_mbit']}M vs stated {d['stated_mbit']}M ({d['cause']}) - {'0 operational impact (bypassed via ' + d['active_route'] + ')' if d['bypassed'] else 'ACTIVE BOTTLENECK'}")
     if env.get("rows"):
         lines += ["", "## 2. Backend Operating Envelope (fit.py + resources.db)", "| Streams | Q8_0 Split/Slot | F16 Split/Slot | Unified Task Max | GPU Layers | Floor |", "|-|-|-|-|-|-|"]
         for r in env["rows"]:
@@ -512,7 +492,7 @@ async def p_verify(c) -> str:
     err_det = f"""<pre class="quote-block mono cv-log">{C._esc(STATE["error_detail"])}</pre>""" if STATE.get("error_detail") else ""
     err_h = (C._note(STATE["error"], True) + err_det) if STATE.get("error") else ""
     enacted_list = STATE.get("enacted") or []
-    enacted_h = (f"""<div class="list-row"><b>Enacted Changes (Persisted to Portal/Nodes):</b>""" + "".join(f"""<div class="cv-note">&#x2713; {C._esc(x)}</div>""" for x in enacted_list) + "</div>") if enacted_list else ("""<div class="cv-dim" style="margin:.25rem 0"><b>Enacted Changes:</b> none (measurement/read-only run — click an Apply/Commit button below to persist changes).</div>""" if STATE.get("finished") else "")
+    enacted_h = (f"""<div class="list-row"><b>Enacted Changes (Persisted to Portal/Nodes):</b>""" + "".join(f"""<div class="cv-note">&#x2713; {C._esc(x)}</div>""" for x in enacted_list) + "</div>") if enacted_list else ("""<div class="cv-dim" style="margin:.25rem 0"><b>Enacted Changes:</b> none (measurement/read-only run - click an Apply/Commit button below to persist changes).</div>""" if STATE.get("finished") else "")
 
     rmap, r_h = STATE.get("route_map") or {}, ""
     if rmap.get("providers"):
@@ -530,7 +510,7 @@ async def p_verify(c) -> str:
         defs_h = ""
         for d in rmap.get("deficits") or []:
             fix_b = C._btn(f"Try {d['fix_how']}", "verify_link_fix", "ui-btn cv-small", face=fid, pid=d["pid"], iface=d["iface"], how=d["fix_how"]) if d.get("software_fixable") else ""
-            defs_h += f"""<div class="row cv-dim" style="gap:.35rem;margin:.15rem 0">&#x1F527; <b>{C._esc(d["name"])}:{C._esc(d["iface"])}</b> {d["negotiated_mbit"]}M / {d["stated_mbit"]}M ({C._esc(d["cause"])}) — {"0 operational impact (bypassed via " + C._esc(d["active_route"]) + ")" if d["bypassed"] else "ACTIVE BOTTLENECK"}{fix_b}</div>"""
+            defs_h += f"""<div class="row cv-dim" style="gap:.35rem;margin:.15rem 0">&#x1F527; <b>{C._esc(d["name"])}:{C._esc(d["iface"])}</b> {d["negotiated_mbit"]}M / {d["stated_mbit"]}M ({C._esc(d["cause"])}) - {"0 operational impact (bypassed via " + C._esc(d["active_route"]) + ")" if d["bypassed"] else "ACTIVE BOTTLENECK"}{fix_b}</div>"""
         acts_h = "".join(f"""<div class="cv-note">{C._esc(a)}</div>""" for a in STATE.get("actions") or [])
         r_h = f"""<div class="list-row"><div class="row" style="gap:.35rem;flex-wrap:wrap"><b class="grow">1. Empirical Route Parameter Space (resources.py -&gt; providers.py)</b>{commit_btn}</div>{acts_h}{blocks}{defs_h}</div>"""
 
@@ -541,7 +521,7 @@ async def p_verify(c) -> str:
             ap_s = C._btn("Apply split", "verify_apply_point", "ui-btn cv-small", face=fid, slots=r["slots"], num_ctx=r["per_q8"], kv_type="q8_0", kv_pool="") if r["meets_floor"] else ""
             ap_u = C._btn("Apply unified", "verify_apply_point", "ui-btn cv-small", face=fid, slots=r["slots"], num_ctx=cfg["min_ctx"], branch_num_ctx=r["unified_task_max"], kv_type="q8_0", kv_pool="unified") if (r["meets_floor"] and env.get("has_kvu") and r["unified_task_max"] >= cfg["min_ctx"]) else ""
             e_rows += f"""<tr><td><b>{r["slots"]}</b></td><td class="mono">{r["per_q8"]:,}</td><td class="mono">{r["per_f16"]:,}</td><td class="mono">{f'{r["unified_task_max"]:,}' if r["unified_task_max"] else "-"}</td><td>{r["ngl"]}/{r["of_layers"]}</td><td>{ap_s}{ap_u}</td></tr>"""
-        e_h = f"""<div class="list-row"><b>2. Derived Operating Envelope (fit.py + resources.db) — {C._esc(env.get("model", ""))} on {C._esc(env.get("provider_name", ""))}</b>
+        e_h = f"""<div class="list-row"><b>2. Derived Operating Envelope (fit.py + resources.db) - {C._esc(env.get("model", ""))} on {C._esc(env.get("provider_name", ""))}</b>
             {C._dim(f'RAM {env.get("ram_total_gb")} GB | GPU ceiling {env.get("gpu_budget_gb")} GB | Weights {env.get("weights_gb")} GB | KV pool ~{env.get("kv_room_gb")} GB (~{env.get("pool_q8", 0):,} tok @ Q8_0, kv_ratio={env.get("kv_ratio", 1.0)} | max {env.get("max_streams_at_floor")} streams >= {cfg["min_ctx"]:,})')}
             <table class="cv-tbl" style="width:100%"><tr><th>Streams</th><th>Q8_0 Split/Slot</th><th>F16 Split/Slot</th><th>Unified Task Max</th><th>GPU Layers</th><th>Commit to Entity</th></tr>{e_rows}</table></div>"""
 
@@ -558,7 +538,7 @@ async def p_verify(c) -> str:
                 <tr><td><b>B=1 Speed</b></td><td>Prefill <b>{g.get("prefill_tps")} t/s</b> | Decode <b>{g.get("decode_b1")} t/s</b> | Warm append <b>{g.get("warm_append_s")}s</b> (cached {g.get("warm_cache_n")} tok)</td></tr>
                 <tr><td><b>Core KV</b></td><td>Save {g.get("kv_finalize_s")}s ({C._esc(g.get("kv_method"))}, {g.get("kv_tokens")} tok) -&gt; Restore <b>{g.get("kv_restore_ms")}ms</b> -&gt; 'hi' <b>{g.get("hi_s")}s</b> (cached {g.get("hi_cache_n")}, read {g.get("hi_read_n")}) | Clone 1-&gt;2: {g.get("clone_ms")}ms</td></tr>
                 <tr><td><b>Batching &amp; Routing</b></td><td>{C._esc(b_s)} | Routing: {C._esc(dec_s)}</td></tr>
-                <tr><td><b>Exec Clock Gauge</b></td><td>Slot 0 min tick <b>{g.get("exec_min_s")}s</b> (informational gauge — set clock to any interval &gt;= {max(5, int((g.get("exec_min_s") or 3) * 2))}s)</td></tr>
+                <tr><td><b>Exec Clock Gauge</b></td><td>Slot 0 min tick <b>{g.get("exec_min_s")}s</b> (informational gauge - set clock to any interval &gt;= {max(5, int((g.get("exec_min_s") or 3) * 2))}s)</td></tr>
             </table></div>"""
 
     tog, t_h = STATE.get("together") or {}, ""
@@ -631,7 +611,7 @@ async def _h_apply_point(request, payload, imr):
     ident = C.AV.lib.get("identity", cfg.get("identity") or "primary") if C.AV.lib.has("identity", cfg.get("identity") or "primary") else {}
     acct = str(ident.get("account") or C.COLLAB.AI_USER)
     cid = f"stream-{acct}"
-    if not C.COLLAB.path(cid).exists(): return imr.oob(C._note(f"Stream {cid} not initialized yet — open Collab once.", True), "cv-msg")
+    if not C.COLLAB.path(cid).exists(): return imr.oob(C._note(f"Stream {cid} not initialized yet - open Collab once.", True), "cv-msg")
     t = C._talk(user, cid)
     ins = {**(t.get("inputs") or {}), "at_once": int(payload["slots"]), "num_ctx": int(payload["num_ctx"]), "kv_type": str(payload.get("kv_type") or "q8_0"), "kv_pool": str(payload.get("kv_pool") or "")}
     if payload.get("branch_num_ctx"): ins["branch_num_ctx"] = int(payload["branch_num_ctx"])

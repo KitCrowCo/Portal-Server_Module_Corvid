@@ -159,7 +159,7 @@ async def p_guide(c) -> str:
     steps = [(bool(roles), "Aviary has its pipelines", "" if roles else "none found - see the note under Needs."),
              (bool(up), "A connection answers", f"{len(up)} of {len(offers)} answer" if offers else "add one under Machines."),
              (bool(roles) and not [r for r in open_roles if "chat" in (roles[r].get("needs") or [])], "Something answers in chat; other needs are filled or knowingly left", "; ".join(f"""{r} ({", ".join(roles[r].get("needs") or [])}): only the pipelines that use it wait until a machine offers it""" for r in open_roles) if open_roles else ""),   # a need nothing offers (research on a closed network) is a choice of what is installed, not a fault: only a missing chat model stops everything
-             (False, "Try it", "open the Tessa tab and say something; \"the run behind this\" on an answer shows what was done")]
+             (False, "Try it", "open Your AI and say something; \"the run behind this\" on an answer shows what was done")]
     rows = "".join(f"""<div class="row"><span class="{"cv-ok" if ok else "cv-dim"}">{"&#x2713;" if ok else "&#x25CB;"}</span><span class="grow">{C._esc(label)}{C._dim(C._esc(hint))}</span></div>""" for ok, label, hint in steps)
     return rows
 

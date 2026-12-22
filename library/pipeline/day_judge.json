@@ -1,0 +1,47 @@
+{
+ "name": "Judge a learning example",
+ "group": "night",
+ "objective": "Scores one answer of the AI by how the person took it, for choosing what an adapter should learn from.",
+ "roles": {
+  "main": {
+   "needs": [
+    "chat"
+   ],
+   "about": "the AI whose day it is"
+  }
+ },
+ "params": {
+  "messages": {
+   "label": "The example and what is asked",
+   "type": "list"
+  }
+ },
+ "steps": [
+  {
+   "id": "write",
+   "type": "capability",
+   "needs": [
+    "messages"
+   ],
+   "gives": [
+    "text"
+   ],
+   "config": {
+    "role": "main",
+    "capability": "chat",
+    "body": {
+     "messages": "{messages}",
+     "think": false,
+     "options": {
+      "num_predict": 120,
+      "temperature": 0.0,
+      "reasoning_budget": 0
+     }
+    },
+    "give": {
+     "text": "text"
+    }
+   }
+  }
+ ]
+}

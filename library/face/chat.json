@@ -2,7 +2,7 @@
  "name": "Chat",
  "icon": "&#x1F5E8;",
  "order": 12,
- "about": "A plain conversation with whatever answers you choose (any chat pipeline, mode or model) - the floor every user has. Tessa > Collab is the conversation with Tessa itself.",
+ "about": "A plain conversation with whatever answers you choose (any chat pipeline, mode or model) - the floor every user has. AI User > Collab is the conversation with your AI itself.",
  "profiles": [
   "default"
  ],

@@ -16,20 +16,6 @@
      "key": "num_ctx",
      "at": "input.num_ctx",
      "from_param": true
-    },
-    {
-     "key": "decision_method",
-     "at": "input.decision_method",
-     "from_param": true
-    },
-    {
-     "key": "decision_model",
-     "label": "Decision / Pre-Router model",
-     "at": "input.decision_model",
-     "type": "pick",
-     "source": "decide",
-     "empty": "Auto (cluster default judge binding if set)",
-     "about": "Fast System One / decide model (e.g. Kev-9B on N3) used to route incoming turns without stalling the AI's main model."
     }
    ],
    "tuning": [
@@ -205,7 +191,7 @@
      "at": "input.avatar_model",
      "type": "pick",
      "source": "avatar_llm",
-     "empty": "Auto (Decision model for chunked_decide, entity model for chunked_slot)",
+     "empty": "Auto (whatever fills the judge role for the chunked decision stream, its own model for the micro-stream)",
      "when": {
       "avatar_engine": [
        "chunked_decide",

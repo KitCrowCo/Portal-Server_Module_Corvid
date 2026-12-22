@@ -1,0 +1,67 @@
+{
+ "name": "Close the day: the note for the morning",
+ "group": "night",
+ "objective": "The AI looks back over its day's conversation and writes what the next day should start with.",
+ "roles": {
+  "main": {
+   "needs": [
+    "chat"
+   ],
+   "about": "the AI whose day it is"
+  }
+ },
+ "params": {
+  "messages": {
+   "label": "The day's conversation, then what is asked",
+   "type": "list"
+  },
+  "num_ctx": {
+   "label": "Context window (tokens)",
+   "type": "integer",
+   "default": 32768
+  },
+  "kv_pool": {
+   "label": "KV pool",
+   "default": ""
+  },
+  "max_tokens": {
+   "label": "Longest note (tokens)",
+   "type": "integer",
+   "default": 900
+  }
+ },
+ "steps": [
+  {
+   "id": "write",
+   "type": "capability",
+   "needs": [
+    "messages",
+    "num_ctx",
+    "kv_pool",
+    "max_tokens"
+   ],
+   "gives": [
+    "text"
+   ],
+   "config": {
+    "role": "main",
+    "capability": "chat",
+    "body": {
+     "messages": "{messages}",
+     "think": false,
+     "options": {
+      "id_slot": 1,
+      "num_ctx": "{num_ctx}",
+      "kv_pool": "{kv_pool}",
+      "num_predict": "{max_tokens}",
+      "temperature": 0.3,
+      "reasoning_budget": 0
+     }
+    },
+    "give": {
+     "text": "text"
+    }
+   }
+  }
+ ]
+}

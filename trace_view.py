@@ -87,11 +87,15 @@ def run_trace(r, top=None) -> str:
 def progress(r) -> str:
     every = [(k, e) for k in _tree(r) for e in _entries(k) if e["what"] == "round"]
     state = f"""<span class="chip {C._STATE.get(r.meta["state"], "")}">{C._esc(r.meta["state"])}</span>"""
-    if not every: return f"""<div class="row">{state}<span class="grow cv-dim">no agent round yet</span></div>"""
+    if not every: return f"""<div class="row">{state}<span class="grow cv-dim">no agent round yet</span></div>{writing(r)}"""
     k, e = max(every, key=lambda ke: ke[1]["t"])
     last = e["calls"][-1] if e["calls"] else None
     tool = f"""{last["name"]} {"ok" if _ok(last["result"]) else "failed"}""" if last else "no tool call"
-    return f"""<div class="row">{state}<span class="grow cv-dim">{C._esc(_label(k, r))}: round {e["n"] + 1}, {C._esc(tool)} - {len(every)} rounds in all, the latest {int(time.time() - e["t"])} s ago</span></div>"""
+    return f"""<div class="row">{state}<span class="grow cv-dim">{C._esc(_label(k, r))}: round {e["n"] + 1}, {C._esc(tool)} - {len(every)} rounds in all, the latest {int(time.time() - e["t"])} s ago</span></div>{writing(r)}"""
+
+def writing(r) -> str:
+    """What a run is writing at this moment, reasoning included: a round is in the journal only once it has ended."""
+    return "".join(f"""<details id="{_id("now", k.id + sid)}" open><summary class="cv-dim">{C._esc(_label(k, r))}: {"reasoning" if w["kind"] == "thinking" else "writing"} for {time.time() - w["t"]:.0f} s, {w["n"]:,} pieces</summary><div class="quote-block pre-wrap cv-now-text">{C._esc(w["text"][-1500:])}</div></details>""" for k in _tree(r) for sid, w in k.now.items())
 
 def steps(r) -> str:
     chip = lambda k, v: f"""<span class="chip {C._STATE.get(v, "")}" title="{C._esc(v)}">{C._esc(k)}</span>"""

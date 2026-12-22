@@ -117,7 +117,7 @@ def _fill_form(face: str, t: dict, have: list, only: str = "", grps: list = None
     text = lambda b: str(b["text"]) if "text" in b else str(lib.get(b.get("kind", "context"), b["id"]).get("text", "")) if lib.has(b.get("kind", "context"), b["id"]) else ""
     open_keys = sorted({k for b in placed for k in steps.FILL.findall(text(b)) if k not in (b.get("fill") or {})})
     lines = "\n".join(f"{k} = {v}" for k, v in vals.items())
-    return f"""<details{" open" if open_keys else ""}><summary class="cv-dim">Values for {{{{keys}}}} in these blocks{": " + C._esc(", ".join(open_keys)) + " have none" if open_keys else ""}</summary><form id="{_did(only)}-fill" onsubmit="return false"><textarea name="fill" class="cm-input mono" rows="4" style="width:100%" placeholder="Name = Tessa">{C._esc(lines)}</textarea><div class="row"><span class="grow"></span>{C._btn("Set", "blocks_fill", face=face, cid=t["id"], only=only, grps=",".join(grps or []), include=f"#{_did(only)}-fill")}</div></form></details>"""
+    return f"""<details{" open" if open_keys else ""}><summary class="cv-dim">Values for {{{{keys}}}} in these blocks{": " + C._esc(", ".join(open_keys)) + " have none" if open_keys else ""}</summary><form id="{_did(only)}-fill" onsubmit="return false"><textarea name="fill" class="cm-input mono" rows="4" style="width:100%" placeholder="Name = value">{C._esc(lines)}</textarea><div class="row"><span class="grow"></span>{C._btn("Set", "blocks_fill", face=face, cid=t["id"], only=only, grps=",".join(grps or []), include=f"#{_did(only)}-fill")}</div></form></details>"""
 
 # --- Intents ---
 

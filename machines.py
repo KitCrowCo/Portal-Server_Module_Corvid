@@ -534,6 +534,7 @@ async def _h_learned(request, payload, imr):
     if payload.get("close"): return imr.oob("", el)
     try:
         if payload.get("verb") == "forget": await C.PROV.machine(p, "POST", f"""/api/optimizer/forget?model={quote(payload.get("model") or "")}""", {}, timeout=10.0)
+        if payload.get("verb") == "reset": await C.PROV.machine(p, "POST", "/api/optimizer/reset", {"confirm": True}, timeout=120.0)
         if payload.get("verb") == "clear_log": await C.PROV.machine(p, "POST", "/api/optimizer/clear_log", {"confirm": True}, timeout=10.0)
         got = await C.PROV.machine(p, "GET", "/api/optimizer/learned", timeout=10.0)
     except C.PROV.ProviderError as e: return imr.oob(C._note(C.older(e, "say what its planner learned"), True), el)
@@ -541,7 +542,7 @@ async def _h_learned(request, payload, imr):
     rows = "".join(f"""<tr><td class="mono">{C._esc(m)}</td><td class="mono cv-dim pre-wrap" style="overflow-wrap:anywhere">{C._esc(json.dumps(v, ensure_ascii=False, indent=1))}</td><td>{C._btn("Forget", "learned", "ui-btn cv-small", verb="forget", model=m, confirm=f"Forget what was learned for {m}? Its next start is planned as for a model never started here.", **kw) if C._admin(request) else ""}</td></tr>""" for m, v in sorted(got["learned"].items()))
     crash = got.get("last_crash") or {}
     rules = f"""Rules: {C._esc(got["rules"])} ({C._esc(got["rules_from"])}) - learned limits reset by themselves when the rules or the machine change. Launch log: {C._esc(got["launch_log"])}, {got["launches"]} launch(es)."""
-    acts = (C._btn("Forget all", "learned", "ui-btn cv-danger", verb="forget", confirm="Forget everything the planner learned on this machine (every model)?", **kw) + C._btn(f"""Empty the launch log ({got["launches"]})""", "learned", "ui-btn cv-danger", verb="clear_log", confirm="Empty this machine's launch and crash log? What was learned stays.", **kw)) if C._admin(request) else ""
+    acts = (C._btn("Clear all and restart the models", "learned", "ui-btn cv-danger", verb="reset", confirm="Forget everything this machine worked out about its models (limits, chat template facts, last crash), remove its saved context files and stop its model servers? Requests running there end; each model starts afresh with its next request, and a Core KV is built again with Prepare. Models, settings, keys and knowledge stay.", title="A clean start: use it when slots fail or answers get odd", **kw) + C._btn("Forget all", "learned", "ui-btn cv-danger", verb="forget", confirm="Forget everything the planner learned on this machine (every model)?", **kw) + C._btn(f"""Empty the launch log ({got["launches"]})""", "learned", "ui-btn cv-danger", verb="clear_log", confirm="Empty this machine's launch and crash log? What was learned stays.", **kw)) if C._admin(request) else ""
     return imr.oob(f"""<div class="quote-block"><table class="cv-tbl"><tr><th>model</th><th>what it learned (budgets capped by earlier failures, faults, corrections)</th><th></th></tr>{rows or '<tr><td colspan="3" class="cv-dim">nothing learned: no start has failed since the machine or the rules last changed</td></tr>'}</table>{_crash_html(crash) if crash else ""}{C._dim(rules)}<div class="row">{acts}{C._btn("Close", "learned", close="1", **kw)}</div></div>""", el)
 
 KINDS = ("text_models", "image_models", "audio_models", "loras")   # the kinds of model: folders inside models unless set on their own (the node's DIVISIONS)
@@ -680,7 +681,7 @@ async def _h_machine_install(request, payload, imr):
     p, name = C.AV.lib.get("provider", payload["pid"]), payload["name"]
     if not ((p["id"], name) in INSTALLS and not INSTALLS[(p["id"], name)]["done"]):
         INSTALLS[(p["id"], name)] = {"lines": [], "done": False, "ok": False}
-        asyncio.create_task(_install_task(p, name, {"driver": payload.get("driver", ""), "options": {k[4:]: v for k, v in payload.items() if k.startswith("opt_") and v != ""}, **({"system": {"allow": True, "password": payload.get("sys_pw", "")}} if payload.get("sys_allow") else {})}))
+        C._spawn(_install_task(p, name, {"driver": payload.get("driver", ""), "options": {k[4:]: v for k, v in payload.items() if k.startswith("opt_") and v != ""}, **({"system": {"allow": True, "password": payload.get("sys_pw", "")}} if payload.get("sys_allow") else {})}))
     return imr.oob(install_view(p["id"], name), f"cv-mod-{p['id']}-{name}")
 
 async def _h_machine_act(request, payload, imr):

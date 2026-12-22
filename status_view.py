@@ -1,4 +1,4 @@
-"""status_view.py - program status panels, conversation Prepare/Let go, and Tessa's dedicated 3-state lifecycle & stop controls (p_tessa_controls: Prepare / Let go / Offload + Finalize Core KV + per-stream Stop + Stop all Tessa).
+"""status_view.py - program status panels, conversation Prepare/Let go, and the AI User's 3-state lifecycle & stop controls (p_tessa_controls: Prepare / Let go / Offload + Finalize Core KV + per-stream Stop + Stop all).
 Part of Corvid, loaded beside corvid.py (_beside); C is the live view of corvid's globals."""
 import json, time, asyncio
 
@@ -11,6 +11,7 @@ def init(c):
         "corvid_status_act": [_h_act],
         "corvid_status_warm": [_h_warm],
         "corvid_talk_warm": [_h_prepare],
+        "corvid_slot_stop": [_h_slot_stop],
         "corvid_talk_let_go": [_h_let_go],
         "corvid_talk_offload": [_h_offload],
         "corvid_tessa_finalize": [_h_finalize],
@@ -24,8 +25,8 @@ def init(c):
         "corvid_tessa_override": [_h_override],
         "corvid_tessa_audio": [_h_audio_toggle],
         "corvid_tessa_clear_history": [_h_clear_history],
-        "corvid_tessa_stats": [_h_toggle_stats],
     })
+    C.AV.executive.refresh_cb = refresh_stream
 
 def _again(c, seconds: int) -> str:
     vid, rest = c.key.split(":", 1)
@@ -77,11 +78,11 @@ async def _h_act(request, payload, imr):
     C._changed(imr, "tessa:status", "machines")
     return imr.oob(C._note(C._esc(f"""{payload["act"] or "stop"}: {got.get("detail") or got.get("status") or "done"}"""), bad), "cv-msg")
 
-# --- Dedicated Tessa Lifecycle & Stop Controls Panel (Milestone B & C) ---
+# --- AI User lifecycle & stop controls ---
 
 async def _live_svcs(pid: str) -> tuple:
     """Reads live /services for provider `pid` through Aviary's seen cache (8s TTL).
-    Returns `(reachable: bool, services: list, err: str)` — NEVER returns stale cached `up` services when the node is offline/rebooting."""
+    Returns `(reachable: bool, services: list, err: str)` - NEVER returns stale cached `up` services when the node is offline/rebooting."""
     if not pid or not C.AV.lib.has("provider", pid): return False, [], "not configured"
     p = C.AV.lib.get("provider", pid)
     if p.get("speaks"): return True, [], ""
@@ -95,88 +96,109 @@ async def _live_svcs(pid: str) -> tuple:
         return False, [], f"{type(e).__name__}: {e}"
 
 def _configured_targets(t: dict) -> tuple:
-    """Returns (main_pid, main_asset, decide_pid, decide_asset) from LIVE_RESIDENCY + identity/stream config."""
+    """(machine, model) the stream is answered by, from LIVE_RESIDENCY, else its identity."""
     res_st = LIVE_RESIDENCY.get(t["id"]) or {}
     mpid, masset = res_st.get("main_pid") or "", res_st.get("main_asset") or ""
     if not mpid:
         ident = C.COLLAB.ident_of(t) if hasattr(C.COLLAB, "ident_of") else {}
         ms = str(ident.get("model") or "")
         if "|" in ms: mpid, masset = ms.split("|", 1)
-    dpid, dasset = res_st.get("decide_pid") or "", res_st.get("decide_asset") or ""
-    if not dpid:
-        dm = str((t.get("inputs") or {}).get("decision_model") or "")
-        if "|" in dm: dpid, dasset = dm.split("|", 1)
-    return mpid, masset, dpid, dasset
+    return mpid, masset
 
-def _slot_stats_strip(main_sv: dict, main_slots: int, fallback_ctx: int) -> str:
-    """Optional compact per-slot telemetry strip (context fill + read/write t/s for Slot 0, 1, 2+). Shown only when user toggles Stats ON."""
-    if not (isinstance(main_sv, dict) and main_slots > 0):
-        return ""
-    smeta = main_sv.get("slot_meta") or {}
-    meta_d = main_sv.get("meta") or {}
-    plan_p = (main_sv.get("plan") or {}).get("params") or {}
-    tot_ctx = int(meta_d.get("ctx") or plan_p.get("ctx") or 0)
-    is_uni_meta = str(meta_d.get("kv_pool") or "").strip().lower() == "unified"
-    per_ctx_def = tot_ctx if (tot_ctx and is_uni_meta) else ((tot_ctx // max(1, main_slots)) if tot_ctx else fallback_ctx)
-    rows = ""
-    for i in range(main_slots):
+def _k(n: int) -> str: return f"{n / 1000:.1f}K" if n < 100000 else f"{n // 1000}K"
+
+def _slot_line(sm: dict, cap: int, first_s: float = None) -> str:
+    """A slot's figures in one line: how full it is, how much of its last prompt was in the cache, its speeds, and how long the first word took."""
+    n, cap = int(sm.get("n_tokens") or 0), int(sm.get("n_ctx") or cap or 32768)
+    pct = min(100, round(100 * n / max(1, cap)))
+    full = f"""<span class="{"cv-bad" if pct >= 85 else "cv-mid" if pct >= 65 else ""}">{_k(n)}/{cap // 1000}K ({pct}%)</span>""" if n else f"0/{cap // 1000}K"
+    return " &middot; ".join(filter(None, [full, f"""{_k(int(sm["cache_n"]))} from cache""" if sm.get("cache_n") else "", f"""{sm["out_n"]:,} written in {sm["for_s"]:.0f} s""" if sm.get("job") and sm.get("out_n") else f"""for {sm["for_s"]:.0f} s""" if sm.get("job") else "", f"""<span class="cv-mid">nothing new for {sm["quiet_s"]:.0f} s</span>""" if sm.get("job") and sm.get("quiet_s", 0) > 60 else "", f"""reads {sm["read_tps"]} t/s""" if sm.get("read_tps") else "", f"""writes {sm["write_tps"]} t/s""" if sm.get("write_tps") else "", f"first word {first_s:.1f} s" if first_s is not None else ""]))
+
+def _ago(t: float) -> str: return _fmt_runtime(time.time() - t) + " ago"
+
+def _exec_words(ex) -> tuple:
+    """(one line, state words, the latest looks as rows) of Slot 0's executive looks."""
+    if ex.now: return f"""looking ({ex.now["kind"]}, {time.time() - ex.now["t"]:.0f} s)""", "cv-mid", ""
+    rows = "".join(f"""<div><span class="cv-dim">{time.strftime("%H:%M:%S", time.localtime(x["t"]))} {C._esc(x["kind"])}, {x["seconds"]:.1f} s:</span> {C._esc(", ".join(x["did"]) or x["error"] or "nothing to do")}{f" - {C._esc(x['note'])}" if x["note"] else ""}</div>""" for x in reversed(ex.recent[-8:]))
+    if ex.lifecycle() == "off": return "off: starts with your next message" if ex.config()["off_by"] != "person" else "off (On or Prepare starts it)", "cv-dim", rows
+    if not ex.recent: return "waits for the next response", "cv-dim", ""
+    x = ex.recent[-1]
+    return f"""looked {_ago(x["t"])}: {C._esc(", ".join(x["did"]) or x["error"] or "nothing to do")}""", "cv-err" if x["error"] else "", rows
+
+def slot_row(who: str, what: str, state: str = "", cls: str = "", line: str = "", acts: str = "", tip: str = "") -> str:
+    """One slot of a model's server: its number, what is on it, its state and a line of figures. The conversation's own list and Asio's show the same rows."""
+    return f"""<div class="cv-sl"><b>{who}</b><span class="cv-sl-what" title="{C._esc(tip or what)}">{what}</span><span class="cv-sl-state {cls}">{state}</span>{acts}{f'<span class="cv-sl-line">{line}</span>' if line else ""}</div>"""
+
+def run_on(pid: str, asset: str, i: int, sm: dict):
+    """The run a slot works for, or the last one it worked for; None when no run is known. A request's id begins with its run's; the live conversation and the looks have slots of their own."""
+    if r := C.AV.director.runs.get(str(sm.get("job") or "").split(".")[0]): return r
+    here = lambda r: r.plan.get("id") == ("executive_tick", "ai_user_turn")[i] if i < 2 else r.meta.get("branch_slot") == i
+    mine = lambda b: (b.get("provider"), b.get("asset")) == (pid, asset)
+    return max((r for r in C.AV.director.runs.values() if here(r) and mine((r.meta.get("bound") or {}).get("main") or {})), key=lambda r: float(r.meta.get("created") or 0), default=None)
+
+def slot_acts(fid: str, pid: str, r, sm: dict, bottom: bool = True) -> str:
+    """Open, Stop and Go on for one slot. What a slot works on can be stopped even when the portal has no run for it any more."""
+    if not r and not sm.get("job"): return ""
+    live = bool(r) and r.meta.get("state") in C.LIVE
+    out = C._btn("Open", "run_view", "cv-ib", id=r.id, **({"bottom": "1"} if bottom else {}), title="Its steps and what it is writing" if live else f"""The last work here: {r.meta.get("label") or r.plan.get("name") or r.id} ({r.meta.get("state")})""") if r else ""
+    if live: out += C._btn("&#x25A0;", "run_stop", "cv-ib cv-danger", face=fid, id=r.id, now="1", title="Stop it now")
+    elif sm.get("job"): out += C._btn("&#x25A0;", "slot_stop", "cv-ib cv-danger", face=fid, pid=pid, job=sm["job"], title="Stop what this slot works on: the portal has no running work for it")
+    elif r.meta.get("branch_slot") is not None and r.meta.get("state") in ("interrupted", "stopped", "failed"): out += C._btn("Go on", "run_go", "cv-ib", id=r.id, title="Goes on from where it stopped")
+    return out
+
+async def _h_slot_stop(request, payload, imr):
+    p = C.AV.lib.get("provider", payload["pid"])
+    if not C._admin(request): return imr.oob(C._note("Only an admin may stop work the portal has no run for.", True), "cv-msg")
+    got = await C.PROV.machine(p, "POST", "/control/cancel", {"request_id": payload["job"]}, timeout=15.0)
+    C._changed(imr, "tessa:status", "tessa:tasks")
+    return imr.oob(C._note("Stopped." if got.get("cancelled") else "It had ended already."), "cv-msg")
+
+def slot_state(sm: dict) -> tuple:
+    """(word, colour) for what a machine keeps of a slot: reading, writing, ready (it holds a context the next request can go on from), idle or empty."""
+    return str(sm.get("state") or ("ready" if sm.get("valid") else "empty")).replace("idle", "ready" if sm.get("valid") else "idle"), "cv-mid" if sm.get("state") in ("reading", "writing") else "cv-ok" if sm.get("valid") else "cv-dim"
+
+def _miss_line(sm: dict) -> str:
+    """Why the last answer on a slot had to read again what the slot had held; "" when it did not."""
+    if not (m := sm.get("miss")): return ""
+    words = lambda k: C._esc(" ".join(m[k].split())[-160:])
+    return f"""<span class="cv-mid">read again: only {m["reused"]:,} of {m["held"]:,} tokens were still there - {C._esc(m["why"])}{f': was "{words("was")}", is "{words("is")}"' if m.get("is") else ""}</span>"""
+
+def _slots_panel(cid: str, fid: str, user: str, is_admin: bool, pid: str, main_sv: dict, main_slots: int, cap: int, acts: str = "") -> str:
+    """Every slot of the stream's server and everything the stream has running, folded to one line together with the controls that are seldom needed (acts): Slot 0 (executive looks), Slot 1 (the live conversation), the branches, and sub-agents on other machines."""
+    ex, smeta, now = C.AV.executive, (main_sv or {}).get("slot_meta") or {}, time.time()
+    total = int((main_sv or {}).get("ctx") or 0)
+    each = total if (main_sv or {}).get("kv_pool") == "unified" else total // max(1, main_slots) if total else cap
+    mine = sorted((r for r in C.AV.director.runs.values() if r.meta.get("state") in C.LIVE and r.meta.get("started_by") and r.plan.get("id") != "executive_tick" and (r.meta.get("notify_cid") == cid or (is_admin and r.meta.get("owner") == user))), key=lambda r: float(r.meta.get("created") or 0))
+    on_slot, asset = {}, (main_sv or {}).get("model", "")
+    for r in mine: on_slot.setdefault(r.meta.get("branch_slot"), []).append(r)
+    away, more = on_slot.pop(None, []), lambda i, sm: slot_acts(fid, pid, run_on(pid, asset, i, sm), sm) if main_slots else ""
+    firsts = [float(x["first_s"]) for x in TURN_LOG.get(cid) or [] if x.get("first_s") is not None]
+    def run_row(who: str, r, line: str) -> str:
+        age, where = now - float(r.meta.get("created") or now), ((r.meta.get("bound") or {}).get("main") or {})
+        acts = C._btn("Open", "run_view", "cv-ib", id=r.id, bottom="1", title="Its steps, in the bottom bar") + C._btn("&#x21BB;", "run_again", "cv-ib", face=fid, id=r.id, title="Start it again") + C._btn("&#x25A0;", "run_stop", "cv-ib cv-danger", face=fid, id=r.id, now="1", title="Stop it now")
+        other = f"""{C._esc((C.AV.lib.get("provider", where["provider"]) if C.AV.lib.has("provider", where["provider"]) else {}).get("name") or where["provider"])}: {C._esc(where.get("asset", ""))}""" if where.get("provider") and r.meta.get("branch_slot") is None else ""
+        lbl = str(r.meta.get("label") or r.meta.get("tool") or r.plan.get("name") or r.id)
+        return slot_row(who, C._esc(lbl[:80]), _fmt_runtime(age), "cv-mid", " &middot; ".join(filter(None, [other, line])), acts, f"""{lbl} (started {time.strftime("%H:%M", time.localtime(now - age))})""")
+    words, cls, looks = _exec_words(ex)
+    out = slot_row("S0", f"Executive: {words}", *(slot_state(smeta.get("0") or {}) if main_slots else ("", "")), _slot_line(smeta["0"], each) if smeta.get("0") else "", more(0, smeta.get("0") or {})) + (f"""<details id="cv-looks-{C._elid(cid)}" class="cv-sl-looks"><summary>its latest looks</summary>{looks}</details>""" if looks else "")
+    s1 = smeta.get("1") or (smeta.get("0") if main_slots == 1 else {}) or {}
+    out += slot_row("S1", "Live conversation", *(slot_state(s1) if main_slots else ("not loaded", "cv-dim")), " &middot; ".join(filter(None, [_slot_line(s1, each, firsts[-1] if firsts else None) + (f" (usually {sorted(firsts)[len(firsts) // 2]:.1f} s)" if len(firsts) > 2 else ""), _miss_line(s1), f"""<span class="cv-mid">its server was loaded again at {time.strftime("%H:%M", time.localtime(main_sv["loaded_at"]))}: {C._esc(main_sv["loaded_for"])}</span>""" if (main_sv or {}).get("loaded_for") else ""])), more(1, s1))
+    for i in range(2, max(main_slots, 2)):
         sm = smeta.get(str(i)) or {}
-        role_s = "S0 Exec" if i == 0 else ("S1 Chat" if i == 1 else f"S{i} Br")
-        st_s = str(sm.get("state") or ("warm" if sm.get("valid") else "idle"))
-        st_cls = "cv-mid" if st_s in ("reading", "writing") else ("cv-ok" if sm.get("valid") else "cv-dim")
-        n_tok = int(sm.get("n_tokens") or 0)
-        cap_tok = int(sm.get("n_ctx") or per_ctx_def or 32768)
-        pct = min(100, round(100 * n_tok / max(1, cap_tok))) if n_tok else 0
-        fill_cls = "cv-bad" if pct >= 85 else ("cv-mid" if pct >= 65 else "cv-dim")
-        fill_s = f"{n_tok / 1000:.1f}K/{cap_tok // 1000}K ({pct}%)" if n_tok else f"0/{cap_tok // 1000}K"
-        c_n = int(sm.get("cache_n") or 0)
-        c_s = f" [{c_n / 1000:.1f}K kv]" if c_n else ""
-        r_s = f"R {sm['read_tps']} t/s" if sm.get("read_tps") else "R -"
-        w_s = f"W {sm['write_tps']} t/s" if sm.get("write_tps") else "W -"
-        rows += f"""<div class="row mono" style="gap:.35rem;font-size:.66rem;padding:.1rem .25rem;border-bottom:1px solid var(--border);align-items:center">
-            <span style="min-width:4.4em"><b>{role_s}</b></span>
-            <span class="chip {st_cls}" style="font-size:.6rem;padding:0 .3rem">{C._esc(st_s)}</span>
-            <span class="{fill_cls} grow">{fill_s}{c_s}</span>
-            <span class="cv-dim">{r_s} &middot; {w_s}</span>
-        </div>"""
-    return f"""<div class="cv-slots-stats" style="margin-top:.2rem;border-top:1px solid var(--border);background:var(--bg)">{rows}</div>"""
-
-def _active_slots_strip(cid: str, fid: str, user: str, is_admin: bool) -> str:
-    """Compact scrollable list of ACTIVE Slots 2+ ONLY (placed below status indicators and ABOVE chat so it never interferes with Send; excludes Slot 0/1 and finished runs)."""
-    mine = sorted(
-        (r for r in C.AV.director.runs.values()
-         if r.meta.get("state") in C.LIVE
-         and r.meta.get("started_by")
-         and (r.meta.get("notify_cid") == cid or (is_admin and r.meta.get("owner") == user))
-         and r.plan.get("id") != "executive_tick"),
-        key=lambda r: float(r.meta.get("created") or 0),
-        reverse=True,
-    )
-    if not mine: return ""
-    now = time.time()
-    rows = ""
-    for r in mine:
-        cr = float(r.meta.get("created") or now)
-        st_at = time.strftime("%H:%M", time.localtime(cr))
-        rt = _fmt_runtime(now - cr)
-        slot_n = r.meta.get("branch_slot")
-        slot_lbl = f"S{slot_n}" if slot_n is not None else "S2+"
-        lbl = str(r.meta.get("label") or r.meta.get("tool") or r.plan.get("name") or r.id)[:38]
-        rows += f"""<div class="row cv-slot-row" style="gap:.25rem;align-items:center;padding:.15rem .25rem;border-bottom:1px solid var(--border)">
-            <span class="chip cv-mid" title="Active parallel branch slot">{C._esc(slot_lbl)}</span>
-            <b class="grow" style="font-size:.72rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{C._esc(lbl)}">{C._esc(lbl)}</b>
-            <span class="cv-dim mono" style="font-size:.66rem" title="Started {st_at} | Running for {rt}">{st_at} &middot; {rt}</span>
-            {C._btn("Open", "run_view", "ui-btn cv-small", id=r.id, bottom="1", title="Inspect live trace in Bottom Toolbar")}
-            {C._btn("&#x21BB;", "run_again", "ui-btn cv-small", face=fid, id=r.id, title="Restart this task")}
-            {C._btn("&#x25A0;", "run_stop", "ui-btn cv-small cv-danger", face=fid, id=r.id, now="1", title="Stop this slot now")}
-        </div>"""
-    return f"""<div class="cv-slots-strip" style="max-height:7.5rem;overflow-y:auto;border-top:1px solid var(--border);margin-top:.2rem;background:var(--bg)">{rows}</div>"""
+        if i in on_slot: out += "".join(run_row(f"S{i}", r, " &middot; ".join(filter(None, [slot_state(sm)[0], _slot_line(sm, each)])) if n == 0 else "waits for this slot") for n, r in enumerate(on_slot.pop(i)))
+        else:
+            r = run_on(pid, asset, i, sm) if main_slots else None
+            out += slot_row(f"S{i}", ("work the portal has no run for" if sm.get("job") else "free") + (f""", last: {C._esc(str(r.meta.get("label") or r.id)[:60])} ({C._esc(r.meta.get("state"))})""" if r else ""), *slot_state(sm), _slot_line(sm, each) if sm.get("n_tokens") else "", more(i, sm))
+    out += "".join(run_row(f"S{i}", r, "") for i, rs in on_slot.items() for r in rs) + "".join(run_row("&#x2197;", r, "") for r in away)
+    busy = ", ".join(f"""{C._esc(str(r.meta.get("label") or r.meta.get("tool") or r.plan.get("name") or r.id)[:28])} {_fmt_runtime(now - float(r.meta.get("created") or now))}""" for r in mine[:3])
+    head = " &middot; ".join(filter(None, [(f"{main_slots} slots in one {total // 1000}K context" if main_sv.get("kv_pool") == "unified" else f"{main_slots} slots, {each // 1000}K each") if main_slots else "no server", f"""<span class="cv-mid">{len(mine)} running: {busy}</span>""" if mine else "nothing running", f"first word {firsts[-1]:.1f} s" if firsts else "", '<span class="cv-mid">read again</span>' if s1.get("miss") else "", f"S0 {words}"]))
+    return f"""<details id="cv-slots-{C._elid(cid)}" class="cv-slots"><summary title="Slots, what is running, and the seldom needed controls">{head}</summary><div class="cv-ctl-acts">{acts}</div>{out}</details>"""
 
 async def p_tessa_controls(c) -> str:
     """Static top control frame inside Collab's Level-2 Interaction Toolbar:
     - Independent states: On/Off (Executive loop), Focus/Let go (Priority), Prepare/Offload (Models + Core & Current Stream KV)
-    - Nudge (wake executive), Decision Node indicator + One-Shot Override (resets on send), Interactive token gauge
-    - Max 1-line status bar + compact scrollable Active Slots 2+ strip ABOVE chat."""
+    - Nudge (wake executive), what the latest answer did + Route for the next message (resets on send), Interactive token gauge
+    - Max 1-line status bar + the slots, folded to one line, ABOVE chat."""
     t = C._current(c.request, c.face, c.tab)
     cid, fid, user = t["id"], c.face["id"], C._user(c.request)
     is_adm = C._admin(c.request)
@@ -184,115 +206,94 @@ async def p_tessa_controls(c) -> str:
     exec_on = bool(ex and ex.lifecycle() != "off" and ex.config().get("enabled", True))
     focused = bool(t.get("focus"))
     pj = PREPARE_JOBS.get(cid) or {}
-    mpid, masset, dpid, dasset = _configured_targets(t)
+    mpid, masset = _configured_targets(t)
 
-    main_up, main_slots, main_err, main_reach = False, 0, "", True
+    main_up, main_slots, main_err, main_reach, main_sv = False, 0, "", True, None
     if mpid and not pj.get("running"):
         main_reach, msvcs, m_rerr = await _live_svcs(mpid)
         if not main_reach:
-            main_err = "node offline"
+            main_err = m_rerr
         else:
-            main_sv = next((s for s in msvcs if s.get("status") == "up" and (not masset or s.get("model") == masset)), None)
+            main_sv = next((s for s in msvcs if s.get("status") == "up" and not s.get("closing") and (not masset or s.get("model") == masset)), None)
             if main_sv:
                 main_up = True
-                main_slots = int(main_sv.get("slots") or (main_sv.get("meta") or {}).get("parallel") or 1)
+                main_slots = int(main_sv.get("slots") or 1)
             else:
                 dead_sv = next((s for s in msvcs if str(s.get("name") or "").startswith("llama:") and ("fail" in str(s.get("status") or "") or "exit" in str(s.get("status") or ""))), None)
                 if dead_sv: main_err = str(dead_sv.get("status") or "exited")
-
-    decide_up, decide_reach = False, True
-    if dpid and not pj.get("running"):
-        decide_reach, dsvcs, _ = await _live_svcs(dpid)
-        decide_up = decide_reach and any(s.get("name") == "llama:decide" and s.get("status") == "up" for s in dsvcs)
 
     spec = C._conv_spec(c.face)
     tok_used, tok_cap = _estimate_stream_tokens(spec, t, user)
     tok_pct = min(100, round(100 * tok_used / max(1, tok_cap)))
     tok_cls = "cv-bad" if tok_pct >= 85 else ("cv-mid" if tok_pct >= 65 else "cv-dim")
-    tok_str = f"~{tok_used / 1000:.1f}K/{tok_cap // 1000}K ({tok_pct}%)"
 
     ov = str(t.get("next_route_override") or "").strip().lower()
-    ov_lbl = {"task": "Next: Tool Loop", "reason": "Next: Deep Reason", "chat": "Next: Chat Only"}.get(ov, "Route: Auto")
+    ov_lbl = {"task": "Next: Task", "chat": "Next: Chat Only"}.get(ov, "Route: Auto")
     ov_cls = "ui-btn cv-small cv-on" if ov else "ui-btn cv-small"
 
     ai_name = (C.COLLAB.ident_of(t).get("name") or t.get("title") or "AI") if hasattr(C.COLLAB, "ident_of") else (t.get("title") or "AI")
     lr = LAST_ROUTE.get(cid) or {}
-    lr_ms = f" {int(round(float(lr['ms'])))}ms" if lr.get("ms") is not None else ""
-    lr_chip = f"""<span class="chip cv-dim cv-link" onclick="UI_toggleToolbar('cv-bottombar', true)" title="Decision node: {C._esc(lr.get('reason', ''))} ({C._esc(lr.get('model', 'script'))}) — tap for full questions/results">{C._esc(lr.get('decision', ''))}{lr_ms}</span>""" if lr.get("decision") else ""
+    lr_chip = f"""<span class="cv-dim cv-link" onclick="UI_toggleToolbar('cv-bottombar', true)" title="What the latest answer did: {C._esc(lr["reason"])} - tap for its figures">{C._esc(lr["decision"])}</span>""" if lr else ""
 
     res_st = LIVE_RESIDENCY.get(cid) or {}
     cur_sig, _, _, _ = _stream_state_sig(spec, t, user) if C.COLLAB.is_stream(cid) else ("", "", "", [])
     portal_sig_ok = bool(res_st.get("prepared") and (not cur_sig or res_st.get("prepared_sig") == cur_sig))
-    magpie_s1 = (main_sv.get("slot_meta") or {}).get("1") if (main_up and isinstance(locals().get("main_sv"), dict)) else None
-    magpie_has_meta = bool(main_up and isinstance(locals().get("main_sv"), dict) and "slot_meta" in main_sv)
+    magpie_s1 = (main_sv.get("slot_meta") or {}).get("1") if (main_up and main_sv) else None
+    magpie_has_meta = bool(main_up and main_sv and "slot_meta" in main_sv)
     magpie_sig_ok = True
     stale_why = res_st.get("stale_reason") or ""
     if main_up and C.COLLAB.is_stream(cid):
         if not portal_sig_ok and res_st.get("prepared"):
             stale_why = stale_why or "conversation or identity/settings changed since Prepare"
         if magpie_has_meta:
-            if not isinstance(magpie_s1, dict) or not magpie_s1.get("valid") or (cur_sig and magpie_s1.get("sig") and magpie_s1.get("sig") != cur_sig):
+            if time.time() - float(res_st.get("synced_at") or 0) > 20 and (not isinstance(magpie_s1, dict) or not magpie_s1.get("valid") or (cur_sig and magpie_s1.get("sig") and magpie_s1.get("sig") != cur_sig)):
                 magpie_sig_ok = False
                 stale_why = stale_why or (magpie_s1.get("reason") if isinstance(magpie_s1, dict) and magpie_s1.get("reason") else "Magpie Slot 1 KV not warm or restarted")
-    is_prepared = bool(main_up and portal_sig_ok and magpie_sig_ok)
-    if not is_prepared and cid in LIVE_RESIDENCY and LIVE_RESIDENCY[cid].get("prepared"):
+    is_prepared, answering = bool(main_up and portal_sig_ok and magpie_sig_ok), C._working(t)
+    check, key = res_st.get("check") or {}, (cur_sig, (main_sv or {}).get("loaded_at"))
+    if is_prepared and not answering and (check.get("key") != key or time.time() - check["t"] > 60) and time.time() - float(check.get("asking") or 0) > 20: _look_ahead(cid, key, spec, t, user, C.AV.lib.get("provider", mpid), main_sv["model"])
+    asked = check.get("key") == key
+    if is_prepared and asked and check["ok"] is False: is_prepared, stale_why = False, check["why"]
+    if not portal_sig_ok and cid in LIVE_RESIDENCY and LIVE_RESIDENCY[cid].get("prepared"):   # kept only when the conversation itself changed: what the machine says of its slot is a few seconds old and is read again each time
         LIVE_RESIDENCY[cid]["prepared"] = False
         if stale_why: LIVE_RESIDENCY[cid]["stale_reason"] = stale_why
     actual_on = exec_on and main_reach
-    on_chip = (f"""<span class="chip cv-bad" title="Intent: On, but target node is offline/unreachable">Off (node down)</span>""" if (exec_on and not main_reach)
-               else f"""<span class="chip {'cv-ok' if actual_on else 'cv-dim'}" title="Executive loop (Slot 0): {'ON' if actual_on else 'OFF'}">{'On' if actual_on else 'Off'}</span>""")
-    foc_chip = """<span class="chip cv-mid" title="High resource priority (Focus active)">Focus</span>""" if focused else ""
-    loaded_lbl = "Cache Stale" if stale_why else "Loaded"
-    loaded_tip = f"KV cache out of sync ({stale_why}) - click Prepare to re-warm Slot 1" if stale_why else f"Model is loaded on the node ({main_slots} slots), but Prepare has not warmed this stream's KV cache yet"
-    prep_chip = ("""<span class="chip cv-mid">Preparing...</span>""" if pj.get("running")
-                 else f"""<span class="chip cv-ok" title="Verified on both Portal & Magpie Slot 1 ({main_slots} slots, sig {cur_sig[:6]})">Prepared ({main_slots}s)</span>""" if is_prepared
-                 else f"""<span class="chip cv-mid" title="{C._esc(loaded_tip)}">{loaded_lbl} ({main_slots}s)</span>""" if main_up
-                 else f"""<span class="chip cv-bad" title="Main node unreachable or rebooting">Node Offline</span>""" if not main_reach
-                 else f"""<span class="chip {'cv-bad' if main_err else 'cv-dim'}" title="Main model offline{': ' + main_err if main_err else ''}">{'Crashed' if main_err else 'Unloaded'}</span>""")
-    dec_chip = f"""<span class="chip {'cv-ok' if decide_up else ('cv-bad' if not decide_reach else 'cv-dim')}" title="Decision model (N3)">Dec:{'up' if decide_up else ('down' if not decide_reach else 'off')}</span>""" if dpid else ""
-
-    head_row = f"""<div class="row" style="flex-wrap:wrap;gap:.25rem;align-items:center">
-        <b style="font-size:.82rem">{C._esc(ai_name)}</b>
-        {on_chip}{foc_chip}{prep_chip}{dec_chip}{lr_chip}
-        <span class="{tok_cls} mono" style="font-size:.66rem" title="Interactive stream context estimate vs slot window">{tok_str}</span>
-        <span class="grow"></span>
-        <button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-rightbar')" title="Hide interaction toolbar">&#x2715;</button>
-    </div>"""
-
-    prep_btn = C._btn("Prepare", "talk_warm", "ui-btn cv-small", face=fid, cid=cid, title="Load models (if needed) + warm Core KV & current Stream KV on Slot 1 (also turns On & Focus)") if not is_prepared else ""
-    off_btn = C._btn("Offload", "talk_offload", "ui-btn cv-small cv-danger", face=fid, cid=cid, confirm="Unload models & cancel active jobs cleanly?", title="Unload models & cancel active jobs cleanly") if main_up else ""
-
-    act_row = f"""<div class="row" style="flex-wrap:wrap;gap:.22rem;margin-top:.25rem;align-items:center">
-        {C._btn("Off" if exec_on else "On", "tessa_power", "ui-btn cv-small" + (" cv-on" if exec_on else ""), face=fid, cid=cid, on="0" if exec_on else "1", confirm="Turn AI Off (stops executive loop, releases focus, and offloads models)?" if exec_on else None, title="Executive loop On/Off (Off also clears Focus and Offloads)")}
-        {C._btn("Let go" if focused else "Focus", "talk_let_go" if focused else "talk_focus", "ui-btn cv-small" + (" cv-on" if focused else ""), face=fid, cid=cid, title="Toggle high resource priority (independent of On/Off and Prepare)")}
-        {prep_btn}{off_btn}
-        {C._btn("Nudge", "tessa_nudge", "ui-btn cv-small", face=fid, cid=cid, title="Wake executive loop now to inspect stalled/stopped branches")}
-        {C._btn(ov_lbl, "tessa_override", ov_cls, face=fid, cid=cid, title="One-shot decision node override (cycles Auto / Tool Loop / Deep Reason / Chat Only; auto-resets on send)")}
-        {C._btn("Stats", "tessa_stats", "ui-btn cv-small" + (" cv-on" if t.get("show_slot_stats") else ""), face=fid, cid=cid, title="Show/hide live per-slot context fill and read/write speeds")}
-        <button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-bottombar')" title="Toggle Bottom Toolbar (Logs, Opened Traces & History)">Logs &amp; History</button>
-    </div>"""
+    acts_to = dict(face=fid, cid=cid)
+    on_btn = C._btn("On" if exec_on else "Off", "tessa_power", "ui-btn cv-small" + (" cv-on" if actual_on else " cv-danger" if exec_on else ""), **acts_to, on="0" if exec_on else "1", confirm="Turn it off? That stops its executive looks, releases Focus and offloads its models." if exec_on else None, title="On, but its machine cannot be reached" if exec_on and not main_reach else "On: press to turn it off (also releases Focus and offloads its models)" if exec_on else "Off: press to turn it on")
+    foc_btn = C._btn("Focus", "talk_let_go" if focused else "talk_focus", "ui-btn cv-small" + (" cv-on" if focused else ""), **acts_to, title="Focused: its requests go first. Press to let go" if focused else "Press to have its requests go first")
+    stale = f"The model is loaded, but what Slot 1 holds is out of date ({stale_why})" if stale_why else "The model is loaded, but this conversation has not been read into Slot 1 yet"
+    go = C._btn("Prepare", "talk_warm", "ui-btn cv-small cv-mid", **acts_to, title=("Its machine is asked again" if not main_reach else stale if main_up else "Its model is not loaded") + ". Press to load it and read the conversation into Slot 1 (also turns it on and gives it Focus)")
+    learning = "" if main_up else C.BESIDE["learn_view"].training_on(mpid)
+    prep = (f"""<span class="cv-mid">Preparing</span>""" if pj.get("running")
+            else """<span class="cv-mid">answering</span>""" if answering
+            else """<span class="cv-dim" title="Its machine is asked whether the next message would start at once">checking</span>""" if is_prepared and not asked
+            else f"""<span class="cv-dim" title="{C._esc(f"The conversation was read in, but its machine cannot say whether the next message starts at once: {check['why']}")}">not confirmed</span>{go}""" if is_prepared and check["ok"] is None
+            else f"""<span class="cv-ok" title="Its machine says: the next message starts at once. Slot 1 holds {check["held"]:,} of the {check["of"]:,} tokens it begins with">Ready</span>""" if is_prepared
+            else f"""<span class="cv-bad" title="{C._esc(main_err)}">{"offline" if "is not answering" in main_err else "node error"}</span>{go}""" if not main_reach
+            else (f"""<span class="cv-mid" title="{C._esc(f"Its machine is busy: {learning}")}">learning</span>""" if learning else "") + go)
+    head_row = f"""<div class="cv-ctl-head"><b>{C._esc(ai_name)}</b>{on_btn}{foc_btn}{prep}<span class="{tok_cls}" title="How full Slot 1's context is, estimated ({tok_pct}%)">{tok_used / 1000:.1f}K/{tok_cap // 1000}K</span>{C.AVATAR.fold_html(fid, t, user)}<button type="button" class="cv-ib" onclick="UI_toggleToolbar('cv-rightbar')" title="Hide this side">&#x2715;</button></div>"""
+    more = (C._btn("Offload", "talk_offload", "ui-btn cv-small cv-danger", **acts_to, confirm="Unload its models and cancel what is running?", title="Unload its models and cancel what is running") if main_up else "") + C._btn("Nudge", "tessa_nudge", "ui-btn cv-small", **acts_to, title="Have Slot 0 look now at branches that stopped or hang") + C._btn(ov_lbl, "tessa_override", ov_cls, **acts_to, title="For the next message only: Auto, Tool Loop, Deep Reason or Chat Only")
+    more += f"""<button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-bottombar')" title="Opened runs, logs and history, in the bottom bar">Logs</button>{lr_chip}{C.AVATAR.menu_html(fid, t, user, on=True)}"""
 
     if pj.get("running"):
         el = int(time.time() - (pj.get("started") or time.time()))
         one_line, line_cls = f"&#x23F3; {C._esc(pj.get('stage') or 'preparing ...')} ({el}s)", "cv-mid"
     elif main_err and not main_up:
-        one_line, line_cls = f"Model stopped ({C._esc(main_err)}) — open Logs & History or click Prepare", "cv-err"
-    elif pj.get("result"):
+        one_line, line_cls = C._esc(f"Model stopped: {main_err}. Press Prepare to load it again" if main_reach else main_err), "cv-err"
+    elif pj.get("result") and (not pj.get("ok") or is_prepared and asked and check["ok"] and time.time() - pj["at"] < 60):   # that it went well is said for a minute and only while it still holds, a failure until the next try
         one_line, line_cls = C._esc(pj["result"][:110]), ("cv-ok" if pj.get("ok") else "cv-err")
     else:
         one_line, line_cls = "", "cv-dim"
 
     full_tip = str(pj.get("result") or one_line or "")
-    status_line = f"""<div id="cv-warm-{C._elid(cid)}" class="{line_cls} cv-link" onclick="UI_toggleToolbar('cv-bottombar', true)" style="font-size:.68rem;margin-top:.18rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="{C._esc(full_tip)} (Tap to open &amp; copy full message in Bottom Toolbar)">{one_line}</div>""" if one_line else f"""<div id="cv-warm-{C._elid(cid)}" class="cv-dim" style="font-size:.68rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>"""
+    status_line = f"""<div id="cv-warm-{C._elid(cid)}" class="{line_cls} cv-link" onclick="UI_toggleToolbar('cv-bottombar', true)" style="font-size:.68rem;margin-top:.18rem;{"overflow-wrap:anywhere" if line_cls == "cv-err" else "white-space:nowrap;overflow:hidden;text-overflow:ellipsis"}" title="{C._esc(full_tip)} (Tap to open &amp; copy full message in Bottom Toolbar)">{one_line}</div>""" if one_line else f"""<div id="cv-warm-{C._elid(cid)}" class="cv-dim" style="font-size:.68rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>"""
 
-    show_stats = bool(t.get("show_slot_stats"))
-    stats_strip = _slot_stats_strip(locals().get("main_sv"), main_slots, tok_cap) if (show_stats and main_up) else ""
-    slots_strip = _active_slots_strip(cid, fid, user, is_adm)
-    active_any = bool(slots_strip)
-    sec_p = 3 if (pj.get("running") or active_any or show_stats) else 15
+    slots_panel = _slots_panel(cid, fid, user, is_adm, mpid, main_sv if main_up else None, main_slots, tok_cap, more)
+    active_any = bool(C.AV.executive.now) or any(r.meta.get("state") in C.LIVE and r.meta.get("notify_cid") == cid for r in C.AV.director.runs.values())
+    sec_p = 3 if (pj.get("running") or active_any) else 15
     ctl_url = f"""{C._P}/tessa_ctl?face={C.quote(fid)}&amp;host={C.quote(c.host)}"""
-    poll = f"""hx-get="{ctl_url}" hx-trigger="every {sec_p}s, cv-refresh" hx-swap="outerHTML" """ if (pj.get("running") or exec_on or focused or active_any or show_stats) else f"""hx-get="{ctl_url}" hx-trigger="cv-refresh" hx-swap="outerHTML" """
-    return f"""<div id="cv-tessa-ctl" class="cv-static-ctl" data-tags="tessa:status tessa:tasks" {poll}>{head_row}{act_row}{status_line}{stats_strip}{slots_strip}</div>"""
+    poll = f"""hx-get="{ctl_url}" hx-trigger="every {sec_p}s, cv-refresh" hx-swap="outerHTML" """ if (pj.get("running") or exec_on or focused or active_any) else f"""hx-get="{ctl_url}" hx-trigger="cv-refresh" hx-swap="outerHTML" """
+    return f"""<div id="cv-tessa-ctl" class="cv-static-ctl" data-tags="tessa:status tessa:tasks" {poll}>{head_row}{status_line}{slots_panel}</div>"""
 
 
 
@@ -300,10 +301,10 @@ import hashlib
 
 CORE_KV_JOBS: dict = {}   # acct -> {"running": bool, "stage": str, "started": float, "error": str}
 PREPARE_JOBS: dict = {}   # cid -> {"running": bool, "stage": str, "started": float, "result": str, "ok": bool}
-LIVE_RESIDENCY: dict = {} # cid -> {"main": str, "decide": str, "at": float}
+LIVE_RESIDENCY: dict = {} # cid -> {"main": str, "at": float}
 PREPARE_LOG: dict = {}    # cid -> [recent status/prepare log lines for Bottom Toolbar]
-LAST_ROUTE: dict = {}     # cid -> latest decision telemetry dict
-DECISION_LOG: dict = {}   # cid -> [last 20 full decision node telemetry entries]
+LAST_ROUTE: dict = {}     # cid -> what the latest answer did: the newest entry of TURN_LOG
+TURN_LOG: dict = {}       # cid -> [the last 20 answers: what each started, how much was in the cache, its times]
 HIDDEN_HISTORY: dict = {} # cid -> cutoff timestamp for Clear History in Bottom Toolbar
 
 
@@ -347,10 +348,14 @@ def _arranged_stream_prefix(spec: dict, t: dict, user: str) -> tuple:
     pl_id = C._pipe(spec, t)
     pl = C.AV.lib.get("pipeline", pl_id) if C.AV.lib.has("pipeline", pl_id) else {}
     arch_id = ins.get("architecture_block") or ((pl.get("params") or {}).get("architecture_block") or {}).get("default") or ""
-    arch_txt = str(C.AV.lib.get("context", arch_id).get("text") or "") if arch_id and C.AV.lib.has("context", arch_id) else ""
+    arch_txt = str(C.AV.lib.get("context", arch_id).get("text") or "") if arch_id and C.AV.lib.has("context", arch_id) and not any(b.get("id") == arch_id for b in ins.get("blocks") or []) else ""   # once only, as in ai_user_turn: a block list that holds it already places it
     base_sys = "\n\n".join(x for x in (str(ins.get("system") or ""), arch_txt) if x.strip())
     st_txt, arr_msgs, _ = C.STEPS.arrange(C.AV.lib, ins.get("blocks"), base_sys, ins.get("messages") or [], ins.get("fill"), owner=user, include_known=False)
     return st_txt, arr_msgs
+
+def _stream_inputs(spec: dict, t: dict, user: str) -> dict:
+    """What a turn of the conversation really runs with: its inputs over the pipeline's own defaults. Whatever loads the model ahead of a turn asks with these, or the turn finds a server of another layout (context, slots, shared or split) and has it loaded again."""
+    return {**{k: x["default"] for k, x in (C.AV.lib.get("pipeline", C._pipe(spec, t)).get("params") or {}).items() if x.get("default") is not None}, **C._turn_inputs(spec, t, user, think=False)}
 
 def _core_system_text(spec: dict, t: dict, user: str) -> str:
     """Exact static system prompt sent on Slot 1 (matches ai_user_turn.json: system + architecture_block + arranged system blocks)."""
@@ -374,15 +379,16 @@ def _stream_warm_opts(b: dict, ins: dict) -> dict:
     }
 
 async def _fitted_stream_warm_opts(p: dict, asset: str, b: dict, ins: dict) -> dict:
-    """Runs Portal's fit solver with the actual stream options (num_ctx, parallel, kv_pool, kv_cache_type) so the node receives a memory-fitted plan rather than an unscaled raw cap."""
+    """Runs Portal's fit solver with the actual stream options (num_ctx, parallel, kv_pool, kv_cache_type) so the node receives a memory-fitted plan rather than an unscaled raw cap. With one context shared by all slots, that context is asked to be large enough for a task branch too (branch_num_ctx)."""
     opts = _stream_warm_opts(b, ins)
+    longest = max(opts["num_ctx"], int(ins.get("branch_num_ctx") or 0)) if opts.get("kv_pool") == "unified" else opts["num_ctx"]
     fit_mod = getattr(C.ROLES, "fit", None)
     if fit_mod and not p.get("speaks"):
         try:
             pl = await fit_mod.plan_for(p, "chat", asset, {"options": opts}, resources=getattr(C.AV, "resources", None))
             ov = (pl or {}).get("override") or {}
             if ov:
-                opts = {**opts, **ov, "req_num_ctx": opts["num_ctx"], "min_slots": opts["min_slots"], **({"kv_pool": opts["kv_pool"]} if opts.get("kv_pool") else {})}
+                opts = {**opts, **ov, "req_num_ctx": longest, "min_slots": opts["min_slots"], **({"kv_pool": opts["kv_pool"]} if opts.get("kv_pool") else {}), **({"portal_total_ctx": max(int(ov["portal_total_ctx"]), longest)} if ov.get("portal_total_ctx") and opts.get("kv_pool") == "unified" else {})}
         except Exception:
             pass
     return opts
@@ -395,12 +401,33 @@ async def _live_topology(p: dict, asset: str, ins: dict) -> tuple:
         sv = next((x for x in svcs if x.get("model") == asset and x.get("status") == "up"), None)
         if not sv: sv = next((x for x in svcs if str(x.get("name") or "").startswith("llama:") and x.get("status") == "up"), None)
         if sv:
-            slots = int(sv.get("slots") or (sv.get("meta") or {}).get("parallel") or 0)
-            pool = str((sv.get("meta") or {}).get("kv_pool") or fallback_pool).strip().lower() or "split"
-            return slots, pool
+            return int(sv.get("slots") or 0), str(sv.get("kv_pool") or fallback_pool).strip().lower()
     except Exception:
         pass
     return 0, fallback_pool
+
+async def next_starts(spec: dict, t: dict, user: str, p: dict, asset: str) -> dict:
+    """Asks the machine whether the next message would start at once: the request a turn makes, without its message. {"ok": True | False | None (it cannot say), "why", "held", "of"}. "Ready" is shown only on a True."""
+    ins, (system, msgs) = _stream_inputs(spec, t, user), _arranged_stream_prefix(spec, t, user)
+    try: got = await C.PROV.machine(p, "POST", "/api/cache/check", body={"model": asset, "think": False, "messages": [*([{"role": "system", "content": system}] if system else []), *msgs], "options": {"id_slot": 1, **{k: ins[k] for k in ("num_ctx", "kv_pool") if ins.get(k)}}}, timeout=20.0)
+    except C.PROV.ProviderError as e: return {"ok": None, "why": str(e), "held": 0, "of": 0}
+    return {**got, "ok": None if got["why"].startswith("it is not known") else got["ok"]}
+
+def _look_ahead(cid: str, key: tuple, spec: dict, t: dict, user: str, p: dict, asset: str):
+    """next_starts beside the page: its answer is kept with what it was asked for (key), and the bar draws itself again when it comes."""
+    LIVE_RESIDENCY.setdefault(cid, {})["check"] = {**(LIVE_RESIDENCY[cid].get("check") or {}), "asking": time.time()}
+    async def go():
+        was = LIVE_RESIDENCY[cid].get("check") or {}
+        LIVE_RESIDENCY[cid]["check"] = now = {**await next_starts(spec, t, user, p, asset), "key": key, "t": time.time()}
+        if (was.get("key"), was.get("ok")) != (key, now["ok"]): await C._push_changed(user, "tessa:status")
+    C._spawn(go())
+
+async def _slot_holds(p: dict, asset: str, sig: str) -> int:
+    """How many tokens Slot 1 of a loaded model holds of exactly this conversation; 0 when it holds something else, or its machine cannot say."""
+    try: sv = next((x for x in (await C.PROV.machine(p, "GET", "/services", timeout=8.0)).get("services") or [] if x.get("model") == asset and x.get("status") == "up"), {})
+    except C.PROV.ProviderError: return 0
+    m = (sv.get("slot_meta") or {}).get("1") or {}
+    return int(m.get("n_tokens") or 0) if m.get("valid") and m.get("sig") == sig else 0
 
 def _core_kv_filenames(acct: str, slots: int, kv_pool: str) -> tuple:
     """Topology-tagged Core KV filenames (prevents llama_state_seq_load_file n_stream mismatch when slot count or kv_pool changes)."""
@@ -413,7 +440,7 @@ def _core_kv_hash(spec: dict, t: dict, user: str) -> tuple:
     ident = C.COLLAB.ident_of(t)
     model = str(ident.get("model") or "")
     loras = ",".join(ident.get("loras") or [])
-    kv_pool = str((t.get("inputs") or {}).get("kv_pool") or "split").strip().lower() or "split"
+    kv_pool = str(_stream_inputs(spec, t, user).get("kv_pool") or "split").strip().lower()
     h = hashlib.sha256(f"{model}|{loras}|{kv_pool}|{st_txt}".encode("utf-8")).hexdigest()[:16]
     return h, model, st_txt
 
@@ -425,7 +452,7 @@ def _stream_state_sig(spec: dict, t: dict, user: str) -> tuple:
     ident = C.COLLAB.ident_of(t)
     model = str(ident.get("model") or "")
     loras = ",".join(ident.get("loras") or [])
-    kv_pool = str((t.get("inputs") or {}).get("kv_pool") or "split").strip().lower() or "split"
+    kv_pool = str(_stream_inputs(spec, t, user).get("kv_pool") or "split").strip().lower()
     core_h = hashlib.sha256(f"{model}|{loras}|{kv_pool}|{st_txt}".encode("utf-8")).hexdigest()[:16]
     stream_sig = hashlib.sha256((core_h + "|" + json.dumps(clean_msgs, ensure_ascii=False)).encode("utf-8")).hexdigest()[:16]
     return stream_sig, core_h, st_txt, clean_msgs
@@ -452,11 +479,12 @@ async def sync_stream_sig(spec: dict, t: dict, user: str, n_tokens: int = None):
     """After a clean Slot 1 turn completes, advances Portal AND Magpie Slot 1's canonical `stream_sig` in lockstep."""
     cid = t["id"]
     cur_sig, _, _, _ = _stream_state_sig(spec, t, user)
-    mpid, masset, _, _ = _configured_targets(t)
+    mpid, masset = _configured_targets(t)
     st_entry = LIVE_RESIDENCY.setdefault(cid, {})
     st_entry["prepared"] = True
     st_entry["prepared_sig"] = cur_sig
     st_entry["stale_reason"] = ""
+    st_entry["synced_at"] = time.time()
     if mpid: st_entry["main_pid"] = mpid
     if masset: st_entry["main_asset"] = masset
     if mpid and C.AV.lib.has("provider", mpid):
@@ -466,6 +494,70 @@ async def sync_stream_sig(spec: dict, t: dict, user: str, n_tokens: int = None):
                 await C.PROV.machine(p, "POST", "/api/cache/mark_sig", body={"model": masset, "slot": 1, "sig": cur_sig, **({"n_tokens": int(n_tokens)} if n_tokens is not None else {})}, timeout=4.0)
             except Exception:
                 pass
+
+CACHE_QUIET_S = 180.0   # how long a machine may be out of touch while it builds a context file before the build counts as lost: a small one reading a long prefix answers nothing else for a while
+
+async def build_cache(p: dict, body: dict, on=None) -> dict:
+    """Has a machine read a prefix into a slot and keep it as a context file (Magpie core_finalize), without holding one request open for it: the machine works on by itself and is asked how far it is. on("6144 of 9003 tokens") as it goes. A Magpie from before that answers only once it is done."""
+    got = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={**body, "background": True}, timeout=1800.0)
+    if not got.get("started"): return got
+    heard = time.time()
+    while True:
+        await asyncio.sleep(2.0)
+        try: st = await C.PROV.machine(p, "GET", f"/api/cache/core_state?file={C.quote(got['file'])}", timeout=20.0)
+        except C.PROV.ProviderError as e:
+            if time.time() - heard > CACHE_QUIET_S: raise RuntimeError(f"no word from {p.get('name') or p['id']} for {CACHE_QUIET_S:.0f} s while it built {got['file']} ({e}); it may still finish: Build again picks up what is done")
+            C.PROV.forget(p["id"])
+            continue
+        heard = time.time()
+        if st["state"] == "none": raise RuntimeError(f"""{p.get("name") or p["id"]} was restarted while it built {got["file"]}: build it again""")
+        if st["state"] == "done":
+            if st.get("error"): raise RuntimeError(st["error"])
+            return st["result"]
+        if on and st.get("of"): await on(f"""{st["read"]} of {st["of"]} tokens""")
+
+async def refresh_stream(user: str, cid: str) -> str:
+    """The live conversation read into Slot 1 again, at the lowest priority: only when nothing is being answered, and given up when an answer comes in between. For the executive look and other work of the AI itself; a person uses Prepare."""
+    t, res = C._talk(user, cid), LIVE_RESIDENCY.get(cid) or {}
+    spec = C._conv_spec(C.AV.lib.get("face", t["face"]), t=t)
+    if C._working(t): return "an answer is under way: it reads the conversation itself"
+    if (PREPARE_JOBS.get(cid) or {}).get("running"): return "Prepare is running already"
+    if not res.get("main_pid") and (pin := C._pins(spec, t).get("main") or {}).get("provider") and any(x.get("model") == pin["asset"] and x.get("status") == "up" for x in (await C.PROV.machine(C.AV.lib.get("provider", pin["provider"]), "GET", "/services", timeout=8.0)).get("services") or []): res = LIVE_RESIDENCY.setdefault(cid, {"main_pid": pin["provider"], "main_asset": pin["asset"]})   # loaded before the portal was restarted
+    if not (res.get("main_pid") and C.AV.lib.has("provider", res["main_pid"])): return "no model is loaded for this conversation: a person presses Prepare for that"
+    sig, _, system, msgs = _stream_state_sig(spec, t, user)
+    if res.get("prepared") and res.get("prepared_sig") == sig: return "the cache is up to date"
+    p, acct = C.AV.lib.get("provider", res["main_pid"]), t.get("ai") or "primary"
+    slots, pool = await _live_topology(p, res["main_asset"], {})
+    fn = _stream_kv_filename(acct, slots, pool)
+    async def go():
+        got = await build_cache(p, {"slot": 1, "model": res["main_asset"], "think": False, "yield": True, "messages": [{"role": "system", "content": system}, *msgs], "filename": fn, "stream_sig": sig})
+        if got.get("saved"):
+            C.BI.write_json_atomic(_stream_kv_meta_path(acct), {"hash": sig, "msgs": len(msgs), "n_saved": got.get("n_saved"), "file": fn, "at": time.strftime("%Y-%m-%d %H:%M:%S")})
+            LIVE_RESIDENCY.setdefault(cid, {}).update(prepared=True, prepared_sig=sig, stale_reason="")
+        _append_log(cid, f"""cache refresh: {f"{got['n_saved']} tokens on Slot 1" if got.get("saved") else got.get("reason")}""")
+        await C._push_changed(user, "tessa:status")
+    C._spawn(go())
+    return "reading it in the background"
+
+async def warm_stream(user: str, cid: str) -> str:
+    """The conversation's model loaded where it last was (or would be placed) and what a new turn starts with read into Slot 1: Prepare without anybody pressing it, for the night's new day."""
+    t = C._talk(user, cid)
+    spec = C._conv_spec(C.AV.lib.get("face", t["face"]), t=t)
+    ins, pins = _stream_inputs(spec, t, user), C._pins(spec, t)
+    need = (C.AV.lib.get("pipeline", C._pipe(spec, t)).get("roles") or {}).get("main") or {"needs": ["chat"]}
+    b = await C.ROLES.place(C.AV.lib, "main", need, C._cands("main", C._profiles(C.AV.lib.get("face", t["face"]))), pins.get("main"), {}, user)
+    p, asset, acct = C.AV.lib.get("provider", b["provider"]), b["asset"], t.get("ai") or "primary"
+    if p.get("speaks"): return f"""{p.get("name") or p["id"]} keeps no context between turns: nothing to read ahead"""
+    await C.PROV.warm(p, "chat", asset, {"options": await _fitted_stream_warm_opts(p, asset, b, ins)})
+    slots, pool = await _live_topology(p, asset, ins)
+    sig, core, system, msgs = _stream_state_sig(spec, t, user)
+    core_fn = _core_kv_filenames(acct, slots, pool)[1]
+    got = await build_cache(p, {"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": system}, *msgs], "filename": _stream_kv_filename(acct, slots, pool) if msgs else core_fn, "stream_sig": sig})
+    if not got.get("saved"): raise RuntimeError(got.get("reason") or "it was not read")
+    if not msgs: _core_kv_save_meta(acct, core, str(C.COLLAB.ident_of(t).get("model") or ""), got, p["id"])
+    LIVE_RESIDENCY.setdefault(cid, {}).update(main_pid=p["id"], main_asset=asset, main_slots=slots, prepared=True, prepared_sig=sig, stale_reason="", synced_at=time.time())
+    C._recheck(p["id"])
+    return f"""{got.get("n_saved", "?")} tokens on {p.get("name") or p["id"]}"""
 
 def _core_kv_save_meta(acct: str, h: str, model: str, res: dict, provider: str = ""):
     p = _core_kv_meta_path(acct)
@@ -535,13 +627,12 @@ def prepare(face_id: str, cid: str) -> str:
 async def _h_prepare(request, payload, imr):
     user, face = C._user(request), C.AV.lib.get("face", payload["face"])
     cid = payload["cid"]
-    t, spec, sid = C._talk(user, cid), C._conv_spec(face), f"""cv-warm-{C._elid(cid)}"""
+    t = C._talk(user, cid)
+    if pid := _configured_targets(t)[0]: C._recheck(pid)   # a machine marked as down is asked again now, not when its waiting time is over
+    spec, sid = C._conv_spec(face, t=t), f"""cv-warm-{C._elid(cid)}"""
     is_stream = C.COLLAB.is_stream(t["id"])
-    ins0 = C._turn_inputs(spec, t, user, think=False)
-    dm_method0 = str(ins0.get("decision_method") or "triggers").strip().lower()
-    use_decide = is_stream and dm_method0 == "model"
-    s1_lbl = "1/3 loading main + decision models ..." if use_decide else "1/2 loading main model ..."
-    PREPARE_JOBS[cid] = {"running": True, "stage": s1_lbl, "started": time.time(), "result": "", "ok": True}
+    ins0 = _stream_inputs(spec, t, user)
+    PREPARE_JOBS[cid] = {"running": True, "stage": "loading the model ...", "started": time.time(), "result": "", "ok": True}
 
     async def _stage(msg: str):
         PREPARE_JOBS[cid]["stage"] = msg
@@ -564,7 +655,7 @@ async def _h_prepare(request, payload, imr):
                         cs = await C.PROV.machine(p, "GET", "/control/status", timeout=6.0)
                         svcs = cs.get("services") or []
                         live_j = [j for j in (cs.get("requests") or []) if j.get("phase") not in ("done", "error", "cancelled")]
-                        sv = next((x for x in svcs if x.get("model") == asset or (cap == "decide" and x.get("name") == "llama:decide")), None)
+                        sv = next((x for x in svcs if x.get("model") == asset), None)
                         rss = float((sv or {}).get("rss_gb") or 0.0)
                         gpu_g = float((cs.get("memory") or {}).get("gpu_used_gb") or 0.0)
                         tot_mem = max(rss, gpu_g)
@@ -600,49 +691,6 @@ async def _h_prepare(request, payload, imr):
                 if not task.done(): task.cancel()
         raise RuntimeError(f"{label} failed after active recovery retry on {pn}")
 
-    async def _warm_decide(ins: dict) -> str:
-        dm_method = str(ins.get("decision_method") or "triggers").strip().lower()
-        if dm_method != "model":
-            lbl_r = "live Slot 1 triggers" if dm_method in ("", "triggers", "auto") else f"router: {dm_method}"
-            LIVE_RESIDENCY.setdefault(cid, {})["decide"] = lbl_r
-            return f"; {lbl_r}"
-        try:
-            dm_str = str(ins.get("decision_model") or "").strip()
-            dp, dasset = None, ""
-            if dm_str and "|" in dm_str:
-                pid_d, dasset = dm_str.split("|", 1)
-                if C.AV.lib.has("provider", pid_d): dp = C.AV.lib.get("provider", pid_d)
-            if not (dp and dasset):
-                dm_pin = {"asset": dm_str} if dm_str else None
-                dm_cands = [] if dm_pin else (C._cands("judge", face.get("profiles", [])) or C._cands("decide", face.get("profiles", [])))
-                if dm_pin or dm_cands:
-                    db = await C.ROLES.place(C.AV.lib, "judge", {"needs": ["decide"]}, dm_cands, dm_pin, {}, user)
-                    dp, dasset = C.AV.lib.get("provider", db["provider"]), db["asset"]
-            if not (dp and dasset):
-                # Auto-discover dedicated decide model (e.g. Kev-9B on N3) when decision_method is auto/model
-                for o in C._offers_now():
-                    if o["p"].get("speaks"): continue
-                    for a in o["assets"]:
-                        nm = str(a.get("name") or "")
-                        if "decide" in (a.get("capabilities") or []) and any(k in nm.lower() for k in ("kev", "jev", "decide")):
-                            dp, dasset = o["p"], nm; break
-                    if dp: break
-            if not (dp and dasset):
-                LIVE_RESIDENCY.setdefault(cid, {})["decide"] = "decide: script"
-                return "; router: script (no decide model found)"
-            pn_d = dp.get("name") or dp["id"]
-            # Compact 1-slot 4096-ctx role options + keep=True (NEVER 4x32K on N3!)
-            d_body = {"_warm_role": "decide", "options": {"num_ctx": 4096, "parallel": 1, "keep": True}}
-            await _active_warm(dp, "decide", dasset, d_body, hold=None, label=f"Decide {dasset}", expected_s=25.0)
-            svcs_d = (await C.PROV.machine(dp, "GET", "/services", timeout=8.0)).get("services") or []
-            up_d = any(s.get("name") == "llama:decide" and s.get("status") == "up" for s in svcs_d)
-            C._recheck(dp["id"])
-            LIVE_RESIDENCY.setdefault(cid, {}).update(decide_pid=dp["id"], decide_asset=dasset, decide=f"decide: {dasset[:18]}@{pn_d} ({'up' if up_d else 'not up'})")
-            return f"; decide {'ready (kept)' if up_d else 'NOT UP!'} ({dasset} on {pn_d})"
-        except Exception as e:
-            LIVE_RESIDENCY.setdefault(cid, {})["decide"] = f"decide err"
-            return f"; decide warm skipped ({type(e).__name__}: {e})"
-
     async def _warm_main(p: dict, asset: str, warm_opts: dict):
         # Estimate cold vs warm load time from live /services + resources.db so active check adapts automatically!
         exp_s = 30.0
@@ -677,7 +725,7 @@ async def _h_prepare(request, payload, imr):
                     except Exception:
                         pass
             t_cur = C._talk(user, cid)
-            ins = C._turn_inputs(spec, t_cur, user, think=False)
+            ins = _stream_inputs(spec, t_cur, user) if is_stream else C._turn_inputs(spec, t_cur, user, think=False)
             pins = C._pins(spec, t)
             if is_stream:
                 pl_id = C._pipe(spec, t)
@@ -687,14 +735,13 @@ async def _h_prepare(request, payload, imr):
                 p, asset = C.AV.lib.get("provider", b["provider"]), b["asset"]
                 warm_opts = await _fitted_stream_warm_opts(p, asset, b, ins)
                 t0 = time.time()
-                w, dm_note = await asyncio.gather(_warm_main(p, asset, warm_opts), _warm_decide(ins))
+                w = await _warm_main(p, asset, warm_opts)
                 live_slots_n, live_pool = await _live_topology(p, asset, ins)
                 live_slots = str(live_slots_n) if live_slots_n else "?"
                 LIVE_RESIDENCY.setdefault(cid, {}).update(main_pid=p["id"], main_asset=asset, main_slots=live_slots_n, main=f"""main: {asset[:18]}@{p.get("name") or p["id"]} ({live_slots}s)""")
-                await _stage(f"""2/{"3" if use_decide else "2"} restoring Core KV ({live_slots} slots, {live_pool}) on Slot 1 ...""")
+                await _stage(f"""2/3 restoring Core KV ({live_slots} slots, {live_pool}) on Slot 1 ...""")
                 acct = t.get("ai") or "primary"
                 inter_fn, core_fn = _core_kv_filenames(acct, live_slots_n, live_pool)
-                legacy_inter, legacy_core = f"core__{acct}__interactive.bin", f"core__{acct}.bin"
                 kv_note = ""
                 try:
                     cur_sig, cur_h, st_txt, rec_msgs = _stream_state_sig(spec, C._talk(user, cid), user)
@@ -706,22 +753,26 @@ async def _h_prepare(request, payload, imr):
                         try: meta_ok = (json.loads(meta_p.read_text()).get("hash") == cur_h)
                         except Exception: pass
                     rr = {"restored": False}
-                    if meta_ok:
-                        for cand_fn in dict.fromkeys((core_fn, inter_fn, legacy_core, legacy_inter)):
+                    held = await _slot_holds(p, asset, cur_sig) if rec_msgs else 0
+                    if held: rr, kv_note = {"restored": True}, f"Slot 1 holds the conversation already ({held} tok)"
+                    elif meta_ok:
+                        for cand_fn in dict.fromkeys((core_fn, inter_fn)):
                             rr = await C.PROV.machine(p, "POST", "/api/cache/restore", body={"slot": 1, "model": asset, "filename": cand_fn, "stream_sig": cur_sig if not rec_msgs else ""}, timeout=25.0)
                             if rr.get("restored"): break
-                    if rr.get("restored"):
+                    if held: pass
+                    elif rr.get("restored"):
                         kv_note = "Core KV restored"
                     else:
                         why_w = "identity updated" if not meta_ok else ("n_stream mismatch" if rr.get("mismatch") else f"building {live_slots}s {live_pool}")
                         await _stage(f"""2/3 warming Slot 1 Core KV ({why_w}) ...""")
-                        fres = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": inter_txt}], "filename": core_fn, "stream_sig": cur_sig if not rec_msgs else ""}, timeout=600.0)
-                        if fres.get("saved"):
+                        fres = await build_cache(p, {"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": inter_txt}], "filename": core_fn, "stream_sig": cur_sig if not rec_msgs else ""}, on=lambda far: _stage(f"2/3 Core KV: {far} ..."))
+                        if fres.get("gave_way"): held, kv_note = 1, "your message came first and read it itself"
+                        elif fres.get("saved"):
                             _core_kv_save_meta(acct, cur_h, cur_m, fres, b["provider"])
                             kv_note = f"""Core KV warmed ({fres.get("n_saved", "?")} tok)"""
                         else:
                             kv_note = f"""Core KV failed ({fres.get("reason") or rr.get("reason") or "check logs"})"""
-                    if rec_msgs:
+                    if rec_msgs and not held:
                         s_fn = _stream_kv_filename(acct, live_slots_n, live_pool)
                         s_meta_p = _stream_kv_meta_path(acct)
                         s_ok = False
@@ -736,8 +787,9 @@ async def _h_prepare(request, payload, imr):
                             kv_note += f" + Stream KV restored ({len(rec_msgs)} msgs)"
                         else:
                             await _stage(f"3/3 warming Current Stream KV delta ({len(rec_msgs)} msgs) ...")
-                            sfres = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": inter_txt}, *rec_msgs], "filename": s_fn, "stream_sig": cur_sig}, timeout=600.0)
-                            if sfres.get("saved"):
+                            sfres = await build_cache(p, {"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": inter_txt}, *rec_msgs], "filename": s_fn, "stream_sig": cur_sig}, on=lambda far: _stage(f"3/3 conversation: {far} ..."))
+                            if sfres.get("gave_way"): held, kv_note = 1, "your message came first and read it itself"
+                            elif sfres.get("saved"):
                                 C.BI.write_json_atomic(s_meta_p, {"hash": cur_sig, "msgs": len(rec_msgs), "n_saved": sfres.get("n_saved"), "file": s_fn, "at": time.strftime("%Y-%m-%d %H:%M:%S")})
                                 kv_note += f""" + Stream KV warm ({sfres.get("n_saved", "?")} tok, {len(rec_msgs)} msgs)"""
                             else:
@@ -752,8 +804,17 @@ async def _h_prepare(request, payload, imr):
                     if not ex.active_runs():
                         ex._just_started = False
                 kv_ok_now = ("Core KV failed" not in kv_note) and ("Stream KV delta skipped" not in kv_note)
-                LIVE_RESIDENCY.setdefault(cid, {}).update(prepared=kv_ok_now, prepared_sig=(cur_sig if kv_ok_now else ""), stale_reason=("" if kv_ok_now else kv_note))
-                got = {"main": {"provider": p.get("name") or p["id"], "asset": asset, "seconds": round(time.time() - t0, 1), "read_ahead": "restored" in kv_note, "how": f"""{live_slots} parallel slot(s); {kv_note or w.get("how", "")}{dm_note}"""}}
+                if kv_ok_now and "came first" not in kv_note:   # what was done is not proof: the machine is asked, and what is still missing is read once more
+                    now = await next_starts(spec, t_cur := C._talk(user, cid), user, p, asset)
+                    if now["ok"] is False:
+                        await _stage(f"""reading what is missing ({now["why"]}) ...""")
+                        await build_cache(p, {"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": inter_txt}, *rec_msgs], "filename": _stream_kv_filename(acct, live_slots_n, live_pool), "stream_sig": cur_sig}, on=lambda far: _stage(f"reading what is missing: {far} ..."))
+                        now = await next_starts(spec, t_cur, user, p, asset)
+                    if now["ok"] is False: raise RuntimeError(f"""not ready: {now["why"]}""")
+                    LIVE_RESIDENCY.setdefault(cid, {})["check"] = {**now, "key": (cur_sig, next((s.get("loaded_at") for s in (await C.PROV.machine(p, "GET", "/services", timeout=8.0)).get("services") or [] if s.get("model") == asset), None)), "t": time.time()}
+                    kv_note += f"""; the next message starts at once ({now["held"]:,} of {now["of"]:,} tokens held)""" if now["ok"] else ""
+                if "came first" not in kv_note: LIVE_RESIDENCY.setdefault(cid, {}).update(prepared=kv_ok_now, prepared_sig=(cur_sig if kv_ok_now else ""), stale_reason=("" if kv_ok_now else kv_note))
+                got = {"main": {"provider": p.get("name") or p["id"], "asset": asset, "seconds": round(time.time() - t0, 1), "read_ahead": "restored" in kv_note or "already" in kv_note, "how": f"""{live_slots} parallel slot(s); {kv_note or w.get("how", "")}"""}}
             else:
                 got = await C.AV.warm(C._pipe(spec, t), ins, owner=user, profiles=C._profiles(face), pins=pins, may=C._may(request), case=face.get("case"), hold=True)
             # Speech warm is strictly optional & non-fatal (never fails Prepare if voice nodes are off)
@@ -765,7 +826,7 @@ async def _h_prepare(request, payload, imr):
                 except Exception:
                     if got.get("main"): got["main"]["how"] += "; speech skipped (optional)"
             words, _, ok = said(got, time.time() - PREPARE_JOBS[cid]["started"])
-            PREPARE_JOBS[cid] = {"running": False, "stage": "", "started": 0.0, "result": words, "ok": ok}
+            PREPARE_JOBS[cid] = {"running": False, "stage": "", "started": 0.0, "result": words, "ok": ok, "at": time.time()}
             _append_log(cid, words)
             return got
         except Exception as e:
@@ -781,7 +842,7 @@ async def _h_prepare(request, payload, imr):
             raise
     C._talk_save(user, {**t, "focus": True})
     _later(sid, user, both)
-    return imr.raw(_span(sid, s1_lbl, cls="cv-mid"))
+    return imr.raw(_span(sid, "loading the model ...", cls="cv-mid"))
 
 async def _h_let_go(request, payload, imr):
     user, cid = C._user(request), payload["cid"]
@@ -834,9 +895,10 @@ async def _h_offload(request, payload, imr):
     return imr.raw(_span(f"""cv-warm-{C._elid(cid)}""", f"""offloaded ({", ".join(stopped) or "already idle"})"""))
 
 async def _h_finalize(request, payload, imr):
-    """Build-identity task (in Tessa > Tessa): places & loads Tessa's model once (no redundant warm prefill), then pre-fills and serializes core__<acct>.bin + core__<acct>__interactive.bin on Slot 1 with persistent progress & error state."""
+    """Build-identity task (AI User > (its name)): places & loads the identity's model once (no redundant warm prefill), then pre-fills and serializes core__<acct>.bin + core__<acct>__interactive.bin on Slot 1 with persistent progress & error state."""
     user, face = C._user(request), C.AV.lib.get("face", payload["face"])
-    t, spec, sid = C._talk(user, payload["cid"]), C._conv_spec(face), f"""cv-core-kv-{C._elid(payload["cid"])}"""
+    t = C._talk(user, payload["cid"])
+    spec, sid = C._conv_spec(face, t=t), f"""cv-core-kv-{C._elid(payload["cid"])}"""
     acct = t.get("ai") or "primary"
     if (CORE_KV_JOBS.get(acct) or {}).get("running"):
         return imr.oob(C._note("Core KV build is already running.", False), "cv-msg")
@@ -860,14 +922,17 @@ async def _h_finalize(request, payload, imr):
                     await C.PROV.machine(p, "POST", f"/api/optimizer/forget?model={C.quote(asset)}", {}, timeout=6.0)
             except Exception:
                 pass
-            ins = C._turn_inputs(spec, t, user, think=False)
+            ins = _stream_inputs(spec, t, user)
             warm_opts = await _fitted_stream_warm_opts(p, asset, b, ins)
             await C.PROV.warm(p, "chat", asset, {"options": warm_opts}, hold=None)
             live_slots_n, live_pool = await _live_topology(p, asset, ins)
             inter_fn, core_fn = _core_kv_filenames(acct, live_slots_n, live_pool)
             CORE_KV_JOBS[acct]["stage"] = f"2/3 pre-filling & saving {core_fn} ({len(st_txt)} chars, {live_slots_n or '?'} slots {live_pool}) ..."
             await C._push_changed(user, "tessa:core_kv")
-            res = await C.PROV.machine(p, "POST", "/api/cache/core_finalize", body={"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": st_txt}], "filename": core_fn}, timeout=900.0)
+            async def far(said: str):
+                CORE_KV_JOBS[acct]["stage"] = f"2/3 reading {core_fn}: {said}"
+                await C._push_changed(user, "tessa:core_kv")
+            res = await build_cache(p, {"slot": 1, "model": asset, "think": False, "messages": [{"role": "system", "content": st_txt}], "filename": core_fn}, on=far)
             if not res.get("saved"):
                 raise RuntimeError(f"""{core_fn} not saved: {res.get("reason") or res}""")
             _core_kv_save_meta(acct, cur_h, cur_m, res, b["provider"])
@@ -881,7 +946,7 @@ async def _h_finalize(request, payload, imr):
     return imr.raw(_span(sid, "1/3 placing & loading model ..."))
 
 async def _h_stop_all(request, payload, imr):
-    """Stops all active Tessa streams (main turn, parallel branches, sub-agents, executive ticks)."""
+    """Stops all active streams of the AI User (main turn, parallel branches, sub-agents, executive ticks)."""
     user, cid = C._user(request), payload["cid"]
     n = 0
     for r in list(C.AV.director.runs.values()):
@@ -903,7 +968,7 @@ async def _h_stop_all(request, payload, imr):
         except Exception: pass
     await C.ENV["push_to_client"](user, {"t": "trigger", "event": "cm-voice-stop", "detail": {"sid": cid}})
     C._changed(imr, "tessa:status", "tessa:tasks")
-    return imr.raw(_span(f"""cv-warm-{C._elid(cid)}""", f"Stopped {n} active Tessa stream(s)."))
+    return imr.raw(_span(f"""cv-warm-{C._elid(cid)}""", f"Stopped {n} active stream(s)."))
 
 async def _speech_warm(face: dict, spec: dict, user: str, pins: dict) -> dict:
     out = {}
@@ -984,7 +1049,7 @@ async def _h_clear_today(request, payload, imr):
     return imr.oob(C._note(f"Cleared {removed} message(s) from today. Past archived days kept untouched."), "cv-msg")
 
 async def _h_logs(request, payload, imr):
-    """Mobile-friendly 1-tap Logs & Crash viewer right inside Tessa's controls bar (never requires digging into Settings > Machines or selecting text inside a small div)."""
+    """Mobile-friendly 1-tap Logs & Crash viewer right inside the controls bar (never requires digging into Settings > Machines or selecting text inside a small div)."""
     cid = payload["cid"]
     slot_id = f"cv-tessa-logs-{C._elid(cid)}"
     if payload.get("close"):
@@ -1076,15 +1141,15 @@ async def _h_nudge(request, payload, imr):
     return imr.oob(C._note("Executive loop is not active on this portal.", True), "cv-msg")
 
 async def _h_override(request, payload, imr):
-    """Cycles one-shot decision node override (Auto -> Force Tool Loop -> Force Deep Reason -> Chat Only); auto-resets on send."""
+    """How the next message is taken, once: Auto (its own triggers decide), Task (a branch starts at once), Chat Only (nothing starts)."""
     user, cid = C._user(request), payload["cid"]
     t = C._talk(user, cid)
-    order = ("", "task", "reason", "chat")
+    order = ("", "task", "chat")
     cur = str(t.get("next_route_override") or "")
     nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "task"
     C._talk_save(user, {**t, "next_route_override": nxt})
     C._changed(imr, "tessa:status")
-    lbl = {"task": "Next message will FORCE a Slot 2+ tool branch", "reason": "Next message will FORCE a deep reasoning branch", "chat": "Next message will stay Chat Only"}.get(nxt, "Decision override cleared (Auto)")
+    lbl = {"task": "The next message starts a task on a slot of its own.", "chat": "The next message is only answered, nothing starts."}.get(nxt, "Auto: its own triggers decide.")
     return imr.oob(C._note(lbl), "cv-msg")
 
 async def _h_audio_toggle(request, payload, imr):
@@ -1110,15 +1175,6 @@ async def _h_audio_toggle(request, payload, imr):
         imr.raw(f"""<button type="button" id="cm-spk-btn-{cid}" class="cm-qbtn cm-tts{' active' if s_on else ''}" hx-swap-oob="outerHTML" hx-post="/im/in" hx-swap="none" hx-vals='{sv}' onclick="cmVoice.setMuted('{cid}', {'true' if s_on else 'false'})" title="Toggle speaker audio out: {'ON' if s_on else 'OFF'}">{'&#x1F50A; Audio' if s_on else '&#x1F507; Audio'}</button>""")
     return imr.oob(C._note(msg), "cv-msg")
 
-async def _h_toggle_stats(request, payload, imr):
-    """Toggles optional live per-slot telemetry strip (context fill + read/write speeds) in Collab header."""
-    user, cid = C._user(request), payload["cid"]
-    t = C._talk(user, cid)
-    now_on = not bool(t.get("show_slot_stats"))
-    C._talk_save(user, {**t, "show_slot_stats": now_on})
-    C._changed(imr, "tessa:status")
-    return imr.oob(C._note("Live slot stats shown." if now_on else "Live slot stats hidden."), "cv-msg")
-
 async def _h_clear_history(request, payload, imr):
     cid = payload["cid"]
     HIDDEN_HISTORY[cid] = time.time()
@@ -1130,7 +1186,7 @@ async def p_collab_bottom(c) -> str:
     t = C._current(c.request, c.face, c.tab)
     cid, fid, user = t["id"], c.face["id"], C._user(c.request)
     is_adm = C._admin(c.request)
-    mpid, _, _, _ = _configured_targets(t)
+    mpid = _configured_targets(t)[0]
 
     cutoff = float(HIDDEN_HISTORY.get(cid) or 0.0)
     done_runs = sorted(
@@ -1182,18 +1238,10 @@ async def p_collab_bottom(c) -> str:
         <button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-bottombar', false)" title="Hide Bottom Toolbar">&#x2715; Hide</button>
     </div>"""
     bot_url = f"""{C._P}/collab_bottom?face={C.quote(fid)}&amp;host={C.quote(c.host)}"""
-    d_entries = list(reversed(DECISION_LOG.get(cid) or []))[:10]
+    d_entries = list(reversed(TURN_LOG.get(cid) or []))[:10]
     dec_rows = ""
     for de in d_entries:
-        probs_s = f" | probs={json.dumps(de['probabilities'])}" if de.get("probabilities") else ""
-        err_s = f" | err={de['error']}" if de.get("error") else ""
-        if de.get("triggers"):
-            t_items = [f"{x.get('kind')}:{x.get('scope') or x.get('rid') or x.get('target') or 'ok'}" + (f" ({x['build_ms']}ms+{x['cont_ms']}ms)" if x.get("cont_ms") is not None else "") for x in de["triggers"]]
-            q_s = "Inline triggers fired: " + ", ".join(t_items)
-        elif de.get("mode") == "triggers":
-            q_s = "live Slot 1 inline triggers (no trigger emitted -> direct chat)"
-        else:
-            q_s = f"Q: {de['instructions']} | Choices: {list((de.get('choices') or {}).keys())}" if de.get("instructions") else "deterministic fast-path / override"
+        did = ", ".join(f"""{x["kind"]}: {x.get("note") or x.get("scope") or x.get("rid") or x.get("target") or "ok"}""" for x in de.get("triggers") or []) or "no trigger: a plain answer"
         time_parts = [x for x in (
             f'place={de["bind_ms"]}ms' if de.get("bind_ms") is not None else "",
             f'wait={de["wait_ms"]}ms' if de.get("wait_ms") is not None else "",
@@ -1203,10 +1251,9 @@ async def p_collab_bottom(c) -> str:
         t_str = (" | " + " ".join(time_parts)) if time_parts else ""
         kv_line = f'<div class="mono cv-dim">Slot 1 KV: cached={de.get("cache_n", "?")} tok | read={de.get("prompt_n", "?")} tok ({de.get("prompt_ms", "?")}ms) | write={de.get("gen_n", "?")} tok ({de.get("tps", "?")} t/s){t_str}</div>' if (de.get("prompt_n") is not None or time_parts) else ""
         dec_rows += f"""<div class="list-row" style="font-size:.7rem;padding:.2rem .3rem">
-            <div class="row" style="gap:.3rem;flex-wrap:wrap"><span class="mono cv-dim">{C._esc(de.get('at', ''))}</span><span class="chip cv-ok">{C._esc(de.get('decision', ''))}</span><b class="mono">{de.get('ms', 0)}ms</b><span class="cv-dim">{C._esc(de.get('mode', ''))} {C._esc(de.get('model') or '')}</span></div>
-            <div class="cv-dim">{C._esc(q_s)}</div>
-            <div class="mono">choice={C._esc(de.get('choice', ''))} ({C._esc(de.get('reason', ''))}){C._esc(probs_s)}{C._esc(err_s)}</div>{kv_line}
-            <div class="cv-dim">in: &ldquo;{C._esc(str(de.get('input_preview', ''))[:100])}&rdquo;</div>
+            <div class="row" style="gap:.3rem;flex-wrap:wrap"><span class="mono cv-dim">{C._esc(de["at"])}</span><span class="chip cv-ok">{C._esc(de["decision"])}</span><span class="cv-dim">{C._esc(de["reason"])}</span></div>
+            <div class="cv-dim">{C._esc(did)}</div>{kv_line}
         </div>"""
-    dec_h = f"""<details id="cv-bot-decide"><summary><b>Decision Node Telemetry ({len(d_entries)})</b></summary>{dec_rows or C._dim("No turns routed yet.")}</details>"""
-    return f"""<div id="cv-collab-bottom" class="cv-bar-frame" data-tags="tessa:status tessa:tasks" hx-get="{bot_url}" hx-trigger="cv-refresh" hx-swap="outerHTML"><div class="cv-bar-top">{tools_row}</div><div class="cv-bar-body"><div id="cv-run-view"></div><div id="cv-tessa-logs-{C._elid(cid)}"></div>{dec_h}{plog_h}{hist_h}</div></div>"""
+    open_run = C._run_view(r, c.request) if (r := C.AV.director.runs.get(C.OPEN_RUN.get(user, ""))) else ""
+    dec_h = f"""<details id="cv-bot-decide"><summary><b>Latest answers: what each started, cache and times ({len(d_entries)})</b></summary>{dec_rows or C._dim("No answer yet since the portal started.")}</details>"""
+    return f"""<div id="cv-collab-bottom" class="cv-bar-frame" data-tags="tessa:status tessa:tasks" hx-get="{bot_url}" hx-trigger="cv-refresh" hx-swap="outerHTML"><div class="cv-bar-top">{tools_row}</div><div class="cv-bar-body"><div id="cv-run-view">{open_run}</div><div id="cv-tessa-logs-{C._elid(cid)}"></div>{dec_h}{plog_h}{hist_h}</div></div>"""

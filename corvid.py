@@ -21,8 +21,12 @@ _NOTIFY_TIMERS: dict = {} # (user, cid) -> asyncio.Task
 def _spawn(coro):
     t = asyncio.create_task(coro)
     _BG_TASKS.add(t)
-    t.add_done_callback(_BG_TASKS.discard)
+    t.add_done_callback(_spawned)
     return t
+def _spawned(t):
+    """A background task is let go; one that failed says so in the server's log at once, not whenever its memory is cleaned up."""
+    _BG_TASKS.discard(t)
+    if not t.cancelled() and t.exception(): traceback.print_exception(t.exception())
 
 class _Live:
     def __getattr__(self, k): return globals()[k]
@@ -33,7 +37,7 @@ def _beside(name: str):
     spec.loader.exec_module(mod)
     return mod
 
-BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf", "resources_view", "needs_view", "prompts_view", "loading_view", "status_view", "flow_view", "report_view", "watch_view", "members_view", "trace_view", "catalog_view", "spread_view", "scopes_view", "reach_view", "blocks_view", "collab_view", "sent_view", "voice_lab", "learn_view", "night_view", "voice_train_view", "settings_view", "verify_view", "avatar_view")}
+BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf", "resources_view", "needs_view", "prompts_view", "loading_view", "status_view", "flow_view", "report_view", "watch_view", "members_view", "trace_view", "catalog_view", "spread_view", "scopes_view", "reach_view", "blocks_view", "collab_view", "pool_view", "sent_view", "voice_lab", "learn_view", "night_view", "notes_view", "voice_train_view", "settings_view", "verify_view", "avatar_view")}
 MEDIA, ASSETS, MACHINES, FIGURES, SHELF, COLLAB, AVATAR = BESIDE["media"], BESIDE["assets"], BESIDE["machines"], BESIDE["figures"], BESIDE["shelf"], BESIDE["collab_view"], BESIDE["avatar_view"]
 
 # --- Parts ---
@@ -82,14 +86,14 @@ def _rename_display(obj, pat, new: str):
     return obj
 
 def _named(f: dict) -> dict:
-    """Single-pass regex rename so identity names containing 'Tessa' (e.g. 'Tessa - AST') NEVER double-replace into 'Tessa - AST - AST'.
+    """Single-pass regex rename so identity names that hold the replaced name (e.g. 'Your AI - AST') never double-replace into 'Your AI - AST - AST'.
     When `rename_face` is False (default for `tessa.json`), the top-level Face tab stays 'AI User' while the `self` sub-view tab and titles below take the specific identity's name."""
     if not (iid := f.get("named_by")): return f
     ident = AV.lib.get("identity", iid) if AV.lib.has("identity", iid) else {}
     target = str(ident.get("name") or "").strip() or "Your AI"
     base = str(f.get("name") or "").strip()
     keep_top = (f.get("rename_face") is False) or (base == "AI User")
-    cands = [x for x in dict.fromkeys(([] if keep_top else [base]) + ["Your AI", "Tessa"]) if x and x != target]
+    cands = [x for x in dict.fromkeys(([] if keep_top else [base]) + ["Your AI"]) if x and x != target]
     if not cands: return f
     pat = re.compile("|".join(re.escape(x) for x in sorted(cands, key=len, reverse=True)))
     out = _rename_display(f, pat, target)
@@ -233,7 +237,7 @@ def _all_roles() -> dict:
         "judge": {
             "needs": ["decide"],
             "facts": {},
-            "abouts": ["Decision / System One router (ingress pre-router & voice awareness)"],
+            "abouts": ["Quick judgements beside a conversation: whether speech was meant for the AI, how its avatar reacts"],
             "builtin": True,
         }
     }
@@ -515,7 +519,7 @@ async def _h_run_remove(request, payload, imr):
     return _changed(imr, "runs", "tessa:tasks", "tessa:status")
 
 def _step_states(r) -> dict:
-    v, have = r.view(), set(r.data)
+    v, have = r.view(), r.have()
     nxt = set(v["course"][0]) if v["course"] else set()
     return {s["id"]: "done" if "@" + s["id"] in have or (r.meta["state"] == "done" and s["id"] not in v["unreached"]) else "running" if s["id"] in v["busy"] else "unreached" if s["id"] in v["unreached"] else "next" if s["id"] in nxt else "waiting" for s in r.plan["steps"]}
 
@@ -532,12 +536,18 @@ def _run_view(r, request=None) -> str:
     up = _btn("Up", "run_view", id=r.meta["parent"]) if r.meta.get("parent") else ""
     journal = [ln for ln in (r.dir / "journal.jsonl").read_text().splitlines() if json.loads(ln)["what"] not in ("round", "check")]
     trace = BESIDE["trace_view"].run_trace(r)
-    trace_sec = f"""<b>Agentic steps &amp; trace</b>{BESIDE["trace_view"].progress(r)}{trace}""" if trace else ""
-    pipe_sec = f"""<details id="cv-rv-pipe-{_elid(r.id)}"{"" if trace else " open"}><summary class="cv-dim">Pipeline breakdown &amp; results ({len(r.plan["steps"])} pipeline step(s))</summary><b>Roles</b>{bound or _dim("none placed yet")}{BESIDE["flow_view"].run_picture(request, r) if request else ""}<b>Pipeline steps</b><table class="cv-tbl"><tr><th>step</th><th>type</th><th>state</th><th></th></tr>{steps}</table>{"<b>Runs its steps made</b>" if subs else ""}{subs}<b>Results</b><table class="cv-tbl">{keys}</table><b>Journal</b><div class="quote-block mono cv-log">{_esc(chr(10).join(journal[-12:]))}</div></details>"""
-    return f"""<div class="cv-sec"><div class="row"><b class="grow">{_esc(r.plan.get("name") or r.id)}</b><span class="chip {_STATE.get(r.meta["state"], "")}">{_esc(r.meta["state"])}</span></div><div class="row">{again}{up}{_btn("Refresh", "run_view", id=r.id)}{_btn("Close", "run_view", id=r.id, close="1")}</div>{_dim(_esc(r.id) + " | " + _esc(r.meta.get("owner", "")))}{_note(r.meta["error"], True) if r.meta.get("error") else ""}{trace_sec}{pipe_sec}</div>"""
+    trace_sec = f"""<b>Agentic steps &amp; trace</b>{BESIDE["trace_view"].progress(r)}{trace}""" if (trace or BESIDE["trace_view"].writing(r)) else ""
+    pipe_sec = f"""<details id="cv-rv-pipe-{_elid(r.id)}"{"" if trace_sec else " open"}><summary class="cv-dim">Pipeline breakdown &amp; results ({len(r.plan["steps"])} pipeline step(s))</summary><b>Roles</b>{bound or _dim("none placed yet")}{BESIDE["flow_view"].run_picture(request, r) if request else ""}<b>Pipeline steps</b><table class="cv-tbl"><tr><th>step</th><th>type</th><th>state</th><th></th></tr>{steps}</table>{"<b>Runs its steps made</b>" if subs else ""}{subs}<b>Results</b><table class="cv-tbl">{keys}</table><b>Journal</b><div class="quote-block mono cv-log">{_esc(chr(10).join(journal[-12:]))}</div></details>"""
+    live = f"""hx-get="{_P}/run_view?id={quote(r.id)}" hx-trigger="every 3s" hx-swap="outerHTML" """ if r.meta["state"] in LIVE else ""   # draws itself again while it runs
+    stop = _btn("Stop now", "run_stop", "ui-btn cv-danger", id=r.id, now="1") if live else _btn("Go on", "run_go", id=r.id, title="Goes on from where it stopped") if r.meta["state"] in ("interrupted", "stopped", "failed") else ""
+    return f"""<div class="cv-sec" id="cv-rv-{_elid(r.id)}" {live}><div class="row"><b class="grow">{_esc(r.meta.get("label") or r.plan.get("name") or r.id)}</b><span class="chip {_STATE.get(r.meta["state"], "")}">{_esc(r.meta["state"])}</span></div><div class="row">{stop}{again}{up}{_btn("Refresh", "run_view", id=r.id)}{_btn("Close", "run_view", id=r.id, close="1")}</div>{_dim(_esc(r.id) + " | " + _esc(r.meta.get("owner", "")))}{_note(r.meta["error"], True) if r.meta.get("error") else ""}{trace_sec}{pipe_sec}</div>"""
+
+OPEN_RUN: dict = {}   # user -> the run open in their bottom bar, so that the bar can draw itself again without closing it
 
 async def _h_run_view(request, payload, imr):
     h = "" if payload.get("close") else _run_view(_run(request, payload["id"]), request)
+    if payload.get("close"): OPEN_RUN.pop(_user(request), None)
+    elif payload.get("bottom") or _user(request) in OPEN_RUN: OPEN_RUN[_user(request)] = payload["id"]
     imr.oob(h, "cv-run-view")
     if h and payload.get("bottom"):
         imr.oob("""<script>window.UI_toggleToolbar && UI_toggleToolbar('cv-bottombar', true);</script>""", "cv-sig")
@@ -572,7 +582,7 @@ def _muninn_review_html(face_id: str, owner: str) -> str:
         grp_btns = f"""{_btn(f"Accept all ({len(items)})", "review_project", "ui-btn cv-small", face=face_id, kind="group", slug=slug, accept="1")}{_btn("Decline all", "review_project", "ui-btn cv-small cv-danger", face=face_id, kind="group", slug=slug, accept="0")}""" if len(items) > 1 else ""
         rows = ""
         for r in items:
-            rows += f"""<div class="list-row" style="margin-left:.3rem"><div class="row"><b class="mono grow">{_esc(r["file"])}</b><span class="chip">{_esc(r.get("by") or "collaborator")}</span></div>{_dim(r.get("why") or "")}<details><summary class="cv-dim">Preview proposed file ({len(r.get("text") or "")} chars)</summary><pre class="quote-block mono pre-wrap">{_esc((r.get("text") or "")[:4000])}</pre></details><div class="row" style="gap:.3rem;margin-top:.2rem">{_btn("Accept", "review_project", "ui-btn cv-small", face=face_id, kind="file", slug=slug, pid=r["id"], accept="1")}{_btn("Decline", "review_project", "ui-btn cv-small cv-danger", face=face_id, kind="file", slug=slug, pid=r["id"], accept="0")}</div></div>"""
+            rows += f"""<div class="list-row" style="margin-left:.3rem"><div class="row"><b class="mono grow">{_esc(r["file"])}</b><span class="chip">{_esc(r.get("by") or "collaborator")}</span></div>{_dim(r.get("why") or "")}<div class="row" style="gap:.3rem;margin-top:.2rem">{"".join(_btn(l, "review_look", "ui-btn cv-small", slug=slug, pid=r["id"], how=h, title=t) for l, h, t in (("Changes", "tracked", "The text as it will be, with what changed marked in it"), ("Final", "final", "The file as it will be")))}<span class="grow"></span>{_btn("Accept", "review_project", "ui-btn cv-small", face=face_id, kind="file", slug=slug, pid=r["id"], accept="1")}{_btn("Decline", "review_project", "ui-btn cv-small cv-danger", face=face_id, kind="file", slug=slug, pid=r["id"], accept="0")}</div><div id="cv-look-{r["id"]}"></div></div>"""
         out += f"""<details class="list-row" open><summary class="row"><span class="chip cv-mid">Project: {_esc(pname)}</span><span class="mono cv-dim grow">{_esc(slug)} ({len(items)} file(s))</span>{grp_btns}</summary>{rows}</details>"""
     return out
 
@@ -652,7 +662,7 @@ async def _h_review(request, payload, imr):
     ow = str(payload.get("owner") or "")
     if not _may_review_space(request, payload["space"], ow): return imr.oob(_note("Only the space owner or a portal admin accepts or rejects changes here.", True), "cv-msg")
     shadow = AV.space(payload["space"], ow)[1]
-    if payload["action"] == "diff": return imr.oob(_esc(shadow.diff(payload["path"])), payload["diff_target"])
+    if payload["action"] == "diff": return imr.oob(BI.shadow_view(shadow, payload["path"], payload.get("how") or "tracked"), payload["diff_target"])
     if payload["action"] == "accept":
         done = shadow.accept(payload["path"], force=bool(payload.get("force")))
     else:
@@ -672,6 +682,14 @@ async def _h_review_batch(request, payload, imr):
     _changed(imr, "review", "approvals")
     tail = f" ({skip_n} skipped - file changed since proposed, review individually)" if skip_n else ""
     return imr.oob(_note(f"""{payload["space"]}: {ok_n} file(s) {act}ed{tail}."""), "cv-msg")
+
+async def _h_review_look(request, payload, imr):
+    """One pending project file, as the final text with its changes marked in it, or as it will be."""
+    from tools.muninn import projects as PR
+    user, slug = _user(request), payload["slug"]
+    r = next(x for x in PR.proposals(slug, "pending", who=user) if x["id"] == payload["pid"])
+    old = PR.read(slug, r["file"], user) if r["file"] in PR.files(slug, user) else ""
+    return imr.oob(BI.TRACKED_CSS + (BI.tracked_html(old, r["text"]) if payload.get("how") != "final" else f"""<div class="tc-text">{_esc(r["text"])}</div>"""), f"""cv-look-{r["id"]}""")
 
 async def _h_review_project(request, payload, imr):
     from tools.muninn import projects as PR
@@ -885,7 +903,8 @@ async def _h_talk_del(request, payload, imr):
 
 def _msg(role: str, text: str, **more) -> dict: return {"id": uuid.uuid4().hex[:8], "role": role, "content": text, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"), **more}
 def _acted(t: dict) -> list: return [{**m, "actions": [*(m.get("actions") or []), {"vals": {"type": "corvid_talk_branch", "cid": t["id"], "mid": m["id"], "face": t["face"], "lvl": 1}, "title": "Another attempt from here", "icon": "&#x2442;"}]} if m.get("id") and not COLLAB.is_stream(t["id"]) else m for m in t["messages"]]
-def _msgs_html(t: dict, user: str) -> str: return _cm(t["face"]).render_messages(_acted({**t, "messages": COLLAB.shown(t, user)}), viewer_name=user, owns_conversation=bool(ENV.get("services", {}).get("scope", {}).get("admin", lambda u: False)(user)))
+def _msgs_html(t: dict, user: str) -> str: return COLLAB.earlier_html(t, user) + _drawn(t, COLLAB.shown(t, user), user)
+def _drawn(t: dict, messages: list, user: str) -> str: return _cm(t["face"]).render_messages(_acted({**t, "messages": messages}), viewer_name=user, owns_conversation=bool(ENV.get("services", {}).get("scope", {}).get("admin", lambda u: False)(user)))
 def _find(user: str, mid: str) -> tuple:
     for t in (json.loads(f.read_text()) for f in _files(user)):
         for i, m in enumerate(t["messages"]):
@@ -1031,7 +1050,8 @@ def _turn_inputs(spec: dict, t: dict, user: str, think: bool = None, route_overr
     out = {**BESIDE["blocks_view"].for_turn(spec, params, COLLAB.with_project(t, user, params, {**{k: v for k, v in {**_base(spec, t), **t.get("inputs", {})}.items() if not (v == "" and k in params and "default" not in params[k])}, "messages": msgs, **({"pictures": MEDIA.pictures(user, t["id"], last)} if unread and "pictures" in params and _beyond(spec, t, "see") else {}), **({"think": think} if think is not None else {}), **({"session": f"""{user}-{t["id"]}"""} if "session" in params else {}), **({"route_override": route_override} if route_override and "route_override" in params else {})})), **talk_only}
     if "fill" in params and hasattr(STEPS, "reach_fill"):
         ident_ti = COLLAB.ident_of(t) if COLLAB.is_stream(t["id"]) else _identity(spec)
-        acct_ti = str(out.get("reach") or t.get("ai") or (ident_ti or {}).get("account") or "").strip()
+        kept_to_talk = out.get("reach") == "none"
+        acct_ti = str((None if kept_to_talk else out.get("reach")) or t.get("ai") or (ident_ti or {}).get("account") or "").strip()
         clk_s = "off"
         try:
             ex_ti = getattr(AV, "executive", None)
@@ -1040,8 +1060,7 @@ def _turn_inputs(spec: dict, t: dict, user: str, think: bool = None, route_overr
                 if c_ex.get("cycle_s"): clk_s = f"""{c_ex["cycle_s"]}s"""
         except Exception:
             pass
-        if acct_ti and acct_ti != "none":
-            out["fill"] = {"clock_period": clk_s, **STEPS.reach_fill(AV, acct_ti, ident_ti), **(out.get("fill") or {})}
+        if acct_ti: out["fill"] = {"clock_period": clk_s, "most_tasks": out.get("most_tasks") or (params.get("most_tasks") or {}).get("default") or 1, **STEPS.reach_fill(AV, acct_ti, ident_ti), **({**dict.fromkeys(("own_space", "granted_files", "granted_projects", "granted_tools"), "none"), **dict.fromkeys(("has_own_space", "can_delegate", "can_background"), "no")} if kept_to_talk else {}), **(out.get("fill") or {})}
     return out
 
 # --- Async background task completion -> debounced, stacked auto-turn ---
@@ -1077,7 +1096,13 @@ def _recovery_packet(r) -> dict:
     return out
 
 async def _exec_wake_main(user: str, cid: str, summary: str, kind: str = "status"):
-    """Wakes Slot 1 asynchronously (never blocking Slot 1!) for a state block, status ping, or recovery handoff."""
+    """Wakes Slot 1 asynchronously (never blocking Slot 1!) for a state block, status ping, or recovery handoff. kind "note": only written into the conversation, answered by nobody; the next turn knows it."""
+    if kind == "note":
+        t = _talk(user, cid)
+        m = _msg("user", summary, user_name="system", badge="note, not answered", **COLLAB.answer_tags(t))
+        t["messages"].append(m)
+        _talk_save(user, {**t, "changed": time.time()})
+        return await WS.send_personal_message(_cm(t["face"]).append_message_html(cid, m, viewer_name=user), user)
     lbl = "state block" if kind == "state_block" else f"Executive {kind}"
     _NOTIFY_Q.setdefault((user, cid), []).append({"task": kind, "label": lbl, "tool": kind, "state": kind, "priority": 1 if kind in ("recovery", "state_block") else 0, "error": "", "results": {"update": summary}, "raw_summary": summary if kind == "state_block" else ""})
     key = (user, cid)
@@ -1145,7 +1170,7 @@ async def _flush_notify(user: str, cid: str, delay_s: float = None):
         if _NOTIFY_TIMERS.get(key) is asyncio.current_task(): _NOTIFY_TIMERS.pop(key, None)
 
 async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, route_override: str = ""):
-    face, cid, seen = AV.lib.get("face", t["face"]), t["id"], {"text": "", "thinking": "", "sent": 0.0}
+    face, cid, seen = AV.lib.get("face", t["face"]), t["id"], {"text": "", "thinking": "", "sent": 0.0, "first": None}
     spec, cm = _conv_spec(face, t=t), _cm(face["id"])
     async def push(html_): await WS.send_personal_message(html_, user)
     sp_on = (t.get("speech") or {}).get("speak_on")
@@ -1157,9 +1182,10 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, rout
         if ev.get("type") not in ("text", "thinking"): return
         if is_stream and ev.get("type") == "thinking": return
         seen[ev["type"]] += ev["text"]
+        if seen["first"] is None and ev["type"] == "text" and ev["text"].strip(): seen["first"] = round(time.perf_counter() - t_turn0, 2)   # from sending to the first word: what the person waits
         if sp and ev["type"] == "text": sp.feed(ev["text"])
         if av_r and ev["type"] == "text": av_r.feed(ev["text"])
-        if time.time() - seen["sent"] > 0.12: seen["sent"] = time.time(); asyncio.ensure_future(push(cm.stream_content_html(cid, MEDIA.plain(seen["text"]), "" if is_stream else seen["thinking"][-2000:])))
+        if time.time() - seen["sent"] > 0.12: seen["sent"] = time.time(); _spawn(push(cm.stream_content_html(cid, MEDIA.plain(seen["text"]), "" if is_stream else seen["thinking"][-2000:])))
     if is_stream and think is None and "think" not in (t.get("inputs") or {}): think = False
     t_turn0 = time.perf_counter()
     bind_ms = None
@@ -1213,18 +1239,19 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, rout
         if trigs_fired:
             dec_lbl = "Trigger: " + ", ".join((f"state({x.get('scope', 'all')})" if x.get("kind") == "state" else str(x.get("kind") or "")) for x in trigs_fired)
         else:
-            dec_lbl = "Tool Loop" if rt_d.get("needs_task") else ("Reason" if rt_d.get("needs_reasoning") else "Chat")
+            dec_lbl = "Task" if rt_d["needs_task"] else "Chat"
         dec_rec = {
             **rt_d,
             **kv_u,
             **({"triggers": trigs_fired} if trigs_fired else {}),
             **({"bind_ms": bind_ms} if bind_ms is not None else {}),
+            **({"first_s": seen["first"]} if seen["first"] is not None else {}),
             "total_ms": round((time.perf_counter() - t_turn0) * 1000, 1),
             "at": time.strftime("%H:%M:%S"),
             "decision": dec_lbl,
         }
         BESIDE["status_view"].LAST_ROUTE[cid] = dec_rec
-        dlog = BESIDE["status_view"].DECISION_LOG.setdefault(cid, [])
+        dlog = BESIDE["status_view"].TURN_LOG.setdefault(cid, [])
         dlog.append(dec_rec)
         if len(dlog) > 20: del dlog[:-20]
     if state == "done" and (asked := next((m for m in reversed(t["messages"]) if m["role"] == "user"), None)):
@@ -1255,6 +1282,7 @@ async def _turn(user: str, t: dict, think, may: list, spoken: bool = False, rout
                     kv_toks = int(lr_d.get("cache_n") or 0) + int(lr_d.get("prompt_n") or 0) + int(lr_d.get("gen_n") or 0)
             _spawn(BESIDE["status_view"].sync_stream_sig(spec, _talk(user, cid), user, n_tokens=kv_toks))
         await push(cm.append_message_html(cid, t["messages"][-1], viewer_name=user) + cm.stream_clear_html(cid) + cm.working_hide_html(cid) + (f"""<div id="cv-run-view" hx-swap-oob="innerHTML">{_run_view(r)}</div>""" if state != "done" else ""))
+    if is_stream and state == "done": AV.executive.after_reply(r, user, cid)
     _spawn(_push_changed(user, "tessa:tasks", "tessa:status", "approvals", "tessa:day"))
     if sp and state == "done": _spawn(MEDIA.spoken(user, t, mid, sp, _shown(ans_raw)))
     elif sp: sp.cancel()
@@ -1306,7 +1334,7 @@ async def _h_msg_delete(request, payload, imr):
         await _shown_everywhere(upd, user)
     return imr.oob("", f"""cm-msg-{mid}""", swap="delete")
 
-PANELS = {"voice_lab": BESIDE["voice_lab"].p_lab, "needs": BESIDE["needs_view"].p_needs, "status": BESIDE["status_view"].p_status, "tessa_controls": BESIDE["status_view"].p_tessa_controls, "collab_bottom": BESIDE["status_view"].p_collab_bottom, "tessa_identity_build": BESIDE["status_view"].p_tessa_identity_build, "loading": BESIDE["loading_view"].p_loading, "prompts": BESIDE["prompts_view"].p_prompts, "prompt": BESIDE["prompts_view"].p_prompt, "make": BESIDE["prompts_view"].p_make, "latest": BESIDE["prompts_view"].p_latest, "progress": BESIDE["prompts_view"].p_progress, "providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "speech": MEDIA.p_speech, "models": BESIDE["resources_view"].p_models, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources, "flow": BESIDE["flow_view"].p_flow, "report": BESIDE["report_view"].p_report, "watch": BESIDE["watch_view"].p_watch, "member": BESIDE["members_view"].p_member, "trace": BESIDE["trace_view"].p_trace, "collab_tasks": BESIDE["trace_view"].p_collab_tasks, "catalog": BESIDE["catalog_view"].p_catalog, "spread": BESIDE["spread_view"].p_spread, "scopes": BESIDE["scopes_view"].p_scopes, "reach": BESIDE["reach_view"].p_reach, "blocks": BESIDE["blocks_view"].p_blocks, "stream": COLLAB.p_stream, "projects": COLLAB.p_projects, "workspace": COLLAB.p_workspace, "learning": BESIDE["learn_view"].p_learning, "day": BESIDE["night_view"].p_day, "settings": BESIDE["settings_view"].p_settings, "verify": BESIDE["verify_view"].p_verify}
+PANELS = {"voice_lab": BESIDE["voice_lab"].p_lab, "needs": BESIDE["needs_view"].p_needs, "status": BESIDE["status_view"].p_status, "tessa_controls": BESIDE["status_view"].p_tessa_controls, "collab_bottom": BESIDE["status_view"].p_collab_bottom, "tessa_identity_build": BESIDE["status_view"].p_tessa_identity_build, "loading": BESIDE["loading_view"].p_loading, "prompts": BESIDE["prompts_view"].p_prompts, "prompt": BESIDE["prompts_view"].p_prompt, "make": BESIDE["prompts_view"].p_make, "latest": BESIDE["prompts_view"].p_latest, "progress": BESIDE["prompts_view"].p_progress, "providers": SHELF.p_providers, "bindings": SHELF.p_bindings, "guide": SHELF.p_guide, "limits": SHELF.p_limits, "library": SHELF.p_library, "runs": p_runs, "review": p_review, "conversation": p_conversation, "conversations": p_conversations, "roles": p_roles, "params": p_params, "assets": ASSETS.p_assets, "records": ASSETS.p_records, "graph": ASSETS.p_graph, "gallery": MEDIA.p_gallery, "speech": MEDIA.p_speech, "models": BESIDE["resources_view"].p_models, "machines": MACHINES.p_machines, "chart": FIGURES.p_chart, "usage": FIGURES.p_usage, "keeping": FIGURES.p_keeping, "fits": FIGURES.p_fits, "now": FIGURES.p_now, "resources": BESIDE["resources_view"].p_resources, "flow": BESIDE["flow_view"].p_flow, "report": BESIDE["report_view"].p_report, "watch": BESIDE["watch_view"].p_watch, "member": BESIDE["members_view"].p_member, "trace": BESIDE["trace_view"].p_trace, "collab_tasks": BESIDE["trace_view"].p_collab_tasks, "catalog": BESIDE["catalog_view"].p_catalog, "spread": BESIDE["spread_view"].p_spread, "scopes": BESIDE["scopes_view"].p_scopes, "reach": BESIDE["reach_view"].p_reach, "blocks": BESIDE["blocks_view"].p_blocks, "stream": COLLAB.p_stream, "projects": COLLAB.p_projects, "workspace": COLLAB.p_workspace, "learning": BESIDE["learn_view"].p_learning, "day": BESIDE["night_view"].p_day, "notes": BESIDE["notes_view"].p_notes, "settings": BESIDE["settings_view"].p_settings, "verify": BESIDE["verify_view"].p_verify}
 
 # --- The face shell ---
 
@@ -1349,11 +1377,14 @@ PANEL_TAGS = {
     "collab_bottom": ("tessa:tasks", "tessa:status"),
     "trace": ("tessa:tasks",),
     "day": ("tessa:day", "tessa:status", "tessa:core_kv"),
+    "learning": ("tessa:learn",),
+    "notes": ("notes",),
     "settings": ("settings",),
     "spread": ("pools",),
     "watch": ("watch", "runs"),
     "chart": ("chart",),
     "usage": ("usage",),
+    "keeping": ("keeping",),
     "prompts": ("prompts",),
     "prompt": ("prompts",),
     "make": ("prompts",),
@@ -1389,10 +1420,6 @@ async def _panel(c) -> str:
         traceback.print_exc()
         return _note(f"""The panel "{c.spec["panel"]}" failed: {type(e).__name__}: {e}. The server log has the traceback.""", True)
 
-def _folded(host: dict, tab: dict, guest, face: dict, vid: str) -> str:
-    shown = " - ".join(x for x in ((guest or host).get("name") or (guest or host)["id"], next((v.get("name") or v["id"] for v in _views(face) if v["id"] == vid), "")) if x)
-    return f"""<div class="row cv-rows"><span class="chip cv-link" title="Show the rows of faces and views" {_act("open_tab", id=host["id"], rows="shown")}>&#x25BE; {_esc(shown)}</span></div>"""
-
 async def _region_inner(request, state: dict, region: str, msg: str = "") -> str:
     """Renders the inner content of one region (`main`, `left`, `right`, `bottom`) for the active face/view."""
     host, tab = AV.lib.get("face", state["active"]), state["tabs"][state["active"]]
@@ -1412,8 +1439,9 @@ async def _region_inner(request, state: dict, region: str, msg: str = "") -> str
     body = "".join(_sec(spec.get("title", ""), html_) for spec, html_ in parts)
     is_collab = any(sp.get("panel") == "stream" for sp in lay.get("right", []))
     mob_bar = """<button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-leftbar')" title="Toggle Projects / Approvals">&#x2630; Projects</button><button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-rightbar')" title="Toggle Interaction">&#x1F4AC; Interaction</button><button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-bottombar')" title="Toggle Bottom Drawer">&#x25BC; Drawer</button>""" if is_collab else ""
+    st_av = COLLAB.stream_of(host, user=_user(request), ident_id=tab.get("identity", "")) if region == "main" and is_collab else None
     if region == "main":
-        top = f"""<div class="row" style="flex-wrap:wrap;gap:.25rem">{mob_bar}{_dim(_esc(face.get("about", "")))}<span class="grow"></span>{help_}<button type="button" class="ui-btn cv-small" onpointerdown="cvChanged(['*'])">&#x21BB;</button></div><div id="cv-msg">{msg}</div><div id="cv-modal"></div><div id="cv-sig" style="display:none"></div>"""
+        top = f"""<div class="row" style="flex-wrap:wrap;gap:.25rem">{mob_bar}{_dim(_esc(face.get("about", "")))}<span class="grow"></span>{AVATAR.menu_html(host["id"], st_av, _user(request), on=False) if st_av else ""}{help_}<button type="button" class="ui-btn cv-small" onpointerdown="cvChanged(['*'])">&#x21BB;</button></div><div id="cv-msg">{msg}</div><div id="cv-modal"></div><div id="cv-sig" style="display:none"></div>"""
     elif region == "left":
         left_lbl = "Projects & Scope" if is_collab else ((specs[0].get("title") or "Sidebar") if specs else "Sidebar")
         top = f"""<div class="row" style="gap:.25rem;align-items:center"><b style="font-size:.82rem">{_esc(left_lbl)}</b><span class="grow"></span><button type="button" class="ui-btn cv-small" onclick="UI_toggleToolbar('cv-leftbar')" title="Hide projects / left toolbar">&#x2715;</button></div>"""
@@ -1426,7 +1454,6 @@ async def _region_inner(request, state: dict, region: str, msg: str = "") -> str
     if region in ("left", "right") and top:
         return f"""<div class="cv-bar-frame"><div class="cv-bar-top">{top}</div><div class="scroll-pane cv cv-bar-body">{body}{"<div id='cv-run-view'></div>" if view_here else ""}</div></div>"""
     if region == "main" and is_collab:
-        st_av = COLLAB.stream_of(host, user=_user(request), ident_id=tab.get("identity", ""))
         av_top = AVATAR.render_slot(host["id"], st_av, _user(request), "workspace_top")
         av_ov = AVATAR.render_slot(host["id"], st_av, _user(request), "overlay")
         return f"""<div class="cv-main-frame">{av_top}<div class="scroll-pane cv cv-main-body">{top}{"<div id='cv-run-view'></div>" if view_here else ""}{body}</div>{av_ov}</div>"""
@@ -1515,11 +1542,11 @@ async def attach(request: Request): return await MEDIA.attach(request)
 @router.get("/talkfile/{cid}/{name}")
 async def talk_file(request: Request, cid: str, name: str, small: int = 0): return await MEDIA.talk_file(request, cid, name, bool(small))
 @router.post("/temp_pool/upload", response_class=HTMLResponse)
-async def temp_pool_upload(request: Request): return await COLLAB.temp_pool_upload(request)
-@router.get("/temp_pool/file/{name}")
-async def temp_pool_file(request: Request, name: str): return await COLLAB.temp_pool_file(request, name)
+async def temp_pool_upload(request: Request): return await BESIDE["pool_view"].upload(request)
+@router.get("/temp_pool/file/{name:path}")
+async def temp_pool_file(request: Request, name: str): return await BESIDE["pool_view"].file(request, name)
 @router.get("/temp_pool", response_class=HTMLResponse)
-async def temp_pool_get(request: Request, face: str = "tessa"): return await COLLAB.temp_pool_get(request, face)
+async def temp_pool_get(request: Request, face: str = "tessa"): return await BESIDE["pool_view"].get(request, face)
 @router.get("/media/{space}/{path:path}")
 async def media_file(request: Request, space: str, path: str): return await MEDIA.media_file(request, space, path)
 @router.get("/thumb/{space}/{path:path}")
@@ -1534,6 +1561,9 @@ async def now(request: Request, face: str): return HTMLResponse(await FIGURES.no
 async def collab_bottom(request: Request, face: str, host: str):
     f, state = AV.lib.get("face", face), _tabs(await TM._load(request))
     return HTMLResponse(await BESIDE["status_view"].p_collab_bottom(SimpleNamespace(request=request, face=f, spec={"panel": "collab_bottom"}, key="collab:bottom.0", tab=state["tabs"].get(host, {}), host=host)))
+
+@router.get("/run_view", response_class=HTMLResponse)
+async def run_view(request: Request, id: str): return HTMLResponse(_run_view(_run(request, id), request) if id in AV.director.runs else "")
 
 @router.get("/tessa_ctl", response_class=HTMLResponse)
 async def tessa_ctl(request: Request, face: str, host: str):
@@ -1599,9 +1629,12 @@ def init_module(env: dict):
     for intent in ("open", "focus"): IM.scripts[f"corvid_{intent}_tab"] = [_with_sides(getattr(TM, f"_{intent}"))]
     CM_OPTS.update(namespace="corvid", view_style="bubble", stream_toggle=False, think_toggle=True, stop_enabled=True, pin_enabled=True, allow_edit=True, allow_delete=True, allow_copy=True, show_info=True, show_model=True, markdown_mode="standard", action_intent_prefix="corvid", branch_id=IM.branch_id, nesting_level=1, IM=IM, intent_name="corvid_say", on_submit=_h_say, placeholder="Say something… (Ctrl+Enter to send)")
     CM = BI.ChatManager(**CM_OPTS)
-    IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"run_form": _h_run_form, "run_edit": _h_run_edit, "run_amend": _h_run_amend, "run_draft": _h_run_draft, "run_setup": _h_run_setup, "run_start": _h_run_start, "run_go": _h_run_go, "run_stop": _h_run_stop, "run_view": _h_run_view, "run_decide": _h_run_decide, "review": _h_review, "review_batch": _h_review_batch, "review_project": _h_review_project, "pin": _h_pin, "talk_new": _h_talk_new, "talk_del": _h_talk_del, "talk_meta": _h_talk_meta, "talk_meta_save": _h_talk_meta_save, "talk_branch": _h_talk_branch, "stop": _h_stop, "msg_delete": _h_msg_delete, "msg_retry": _h_msg_retry, "msg_edit_form": _h_msg_edit_form, "msg_edit_save": _h_msg_edit_save, "msg_docx": _h_msg_docx, "param_save": _h_param_save, "talk_pipe": _h_talk_pipe, "talk_mode": _h_talk_mode, "mode_save": _h_mode_save, "run_remove": _h_run_remove, "run_again": _h_run_again}.items()})
+    IM.scripts.update({f"corvid_{k}": [fn] for k, fn in {"run_form": _h_run_form, "run_edit": _h_run_edit, "run_amend": _h_run_amend, "run_draft": _h_run_draft, "run_setup": _h_run_setup, "run_start": _h_run_start, "run_go": _h_run_go, "run_stop": _h_run_stop, "run_view": _h_run_view, "run_decide": _h_run_decide, "review": _h_review, "review_batch": _h_review_batch, "review_project": _h_review_project, "review_look": _h_review_look, "pin": _h_pin, "talk_new": _h_talk_new, "talk_del": _h_talk_del, "talk_meta": _h_talk_meta, "talk_meta_save": _h_talk_meta_save, "talk_branch": _h_talk_branch, "stop": _h_stop, "msg_delete": _h_msg_delete, "msg_retry": _h_msg_retry, "msg_edit_form": _h_msg_edit_form, "msg_edit_save": _h_msg_edit_save, "msg_docx": _h_msg_docx, "param_save": _h_param_save, "talk_pipe": _h_talk_pipe, "talk_mode": _h_talk_mode, "mode_save": _h_mode_save, "run_remove": _h_run_remove, "run_again": _h_run_again}.items()})
     for mod in BESIDE.values(): mod.init(_Live())
     env["register_service"]("corvid", {"run_setup": run_setup, "learning_gather": BESIDE["learn_view"].gather, "stream_new_day": BESIDE["night_view"].new_day})
+    env["register_startup"](BESIDE["night_view"].loop)
+    env["register_startup"](BESIDE["learn_view"].loop)
+    env["register_startup"](BESIDE["notes_view"].loop)
     print(f"""[corvid] ready | faces: {[f["id"] for f in _faces()]}""")
 
 async def run_setup(setup: str) -> str:
@@ -1672,18 +1705,25 @@ CSS = """
 .cv-bar-top,.cv-interaction-top{flex:none;padding:.35rem .45rem;border-bottom:var(--border-thick) solid var(--border);background:var(--bg_panel);z-index:5}
 .cv-bar-body{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:.35rem .5rem}
 .cv-interaction-chat{flex:1;min-height:0;overflow:hidden;height:auto!important}
-.cv-slots-strip::-webkit-scrollbar{width:.25rem}
+.cv-night{display:flex;flex-wrap:wrap;gap:.25rem .9rem;align-items:center;font-size:.74rem;margin:.3rem 0}.cv-night .module-select{margin:0;padding:.12rem .3rem;font-size:.74rem}.cv-night label{display:inline-flex;align-items:center;gap:.3rem;flex-wrap:wrap}
+.cv-static-ctl{font-size:.72rem;line-height:1.35}
+.cv-ctl-head{display:flex;flex-wrap:nowrap;align-items:center;gap:.35rem;white-space:nowrap;overflow:hidden}.cv-ctl-head>b{font-size:.82rem;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto}.cv-ctl-head>.cv-ib:last-child{margin-left:auto}
+.cv-ctl-acts{display:flex;flex-wrap:wrap;align-items:center;gap:.2rem;margin:.1rem 0 .2rem}.cv-ctl-acts .ui-btn,.cv-ctl-head .ui-btn{margin:0;padding:.12rem .45rem;border-radius:.25rem;font-size:.68rem;line-height:1.3;min-height:0}
+.cv-ctl-pick{font-size:.68rem;padding:.08rem .15rem;margin:0;border:var(--border-thick) solid var(--border);border-radius:.25rem;background:var(--bg);color:var(--text);max-width:11rem}
+.cv-ib{background:none;border:0;color:var(--text_muted);font-size:.68rem;padding:0 .25rem;margin:0;cursor:pointer;line-height:1.3}.cv-ib:hover{color:var(--accent)}.cv-ib.cv-danger{color:#ff6b6b}
+.cv-slots{margin-top:.15rem;border-top:var(--border-thick) solid var(--border)}.cv-slots>summary{cursor:pointer;color:var(--text_muted);font-size:.68rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:.1rem 0}
+.cv-slots[open]{max-height:38dvh;overflow-y:auto}
+.cv-sl{display:grid;grid-template-columns:1.7rem minmax(0,1fr) auto auto auto auto;align-items:baseline;column-gap:.35rem;padding:.08rem 0;font-size:.7rem;border-top:var(--border-thick) solid color-mix(in srgb,var(--border) 55%,transparent)}
+.cv-sl-what{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cv-sl-state{white-space:nowrap;font-size:.66rem}.cv-sl-line{grid-column:2/-1;font-size:.64rem;color:var(--text_muted);font-family:var(--font-mono);overflow-wrap:anywhere}
+.cv-now-text{max-height:14rem;overflow:auto;font-size:.7rem}
+.cv-server{margin:.25rem 0 .35rem}
+.cv-sl-looks{font-size:.66rem;padding-left:2.05rem}.cv-sl-looks>summary{cursor:pointer;color:var(--text_muted)}.cv-sl-looks>div{overflow-wrap:anywhere}
 
 .cv-main-frame{flex:1;height:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden;position:relative}
 .cv-main-body{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch}
 .cv-avatar-drawer{flex:none;height:var(--cv-av-h,24dvh);min-height:8rem;max-height:48dvh;display:flex;flex-direction:column;border-bottom:var(--border-thick) solid var(--border);background:var(--surface);overflow:hidden;transition:height .2s ease}
-.cv-avatar-drawer.cv-avatar-collapsed{height:1.75rem!important;min-height:1.75rem!important}
-.cv-avatar-bar{flex:none;display:flex;align-items:center;gap:.25rem;padding:.15rem .4rem;font-size:.72rem;background:var(--bg_panel);border-bottom:var(--border-thick) solid var(--border)}
-.cv-avatar-drawer.cv-avatar-collapsed .cv-avatar-bar{border-bottom:none}
 .cv-avatar-frame{flex:1;width:100%;height:100%;min-height:0;border:0;background:transparent;display:block}
 .cv-avatar-overlay{position:absolute;right:.6rem;bottom:.6rem;width:min(18rem,42vw);height:min(22rem,42dvh);z-index:18;display:flex;flex-direction:column;pointer-events:none;border-radius:var(--radius);overflow:visible}
-.cv-avatar-overlay.cv-avatar-collapsed{height:auto;width:auto}
-.cv-avatar-ov-bar{pointer-events:auto;align-self:flex-end;display:flex;align-items:center;gap:.2rem;padding:.12rem .35rem;border-radius:var(--radius);background:color-mix(in srgb,var(--bg_panel) 84%,transparent);border:var(--border-thick) solid var(--border);font-size:.68rem}
 .cv-avatar-overlay .cv-avatar-frame{pointer-events:none}
 @media (max-width:46rem){
   .cv-interaction-top{padding:.22rem .32rem}

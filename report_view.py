@@ -18,7 +18,7 @@ def _fp(folder: Path) -> str:
     """A short fingerprint of a code folder's .py and .json files, to tell two copies apart."""
     h = hashlib.sha256()
     for f in sorted(folder.rglob("*")):
-        if f.suffix in (".py", ".json") and "__pycache__" not in f.parts and "/data/" not in str(f): h.update(str(f.relative_to(folder)).encode() + f.read_bytes())
+        if f.suffix in (".py", ".json") and not {"__pycache__", ".ipynb_checkpoints"} & set(f.parts) and "/data/" not in str(f): h.update(str(f.relative_to(folder)).encode() + f.read_bytes())
     return h.hexdigest()[:12]
 
 async def _machine(p: dict) -> list:

@@ -204,7 +204,7 @@ async def h_audio(request, payload, imr):
     await _verdict(user, cid, True, f"""heard{" " + spk["badge"] if spk else ""}""")
     if s["listen"] == "wake": wake(cid, s)
     await _said(user, cid, heard, b64, spk)
-    asyncio.create_task(C._turn(user, C._talk(user, cid), None, C._may(request), spoken=True))
+    C._spawn(C._turn(user, C._talk(user, cid), None, C._may(request), spoken=True))
     return imr
 
 async def _said(user: str, cid: str, heard: str, b64: str, spk: dict, note: str = ""):
@@ -264,7 +264,7 @@ async def _act_on(request, user: str, cid: str, face: dict, spec: dict, s: dict,
     if C._working(t):
         C.AV.director.stop(t["pending"], now=True)
         await _idle(user, cid)
-    asyncio.create_task(C._turn(user, C._talk(user, cid), None, C._may(request), spoken=True))
+    C._spawn(C._turn(user, C._talk(user, cid), None, C._may(request), spoken=True))
 
 def _mark(user: str, cid: str, note: str, aside: bool = False):
     """The decision written on the newest heard message (its badge), so the conversation keeps what was decided on each utterance."""
@@ -275,7 +275,7 @@ def _mark(user: str, cid: str, note: str, aside: bool = False):
     C._talk_save(user, t)
     me = m.get("user_name") == user
     html = C._cm(t["face"]).render_message(m, is_me=me, can_edit=me, can_delete=True)
-    asyncio.ensure_future(C.WS.send_personal_message(html.replace(f'''id="cm-msg-{m["id"]}"''', f'''id="cm-msg-{m["id"]}" hx-swap-oob="outerHTML"''', 1), user))   # shown with what was decided
+    C._spawn(C.WS.send_personal_message(html.replace(f'''id="cm-msg-{m["id"]}"''', f'''id="cm-msg-{m["id"]}" hx-swap-oob="outerHTML"''', 1), user))   # shown with what was decided
 
 # --- Listening: placed roles, the wake word, spoken commands ---
 
@@ -419,7 +419,7 @@ KINDS = {"lang_voices": "json", "while_writing": "checkbox", "identify": "checkb
 _SENT_END = re.compile(r"\n+|(?<=[.!?\u2026])[\"')\]]*[ \t]+|(?<=[\u3002\uff01\uff1f\uff1b])[\u201d\u300d\u300f\uff09]*|(?<=</lang>)")   # a line break; sentence punctuation (plus closing quotes and brackets) followed by a space; Chinese and Japanese sentence ends, which need no space; the end of a language tag
 _LANG = re.compile(r"""<lang\b[^>]*?(?:code\s*=\s*)?["']?([A-Za-z]{2,3}(?:[-_][A-Za-z]{2,4})?)["']?\s*>|</lang\s*>""", re.I)   # <lang code="zh"> (also <lang zh>, <lang="zh">) and </lang>: group 1 is the code of an opening tag
 _LANG_TAIL = re.compile(r"<(?:/?l(?:a(?:n(?:g[^>]*)?)?)?)?$")   # a tag still being written at the end of streamed text
-_TRIG = re.compile(r"""<trigger(?:\s*:\s*[a-z_]+|\s+name\s*=\s*["'][a-z_]+["'])[^>]*?(?:/>|>.*?</trigger(?:\s*:\s*[a-z_]+)?>)""", re.I | re.S)
+_TRIG = re.compile(r"""<trigger(?:\s*:\s*[a-z_]+|\s+name\s*=\s*["'][a-z_]+["'])[^>]*?(?:/>|>(?:(?!<trigger\b).)*?</trigger(?:\s*:\s*[a-z_]+)?>)""", re.I | re.S)
 _TRIG_BARE = re.compile(r"""<trigger(?:\s*:\s*(?:task|reason|nudge|stop|state|steer)|\s+name\s*=\s*["'](?:task|reason|nudge|stop|state|steer)["'])[^>]*?>""", re.I)
 _TRIG_TAIL = re.compile(r"<(?:/?t(?:r(?:i(?:g(?:g(?:e(?:r[^<]*)?)?)?)?)?)?)?$", re.I | re.S)
 
@@ -476,7 +476,7 @@ async def p_speech(c) -> str:
                   F("recent", "Messages the decision reads", "number", step=1, advanced=True),
                   F("wake_word", "Wake word model (fast)", "select", options=[("", "none: the light recognizer checks the wake words below"), *((n, f"{_spoken(n)} ({n})") for n in sorted({n for _, n in _wake_words_offered()})), *([(s["wake_word"], s["wake_word"] + " (not offered now)")] if s["wake_word"] and s["wake_word"] not in {n for _, n in _wake_words_offered()} else [])], hint="An openWakeWord model on a speech machine: a few MB, milliseconds per utterance, and nothing else is heard until it fires. The pre-trained ones come with the speech program (Install again with wake words); one of your own (its .onnx) goes into that machine's audio_models/wakeword."),
                   F("wake_threshold", "Wake word sureness needed (0-1)", "number", advanced=True, hint="0.5 is openWakeWord's usual; lower wakes more easily (and more often by mistake). Each utterance's score shows in the status line."),
-                  F("wake_words", "Wake words (comma-separated; empty: this face's name)", "text", hint="Add the ways the recognizer mishears the name, e.g. Tessa, Tesa, Tess."),
+                  F("wake_words", "Wake words (comma-separated; empty: this face's name)", "text", hint="Add the ways the recognizer mishears the name, e.g. for Corvid: Corvid, Corbid, Corvit."),
                   F("wake_window_s", "Stay addressed for (s after a wake word, a turn or an answer)", "number", step=1),
                   F("wake_model", "Light recognizer for the wake word", "select", options=_recognizers(s["wake_model"]), advanced=True, hint="A recognizer the machines offer (the smallest is quickest: tiny, base); none listed: fetch one (Settings, download a whole folder, e.g. Systran/faster-whisper-tiny into audio_models / whisper). Not on the listening machine: its own recognizer checks instead (slower)."),
                   F("wake_fuzz", "Wake word closeness (0-1, 1 = exact)", "number", advanced=True),

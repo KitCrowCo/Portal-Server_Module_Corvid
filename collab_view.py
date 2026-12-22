@@ -5,10 +5,7 @@ Architecture (AI as a User + Single Source of Truth):
 - Collab keeps only a lightweight per-user workspace overlay (`data/corvid/projects/<user>/<id>.json`: open tabs, UI folder, extra context notes, autonomy mode, priority, chat reach).
 - Creating, renaming, deleting, or changing the collaborator's access level in Collab writes straight through Muninn's standard owner API (`PR.new`, `PR.update_meta`, `PR.set_mask`, `PR.delete_project`) — identical to how any user appoints a human secretary/PA or collaborator in Muninn.
 - Memory/knowledge groups are NOT queried synchronously on every chat turn by default: instead the entity is told its memory group name so it can query it asynchronously as a tool (`start_task -> knowledge_ask`) on demand, unless `auto_recall` is enabled."""
-import os, re, json, time, uuid
-from pathlib import Path
-from urllib.parse import quote
-from fastapi.responses import FileResponse, HTMLResponse
+import os, json, time, uuid
 
 C = None
 AI_USER = os.getenv("AI_USER", "aviary")
@@ -32,8 +29,7 @@ def init(c):
             ("mfile_open", _h_mfile_open), ("mfile_edit", _h_mfile_edit), ("mfile_save", _h_mfile_save),
         )
     })
-    C.IM.scripts["corvid_collab_ident"] = [_h_pick_ident]
-    C.IM.scripts.update({f"corvid_tpool_{n}": [fn] for n, fn in (("view", _h_tpool_view), ("del", _h_tpool_del), ("clear", _h_tpool_clear))})
+    C.IM.scripts.update({"corvid_collab_ident": [_h_pick_ident], "corvid_collab_earlier": [_h_earlier]})
 
 def S() -> dict: return C.ENV["services"]["scope"]
 
@@ -105,12 +101,23 @@ def stream_of(face: dict, user: str = "", ident_id: str = ""):
 
 def _all(t: dict, user: str) -> bool: return not is_stream(t["id"]) or S()["admin"](user)
 
+def _day_of(t: dict, user: str) -> list: return today(t) if _all(t, user) else [m for m in today(t) if m.get("with") == user]
+
 def shown(t: dict, user: str) -> list:
-    """Messages shown in the active stream window: respects the current day boundary (`day_after`)."""
+    """The messages a window shows: the stream's since the current day began (`day_after`), or the latest show_last of them when the window sets a number."""
     if not is_stream(t["id"]): return t["messages"]
-    base = today(t)
-    ms = base if _all(t, user) else [m for m in base if m.get("with") == user]
-    return ms[-int(window(t, user).get("show_last") or 200):]
+    return _day_of(t, user)[-int(window(t, user).get("show_last") or 0):]
+
+def earlier(t: dict, user: str) -> list:
+    """What shown() leaves out."""
+    return _day_of(t, user)[:-last] if is_stream(t["id"]) and (last := int(window(t, user).get("show_last") or 0)) else []
+
+def earlier_html(t: dict, user: str) -> str:
+    return f"""<div id="cv-earlier-{t["id"]}" style="display:contents">{C._btn(f"Show {n} earlier", "collab_earlier", "ui-btn cv-small", face=t["face"], cid=t["id"])}</div>""" if (n := len(earlier(t, user))) else ""
+
+async def _h_earlier(request, payload, imr):
+    user, t = C._user(request), C._talk(C._user(request), payload["cid"])
+    return imr.oob(C._drawn(t, earlier(t, user), user), f"""cv-earlier-{t["id"]}""")
 
 def recalled(t: dict, user: str) -> list:
     if not is_stream(t["id"]): return t["messages"]
@@ -142,112 +149,6 @@ def with_project(t: dict, user: str, params: dict, inputs: dict) -> dict:
         extra.append(f"""Your long-term memory knowledge group is "{mem}". Query it on demand (preferably asynchronously via start_task with tool "knowledge_ask") when past context is actually needed; it is not queried synchronously on every message.""")
     return {**inputs, "system": "\n\n".join(x for x in (inputs.get("system", ""), *extra) if x).strip()} if extra else inputs
 
-# --- Center Collab Temp Staged Pool (in-process large files & artifacts, unconstrained, per-user) ---
-
-def temp_pool_dir(user: str) -> Path:
-    return C.DATA / "temp_pool" / Path(str(user or "guest")).name
-
-def temp_pool_files(user: str) -> list:
-    """Lists staged files in the user's Center Collab Temp Pool: [{"name", "bytes", "image", "chars", "tok_est", "mtime"}]."""
-    d = temp_pool_dir(user)
-    if not d.is_dir(): return []
-    out = []
-    for f in sorted((x for x in d.iterdir() if x.is_file() and not x.name.startswith(".")), key=lambda x: x.stat().st_mtime, reverse=True):
-        st = f.stat()
-        is_img = f.suffix.lower() in C.MEDIA.IMAGE_EXT
-        chars = 0
-        if not is_img:
-            if st.st_size <= 512 * 1024:
-                try: chars = len(C.MEDIA._text_of(f))
-                except Exception: chars = st.st_size
-            else:
-                chars = st.st_size
-        out.append({"name": f.name, "bytes": st.st_size, "image": is_img, "chars": chars, "tok_est": max(1, chars // 4) if chars else 0, "mtime": st.st_mtime})
-    return out
-
-def _tpool_manifest(user: str) -> tuple:
-    """Returns (sig_part, human_note) for compact KV-safe Temp Pool awareness in Slot 1."""
-    items = temp_pool_files(user)
-    if not items: return "", ""
-    sig_p = ",".join(f"""{x["name"]}:{x["bytes"]}""" for x in items[:20])
-    desc = ", ".join(f"""{x["name"]} (image, {max(1, x["bytes"] // 1024)}KB)""" if x["image"] else f"""{x["name"]} (~{x["tok_est"] / 1000:.1f}K tok)""" if x["tok_est"] >= 1000 else f"""{x["name"]} (~{x["tok_est"]} tok)""" for x in items[:12])
-    more = f" +{len(items) - 12} more" if len(items) > 12 else ""
-    return sig_p, f"Center Temp Pool ({len(items)} file(s)): {desc}{more} (on Slot 2+ use temp_pool_list/read/search/see/write)"
-
-def _fmt_size(n: int) -> str:
-    if n >= 1024 * 1024: return f"{n / (1024 * 1024):.1f} MB"
-    if n >= 1024: return f"{n / 1024:.1f} KB"
-    return f"{n} B"
-
-def temp_pool_html(user: str, face_id: str, view_name: str = "", note: str = "") -> str:
-    """Compact Center Workspace Temp Staged Pool panel (unconstrained multi-file upload, preview, delete, clear; auto-refreshes via data-tags='temp_pool')."""
-    items = temp_pool_files(user)
-    up_url = f"{C._P}/temp_pool/upload"
-    get_url = f"""{C._P}/temp_pool?face={quote(face_id)}"""
-    rows = ""
-    for x in items:
-        nm = x["name"]
-        meta_s = f"""image, {_fmt_size(x["bytes"])}""" if x["image"] else f"""{_fmt_size(x["bytes"])}, ~{x["tok_est"] / 1000:.1f}K tok""" if x["tok_est"] >= 1000 else f"""{_fmt_size(x["bytes"])}, ~{x["tok_est"]} tok"""
-        f_url = f"""{C._P}/temp_pool/file/{quote(nm)}"""
-        rows += f"""<div class="row" style="gap:.3rem;padding:.15rem 0;border-bottom:1px solid var(--border);align-items:center"><span>{"&#x1F5BC;" if x["image"] else "&#x1F4C4;"}</span><b class="mono grow" style="font-size:.74rem">{C._esc(nm)}</b><span class="cv-dim mono" style="font-size:.66rem">{meta_s}</span>{C._btn("View", "tpool_view", "ui-btn cv-small", face=face_id, name=nm)}<a class="ui-btn cv-small" href="{f_url}" target="_blank" rel="noopener" title="Open/download raw file">&#x2197;</a>{C._btn("&#x2715;", "tpool_del", "ui-btn cv-small cv-danger", face=face_id, name=nm, title="Remove from temp pool")}</div>"""
-    prev_h = ""
-    if view_name:
-        fp = temp_pool_dir(user) / Path(view_name).name
-        if fp.is_file():
-            f_url = f"""{C._P}/temp_pool/file/{quote(fp.name)}"""
-            if fp.suffix.lower() in C.MEDIA.IMAGE_EXT:
-                body_p = f"""<a href="{f_url}" target="_blank" rel="noopener"><img src="{f_url}" style="max-width:100%;max-height:20rem;border-radius:.3rem"></a>"""
-            else:
-                txt = C.MEDIA._text_of(fp)
-                trunc_s = (chr(10) + "...[truncated in preview; full file readable by Slot 2+]") if len(txt) > 50000 else ""
-                body_p = f"""<textarea class="cm-input mono" rows="10" style="width:100%;font-size:.7rem;white-space:pre-wrap;overflow:auto" readonly>{C._esc(txt[:50000])}{trunc_s}</textarea>"""
-            prev_h = f"""<div class="list-row" style="margin-top:.3rem"><div class="row" style="gap:.3rem;margin-bottom:.25rem"><b class="mono grow">{C._esc(fp.name)}</b><span class="cv-dim">{_fmt_size(fp.stat().st_size)}</span>{C._btn("Close", "tpool_view", "ui-btn cv-small", face=face_id, close="1")}</div>{body_p}</div>"""
-    clr_btn = C._btn("Clear all", "tpool_clear", "ui-btn cv-small cv-danger", face=face_id, confirm=f"Remove all {len(items)} file(s) from Center Temp Pool?") if items else ""
-    up_btn = f"""<label class="ui-btn cv-small" title="Stage large files, PDFs, logs, code, or images here for Slot 2+ tools (no size limit)">+ Add files<input type="file" name="files" multiple hidden hx-post="{up_url}" hx-encoding="multipart/form-data" hx-trigger="change" hx-include="this" hx-vals='{{"face": "{C._esc(face_id)}"}}' hx-target="#cv-temp-pool" hx-swap="outerHTML" hx-on::after-request="this.value=''"></label>"""
-    open_attr = " open" if (items or view_name) else ""
-    return f"""<div id="cv-temp-pool" data-tags="temp_pool" hx-get="{get_url}" hx-trigger="cv-refresh" hx-swap="outerHTML" style="margin-top:.45rem"><details class="list-row" id="cv-temp-pool-det"{open_attr}><summary class="row" style="gap:.35rem;align-items:center"><b class="grow">Temp Pool (In-Process Files)</b><span class="chip">{len(items)}</span>{up_btn}{clr_btn}</summary>{C._note(note) if note else ""}{C._dim("Drop larger files, PDFs, logs, or screenshots here so Slot 1 stays fast and Slot 2+ branches can read, search, or write working artifacts directly.")}{rows or C._dim("Empty - click + Add files above (or ask Slot 2+ to stage drafts here).")}{prev_h}</details></div>"""
-
-async def temp_pool_upload(request):
-    form, user = await request.form(), C._user(request)
-    face_id = str(form.get("face") or "tessa")
-    d = temp_pool_dir(user)
-    d.mkdir(parents=True, exist_ok=True)
-    added = []
-    for up in form.getlist("files"):
-        clean = re.sub(r"[^\w.\- ]", "_", Path(up.filename or "file").name)[:120].strip() or "file"
-        name = C.MEDIA._free(d, clean)
-        (d / name).write_bytes(await up.read())
-        added.append(name)
-    note = f"""Staged {len(added)} file(s) in Temp Pool: {", ".join(added[:4])}{"..." if len(added) > 4 else ""}.""" if added else ""
-    return HTMLResponse(temp_pool_html(user, face_id, note=note))
-
-async def temp_pool_file(request, name: str):
-    f = temp_pool_dir(C._user(request)) / Path(name).name
-    if not f.is_file(): return HTMLResponse("not found", status_code=404)
-    return FileResponse(f)
-
-async def temp_pool_get(request, face: str = "tessa"):
-    return HTMLResponse(temp_pool_html(C._user(request), face))
-
-async def _h_tpool_view(request, payload, imr):
-    user, fid = C._user(request), str(payload.get("face") or "tessa")
-    nm = "" if payload.get("close") else str(payload.get("name") or "")
-    return imr.oob(temp_pool_html(user, fid, view_name=nm), "cv-temp-pool", swap="outerHTML")
-
-async def _h_tpool_del(request, payload, imr):
-    user, fid, nm = C._user(request), str(payload.get("face") or "tessa"), Path(str(payload.get("name") or "")).name
-    f = temp_pool_dir(user) / nm
-    if f.is_file(): f.unlink(missing_ok=True)
-    return imr.oob(temp_pool_html(user, fid, note=f"Removed {nm} from Temp Pool."), "cv-temp-pool", swap="outerHTML")
-
-async def _h_tpool_clear(request, payload, imr):
-    user, fid = C._user(request), str(payload.get("face") or "tessa")
-    d, n = temp_pool_dir(user), 0
-    if d.is_dir():
-        for f in list(d.iterdir()):
-            if f.is_file(): f.unlink(missing_ok=True); n += 1
-    return imr.oob(temp_pool_html(user, fid, note=f"Cleared {n} file(s) from Temp Pool."), "cv-temp-pool", swap="outerHTML")
-
 def _open_center_tab(p: dict, ptab: str) -> str:
     """Describes the currently open tab in the Center Workspace pane (e.g. Muninn file path, chat, or panel)."""
     want = [int(x) for x in str(ptab or "").split(".") if x.isdigit()]
@@ -269,7 +170,7 @@ def project_state_note(t: dict, user: str, proj_id: str, ptab: str = "") -> tupl
     """Returns (state_sig, compact_note) for append-only KV-safe focus + Center Temp Pool tracking. Emits a note ONLY when the focused project, open Center Workspace tab, or Temp Pool files change."""
     if not is_stream(t["id"]): return "", ""
     last_sig = next((m["ctx_sig"] for m in reversed(today(t)) if m.get("ctx_sig") is not None), None)
-    tp_sig, tp_note = _tpool_manifest(user)
+    tp_sig, tp_note = C.BESIDE["pool_view"].manifest(user)
     if not proj_id:
         sig = f"none|{tp_sig}" if tp_sig else "none"
         if last_sig == sig: return sig, ""
@@ -351,7 +252,7 @@ async def p_stream(c) -> str:
         switcher = f"""<div class="row" style="gap:.3rem;padding:.15rem .4rem;border-bottom:1px solid var(--border);font-size:.7rem"><span class="cv-dim">Collaborator:</span><select name="ident" class="module-select grow" style="font-size:.7rem;padding:.1rem .25rem" hx-trigger="change" {C._act("collab_ident", face=c.face["id"])}>{opts}</select></div>"""
     left = "".join(f"""<div class="cv-dim">Left out until it exists: {C._esc(x)}.</div>""" for x in own(t)["missing"])
     ctl_html = await C.BESIDE["status_view"].p_tessa_controls(c)
-    proj_bar = f"""{switcher}<div class="cv-dim" id="cv-stream-on-{c.face["id"]}" style="font-size:.68rem;padding:.15rem .4rem;border-bottom:1px solid var(--border)">{_on(_proj(user, c.tab.get("project", ""), c.face["id"]))}{left}</div>"""
+    proj_bar = f"""{switcher}<div class="cv-dim" id="cv-stream-on-{c.face["id"]}" style="font-size:.68rem">{_on(_proj(user, c.tab.get("project", ""), c.face["id"]))}{left}</div>"""
     spec = C._conv_spec(c.face, c.tab, t)
     sp_cfg = t.get("speech") or {}
     mic_on = bool(sp_cfg.get("hear_on", False))
@@ -367,12 +268,12 @@ async def p_stream(c) -> str:
         mic_on=mic_on, speaker_on=spk_on,
         mic_toggle_intent=mic_intent, speaker_toggle_intent=spk_intent,
         voice_opts=C.MEDIA.voice_opts(spec, t), extra_footer=C.MEDIA.attach_html(t["id"]),
-    )
+    ).replace("""data-pinned="true">""", f"""data-pinned="true">{earlier_html(t, user)}""", 1)
     av_strip = C.AVATAR.render_slot(c.face["id"], t, user, "chat_top") if hasattr(C, "AVATAR") else ""
     return f"""<div class="cv-interaction-frame"><div class="cv-interaction-top">{ctl_html}{proj_bar}</div>{av_strip}<div class="cv-chat cv-interaction-chat">{chat_html}</div></div>"""
 
 def _on(p: dict) -> str:
-    if not p: return "no project loaded: nothing in particular is set before it"
+    if not p: return ""
     tag = f""" ({p["muninn_slug"]})""" if p.get("muninn_slug") else ""
     return f"""working on: {C._esc(p.get("title") or p["id"])}{C._esc(tag)}"""
 
@@ -568,7 +469,7 @@ def _quick_files_bar(user: str, face_id: str, p: dict) -> str:
 async def p_workspace(c) -> str:
     user = C._user(c.request)
     p = _proj(user, c.tab.get("project", ""), c.host)
-    if not p: return f"""<div id="cv-collab-ws">{C._dim("Pick a project on the left, or make one. Your stream (right) is here either way: loading a project tells your collaborator what you are working on.")}{temp_pool_html(user, c.host)}</div>"""
+    if not p: return f"""<div id="cv-collab-ws">{C._dim("Pick a project on the left, or make one. Your stream (right) is here either way: loading a project tells your collaborator what you are working on.")}{C.BESIDE["pool_view"].pool_html(user, c.host, admin=C._admin(c.request))}</div>"""
     _ensure(user, c.host, p)
     want, at, level, node, rows = [int(x) for x in str(c.tab.get("ptab", "")).split(".") if x.isdigit()], [], p.get("tabs") or [], None, ""
     for depth in range(len(want) + 1):
@@ -584,7 +485,7 @@ async def p_workspace(c) -> str:
     body = await _content(c, user, p, node, here) if node else (_quick_files_bar(user, c.host, p) or C._dim("No tab is open: pick one above, or add one."))
     acct = _acct(c.host)
     badges = f"""<span class="chip mono">{C._esc(p["muninn_slug"])}</span><span class="chip">{C._esc(acct)}: {C._esc(p.get("tessa") or "none")}</span>""" if p.get("muninn_slug") else ""
-    return f"""<div id="cv-collab-ws"><div class="row" style="flex-wrap:wrap;gap:.35rem"><b class="grow">{C._esc(p.get("title") or p["id"])}</b>{badges}</div>{rows}{body}{temp_pool_html(user, c.host)}<details class="list-row" id="cv-proj-more"><summary class="cv-dim">Add a tab, files, and collaborator access</summary>{_quick_files_bar(user, c.host, p) if node else ""}{add}{_reach(user, p, c.host)}</details></div>"""
+    return f"""<div id="cv-collab-ws"><div class="row" style="flex-wrap:wrap;gap:.35rem"><b class="grow">{C._esc(p.get("title") or p["id"])}</b>{badges}</div>{rows}{body}{C.BESIDE["pool_view"].pool_html(user, c.host, admin=C._admin(c.request))}<details class="list-row" id="cv-proj-more"><summary class="cv-dim">Add a tab, files, and collaborator access</summary>{_quick_files_bar(user, c.host, p) if node else ""}{add}{_reach(user, p, c.host)}</details></div>"""
 
 def _mfile_view(user: str, face_id: str, p: dict, rel: str, here: str, editing: bool = False, note: str = "") -> str:
     pr = _PR()

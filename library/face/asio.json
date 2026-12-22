@@ -15,7 +15,8 @@
      "panel": "now",
      "title": "What is under way"
     }
-   ]
+   ],
+   "run_view": "main"
   },
   {
    "id": "verify",
@@ -80,6 +81,10 @@
      "panel": "usage",
      "title": "What was used",
      "since": "week"
+    },
+    {
+     "panel": "keeping",
+     "title": "How long runs and measurements are kept"
     }
    ]
   },
