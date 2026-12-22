@@ -1095,6 +1095,24 @@ def _recovery_packet(r) -> dict:
         if r.data.get(k): out[k] = str(r.data[k])[:1500]
     return out
 
+ENDED = {"stalled": "three replies in a row without a tool call", "rounds": "all its rounds are used", "stuck": "the same call kept failing", "check_failed": "its goal check kept failing", "context_limit": "its context window is full"}   # how a task's loop ends short of its goal
+SAID_CHARS = 1500   # the longest summary of a task that is written into the conversation whole
+
+def _told(r, state: str) -> str:
+    """What the conversation is told about a task that ended: its own summary first; what it proposed; and, when it ended short, why. Everything else stays in the run, which the message opens."""
+    d, rec = r.data, _recovery_packet(r) if state != "done" or r.data.get("status") not in (None, "done", "answered") else {}
+    say = str(d.get("summary") or d.get("text") or "").strip()
+    gives = [k for s in r.plan["steps"][-1:] for k in s.get("gives", []) if d.get(k) and k not in ("summary", "text", "status", "proposed", "notes", "messages", "calls")] if not say else []
+    files = d.get("proposed") if isinstance(d.get("proposed"), list) else []
+    notes = str(rec.get("working_notes") or "")
+    return "\n".join(x for x in (
+        say if len(say) <= SAID_CHARS else f"{say[:SAID_CHARS]} [... {len(say) - SAID_CHARS} more characters; all of it: <trigger:state>{r.id}</trigger:state>]",
+        *(f"{k}: {str(d[k])[:300]}" for k in gives),
+        f"""Proposed: {", ".join(map(str, files[:8]))}{f" and {len(files) - 8} more" if len(files) > 8 else ""}""" if files else "",
+        f"""Why: {str(r.meta["error"])[:300]}""" if r.meta.get("error") else f"""Why: {ENDED[d["status"]]}""" if d.get("status") in ENDED else "",
+        *(f"Failed: {x[:240]}" for x in ((rec.get("failed_calls") or rec.get("recent_errors") or [])[-2:] if rec else [])),
+        f"Its notes: {notes[:800]}" if notes and not say and "[removed to fit" not in notes else "") if x)
+
 async def _exec_wake_main(user: str, cid: str, summary: str, kind: str = "status"):
     """Wakes Slot 1 asynchronously (never blocking Slot 1!) for a state block, status ping, or recovery handoff. kind "note": only written into the conversation, answered by nobody; the next turn knows it."""
     if kind == "note":
@@ -1104,7 +1122,7 @@ async def _exec_wake_main(user: str, cid: str, summary: str, kind: str = "status
         _talk_save(user, {**t, "changed": time.time()})
         return await WS.send_personal_message(_cm(t["face"]).append_message_html(cid, m, viewer_name=user), user)
     lbl = "state block" if kind == "state_block" else f"Executive {kind}"
-    _NOTIFY_Q.setdefault((user, cid), []).append({"task": kind, "label": lbl, "tool": kind, "state": kind, "priority": 1 if kind in ("recovery", "state_block") else 0, "error": "", "results": {"update": summary}, "raw_summary": summary if kind == "state_block" else ""})
+    _NOTIFY_Q.setdefault((user, cid), []).append({"task": kind, "label": lbl, "tool": kind, "state": kind, "priority": 1 if kind in ("recovery", "state_block") else 0, "told": summary, "raw_summary": summary if kind == "state_block" else ""})
     key = (user, cid)
     if (old := _NOTIFY_TIMERS.get(key)) and not old.done(): old.cancel()
     _NOTIFY_TIMERS[key] = _spawn(_flush_notify(user, cid, delay_s=0.25 if kind == "state_block" else None))
@@ -1114,14 +1132,11 @@ def _on_run_state(r, state: str):
     if state not in ("done", "failed", "held", "unplaced") or not r.meta.get("started_by"): return
     cid, user = r.meta.get("notify_cid"), r.meta.get("owner")
     if not (cid and user): return
-    gives = [g for s in r.plan["steps"][-1:] for g in s.get("gives", [])]
-    results = {k: str(r.data.get(k))[:2000] for k in gives if k in r.data} if state == "done" else {}
-    recovery = _recovery_packet(r) if (state != "done" or r.data.get("status") not in (None, "done", "answered")) else {}
     err_s = str(r.meta.get("error") or state)
     is_transient_node = any(k in err_s.lower() for k in ("503", "unreachable", "connecterror", "remoteprotocolerror", "active pace watchdog"))
     if state in ("failed", "unplaced") and not is_transient_node and hasattr(AV, "executive"):
         AV.executive.on_run_failed(r.id, r.meta.get("label") or r.plan.get("name") or r.id, err_s, user=user, cid=cid)
-    _NOTIFY_Q.setdefault((user, cid), []).append({"task": r.id, "label": r.meta.get("label") or r.meta.get("tool") or r.plan.get("name") or r.id, "tool": r.meta.get("tool", ""), "state": state, "priority": int(r.meta.get("priority", 0)), "error": r.meta.get("error", ""), "results": results, "recovery": recovery})
+    _NOTIFY_Q.setdefault((user, cid), []).append({"task": r.id, "label": r.meta.get("label") or r.meta.get("tool") or r.plan.get("name") or r.id, "tool": r.meta.get("tool", ""), "state": state, "priority": int(r.meta.get("priority", 0)), "told": _told(r, state), "short": state != "done" or r.data.get("status") not in (None, "done", "answered"), "status": str(r.data.get("status") or state), "took": time.time() - float(r.meta.get("created") or time.time())})
     key = (user, cid)
     if (old := _NOTIFY_TIMERS.get(key)) and not old.done(): old.cancel()
     _NOTIFY_TIMERS[key] = _spawn(_flush_notify(user, cid))
@@ -1146,22 +1161,17 @@ async def _flush_notify(user: str, cid: str, delay_s: float = None):
                 await asyncio.sleep(1.0)
         items = _NOTIFY_Q.pop(key, [])
         if not items: return
-        lines = []
-        for x in items:
-            head = f"""- **{x["label"]}** (`{x["task"]}`, {x["state"]})"""
-            detail = f""" error: {x["error"]}""" if x.get("error") else (f""" results: {json.dumps(x["results"], ensure_ascii=False)[:2500]}""" if x.get("results") else "")
-            rec_str = f""" | recovery_packet: {json.dumps(x["recovery"], ensure_ascii=False)[:2000]}""" if x.get("recovery") else ""
-            lines.append(head + detail + rec_str)
-        has_rec = any(x.get("recovery") or x.get("error") for x in items)
-        hint = " A task stopped/failed — you can reuse its recovery_packet (working_notes / proposed files) to tweak the brief or switch to a specialized profile/model and launch a fresh delegate(background=true), or inform the user." if has_rec else ""
+        meant = lambda x: f""" (`{x["task"]}`, {x["status"] if x["short"] else x["state"]}, {BESIDE["status_view"]._fmt_runtime(x["took"])})""" if "took" in x else ""
+        line = lambda x: f"""- **{x["label"]}**{meant(x)}: {x["told"] or "no summary was written"}"""
+        hint = " A task ended short: start it again with a better brief or another model, or tell the person." if any(x.get("short") for x in items) else ""
         if len(items) == 1 and items[0].get("raw_summary"):
             note_text = items[0]["raw_summary"]
             badge_n = "state block"
         else:
-            note_text = f"""[Background task update ({len(items)} event(s)) - reply concisely if needed, or leave empty if already clear.{hint}]\n""" + "\n".join(lines)
+            note_text = f"""[Background task update ({len(items)}): answer in a sentence or two, only where it helps.{hint}]\n""" + "\n".join(map(line, items))
             badge_n = "branch update"
         t = _talk(user, cid)
-        m = _msg("user", note_text, user_name="system", badge=badge_n, **COLLAB.answer_tags(t))
+        m = _msg("user", note_text, user_name="system", badge=badge_n, actions=[{"icon": "&#x2699;", "title": f"""Everything it did: {x["label"]}""", "vals": {"type": "corvid_run_view", "id": x["task"], "lvl": 1, "branch": IM.branch_id}} for x in items if "took" in x], **COLLAB.answer_tags(t))
         await WS.send_personal_message(_take(user, t, m), user)
         _spawn(_turn(user, _talk(user, cid), None, _may_for(user)))
     except asyncio.CancelledError:

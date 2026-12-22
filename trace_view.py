@@ -93,9 +93,20 @@ def progress(r) -> str:
     tool = f"""{last["name"]} {"ok" if _ok(last["result"]) else "failed"}""" if last else "no tool call"
     return f"""<div class="row">{state}<span class="grow cv-dim">{C._esc(_label(k, r))}: round {e["n"] + 1}, {C._esc(tool)} - {len(every)} rounds in all, the latest {int(time.time() - e["t"])} s ago</span></div>{writing(r)}"""
 
+QUIET_S = 180   # a round that has not moved for this long is shown as such
+
+def doing(r) -> str:
+    """One line on the round under way: which one, what the machine does with it, for how long, and whether it still moves."""
+    out = []
+    for k in _tree(r):
+        for w in k.now.values():
+            quiet, what = time.time() - w["moved"], {"thinking": "reasoning", "text": "writing"}.get(w["kind"], w["kind"])
+            out.append(f"""<span class="{"cv-mid" if quiet > QUIET_S else "cv-dim"}">{C._esc(f"{_label(k, r)}: " if k is not r else "")}round {(_rounds_of(k) or 0) + 1}: {C._esc(what)}{C._esc(f" ({w['say']})" if w["say"] else f", {w['n']:,} pieces" if w["n"] else "")}, {C.BESIDE["status_view"]._fmt_runtime(time.time() - w["t"])}{f" - nothing new for {quiet / 60:.0f} min" if quiet > QUIET_S else ""}</span>""")
+    return "<br>".join(out)
+
 def writing(r) -> str:
     """What a run is writing at this moment, reasoning included: a round is in the journal only once it has ended."""
-    return "".join(f"""<details id="{_id("now", k.id + sid)}" open><summary class="cv-dim">{C._esc(_label(k, r))}: {"reasoning" if w["kind"] == "thinking" else "writing"} for {time.time() - w["t"]:.0f} s, {w["n"]:,} pieces</summary><div class="quote-block pre-wrap cv-now-text">{C._esc(w["text"][-1500:])}</div></details>""" for k in _tree(r) for sid, w in k.now.items())
+    return (f"""<div>{d}</div>""" if (d := doing(r)) else "") + "".join(f"""<details id="{_id("now", k.id + sid)}" open><summary class="cv-dim">{C._esc(_label(k, r))}: {"reasoning" if w["kind"] == "thinking" else "written"} for {time.time() - w["t"]:.0f} s, {w["n"]:,} pieces</summary><div class="quote-block pre-wrap cv-now-text">{C._esc(w["text"][-1500:])}</div></details>""" for k in _tree(r) for sid, w in k.now.items() if w["text"])
 
 def steps(r) -> str:
     chip = lambda k, v: f"""<span class="chip {C._STATE.get(v, "")}" title="{C._esc(v)}">{C._esc(k)}</span>"""
@@ -142,7 +153,8 @@ async def p_collab_tasks(c) -> str:
         lbl = r.meta.get("label") or r.meta.get("tool") or r.plan.get("name") or r.id
         meta = " | ".join(x for x in (slot_s, f"{age}s", f"r{rnd}" if rnd is not None else "") if x)
         stop_btn = C._btn("Stop", "run_stop", "ui-btn cv-small cv-danger", face=c.face["id"], id=r.id, now="1") if st in C.LIVE else ""
-        return f"""<div class="list-row"><div class="row"><b class="grow">{C._esc(lbl[:60])}</b><span class="chip {C._STATE.get(st, "")}">{C._esc(st)}</span><span class="cv-dim">{meta}</span>{C._btn("Open", "run_view", "ui-btn cv-small", id=r.id)}{stop_btn}</div>{f'<div class="cv-bad">{C._esc(str(r.meta["error"])[:180])}</div>' if r.meta.get("error") else ""}{_stream_thinking(r)}</div>"""
+        now = f"""<div>{doing(r)}</div>""" if st in C.LIVE and r.now else ""
+        return f"""<div class="list-row"><div class="row"><b class="grow">{C._esc(lbl[:60])}</b><span class="chip {C._STATE.get(st, "")}">{C._esc(st)}</span><span class="cv-dim">{meta}</span>{C._btn("Open", "run_view", "ui-btn cv-small", id=r.id)}{stop_btn}</div>{now}{f'<div class="cv-bad">{C._esc(str(r.meta["error"])[:180])}</div>' if r.meta.get("error") else ""}{_stream_thinking(r)}</div>"""
 
     exec_line = ""
     if hasattr(C.AV, "executive"):

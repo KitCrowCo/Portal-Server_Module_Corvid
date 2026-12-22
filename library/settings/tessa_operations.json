@@ -42,6 +42,16 @@
      "from_param": true
     },
     {
+     "key": "branch_think_tokens",
+     "at": "input.branch_think_tokens",
+     "from_param": true
+    },
+    {
+     "key": "branch_reply_tokens",
+     "at": "input.branch_reply_tokens",
+     "from_param": true
+    },
+    {
      "key": "kv_type",
      "at": "input.kv_type",
      "from_param": true
