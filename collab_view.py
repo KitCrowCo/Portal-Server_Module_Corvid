@@ -142,7 +142,7 @@ def with_project(t: dict, user: str, params: dict, inputs: dict) -> dict:
     IMPORTANT (KV Cache Invariance): Dynamic focused-project state is NEVER placed inside `system` (Token 0);
     it is emitted as a tiny append-only `ctx_note` on the user turn via `project_state_note()` so Slot 1's Core KV cache stays 100% warm across project switches!"""
     if is_stream(t["id"]) and "reach" in params and not inputs.get("reach"): inputs = {**inputs, "reach": t["ai"]}
-    if is_stream(t["id"]) and "loras" in params and not inputs.get("loras") and (have := own(t)["loras"]): inputs = {**inputs, "loras": have}
+    if is_stream(t["id"]) and "loras" in params and not inputs.get("loras"): inputs = {**inputs, "loras": own(t)["loras"] or ["none"]}   # "none": said outright, or an adapter taken off would stay until the model is loaded anew
     if not (is_stream(t["id"]) and "system" in params): return inputs
     extra = []
     if (mem := own(t)["memory"]) and not (t.get("inputs") or {}).get("auto_recall"):

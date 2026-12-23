@@ -376,6 +376,7 @@ def _stream_warm_opts(b: dict, ins: dict) -> dict:
         "num_ctx": per_ctx,
         "kv_cache_type": kv_t,
         **({"kv_pool": kv_pool} if kv_pool else {}),
+        **({"lora_paths": ins["loras"]} if ins.get("loras") else {}),
     }
 
 async def _fitted_stream_warm_opts(p: dict, asset: str, b: dict, ins: dict) -> dict:
@@ -409,7 +410,7 @@ async def _live_topology(p: dict, asset: str, ins: dict) -> tuple:
 async def next_starts(spec: dict, t: dict, user: str, p: dict, asset: str) -> dict:
     """Asks the machine whether the next message would start at once: the request a turn makes, without its message. {"ok": True | False | None (it cannot say), "why", "held", "of"}. "Ready" is shown only on a True."""
     ins, (system, msgs) = _stream_inputs(spec, t, user), _arranged_stream_prefix(spec, t, user)
-    try: got = await C.PROV.machine(p, "POST", "/api/cache/check", body={"model": asset, "think": False, "messages": [*([{"role": "system", "content": system}] if system else []), *msgs], "options": {"id_slot": 1, **{k: ins[k] for k in ("num_ctx", "kv_pool") if ins.get(k)}}}, timeout=20.0)
+    try: got = await C.PROV.machine(p, "POST", "/api/cache/check", body={"model": asset, "think": False, "messages": [*([{"role": "system", "content": system}] if system else []), *msgs], "options": {"id_slot": 1, **{k: ins[k] for k in ("num_ctx", "kv_pool") if ins.get(k)}, **({"lora_paths": ins["loras"]} if ins.get("loras") else {})}}, timeout=20.0)
     except C.PROV.ProviderError as e: return {"ok": None, "why": str(e), "held": 0, "of": 0}
     return {**got, "ok": None if got["why"].startswith("it is not known") else got["ok"]}
 

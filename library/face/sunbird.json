@@ -1,480 +1,723 @@
 {
- "name": "Sunbird",
- "icon": "&#x1F305;",
- "order": 35,
- "about": "Pictures and clips. Prompts are kept (left) and encoded apart from painting: Save keeps a prompt without encoding it, Encode makes it ready, and a ready prompt is painted from its kept encoding - again and again, on any machine, with any image model and settings - with no encoder needed.",
- "profiles": [
-  "default"
- ],
- "views": [
-  {
-   "id": "make",
-   "name": "Make",
-   "left": [
+  "name": "Sunbird",
+  "icon": "&#x1F305;",
+  "order": 35,
+  "about": "Model-agnostic studio for pictures, technical diagrams, SVGs, animatic clips, and 3D models. Kept prompts stay on the left: native-encoding models (Qwen-Image-2.1 Base & Turbo, Ideogram 4.6 Dev, Wan 2.1) paint directly with long natural prose and Auto defaults, while Flux2 continues reusing kept vault encodings.",
+  "profiles": [
+    "default"
+  ],
+  "views": [
     {
-     "panel": "prompts",
-     "title": "Prompts"
+      "id": "make",
+      "name": "Make",
+      "left": [
+        {
+          "panel": "prompts",
+          "title": "Prompts"
+        },
+        {
+          "panel": "prompt",
+          "title": "The chosen prompt"
+        }
+      ],
+      "main": [
+        {
+          "panel": "make",
+          "title": "Make an image from the chosen prompt",
+          "pipeline": "image_make",
+          "groups": [
+            "images"
+          ],
+          "show": {
+            "steps": "advanced",
+            "guidance": "advanced",
+            "seed": "advanced",
+            "loras": "shown",
+            "space": "advanced",
+            "folder": "advanced",
+            "roles": "advanced",
+            "max_len": "fixed",
+            "truncate": "fixed",
+            "shift": "advanced",
+            "offload": "advanced",
+            "vae_tiling": "advanced",
+            "saved": "fixed",
+            "prompt": "fixed",
+            "role.encoder": "fixed",
+            "rgba": "shown",
+            "references": "shown",
+            "negative_prompt": "advanced",
+            "from_space": "advanced",
+            "sampler": "advanced",
+            "scheduler": "advanced",
+            "sigmas": "advanced"
+          },
+          "inputs": {
+            "prompt": ""
+          },
+          "inputs_from": {
+            "saved": "prompt",
+            "max_len": "prompt.max_len",
+            "truncate": "prompt.truncate"
+          },
+          "pins_from": {
+            "encoder": "prompt.encoder"
+          }
+        },
+        {
+          "panel": "latest",
+          "title": "Latest",
+          "space": "media",
+          "folder": "images"
+        }
+      ],
+      "right": [
+        {
+          "panel": "status",
+          "title": "Painter",
+          "pipeline": "image_make",
+          "role": "painter",
+          "info": "image_status",
+          "progress": "image_progress",
+          "actions": [
+            {
+              "name": "image_load",
+              "label": "Load",
+              "model": "model_path",
+              "about": "Loads the model this would paint with now, before any work"
+            },
+            {
+              "name": "image_unload",
+              "label": "Unload",
+              "about": "Frees the GPU memory; the program stays up"
+            },
+            {
+              "name": "image_stop",
+              "label": "Stop painting",
+              "about": "Stops the picture being painted at its next step"
+            },
+            {
+              "name": "image_clear_error",
+              "label": "Clear error"
+            }
+          ],
+          "warm": true,
+          "inputs": {
+            "prompt": ""
+          },
+          "inputs_from": {
+            "saved": "prompt",
+            "max_len": "prompt.max_len",
+            "truncate": "prompt.truncate"
+          },
+          "pins_from": {
+            "encoder": "prompt.encoder"
+          }
+        },
+        {
+          "panel": "status",
+          "title": "Encoder",
+          "pipeline": "image_encode",
+          "role": "encoder",
+          "program": "text_encoder",
+          "warm": true,
+          "inputs_from": {
+            "saved": "prompt",
+            "max_len": "prompt.max_len",
+            "truncate": "prompt.truncate"
+          },
+          "pins_from": {
+            "encoder": "prompt.encoder"
+          }
+        },
+        {
+          "panel": "progress",
+          "title": "Under way and done",
+          "groups": [
+            "images"
+          ]
+        }
+      ]
     },
     {
-     "panel": "prompt",
-     "title": "The chosen prompt"
-    }
-   ],
-   "main": [
-    {
-     "panel": "make",
-     "title": "Make an image from the chosen prompt",
-     "pipeline": "image_make",
-     "groups": [
-      "images"
-     ],
-     "show": {
-      "steps": "advanced",
-      "guidance": "advanced",
-      "seed": "advanced",
-      "loras": "shown",
-      "space": "advanced",
-      "folder": "advanced",
-      "roles": "advanced",
-      "max_len": "fixed",
-      "truncate": "fixed",
-      "shift": "advanced",
-      "offload": "advanced",
-      "vae_tiling": "advanced",
-      "saved": "fixed",
-      "prompt": "fixed",
-      "role.encoder": "fixed"
-     },
-     "inputs": {
-      "prompt": ""
-     },
-     "inputs_from": {
-      "saved": "prompt",
-      "max_len": "prompt.max_len",
-      "truncate": "prompt.truncate"
-     },
-     "pins_from": {
-      "encoder": "prompt.encoder"
-     }
+      "id": "inpaint",
+      "name": "Change",
+      "left": [
+        {
+          "panel": "prompts",
+          "title": "Prompts"
+        },
+        {
+          "panel": "prompt",
+          "title": "The chosen prompt"
+        }
+      ],
+      "main": [
+        {
+          "panel": "make",
+          "title": "Change a picture with the chosen prompt: whole, or a painted area",
+          "pipeline": "image_inpaint",
+          "groups": [
+            "images"
+          ],
+          "show": {
+            "steps": "advanced",
+            "guidance": "advanced",
+            "seed": "advanced",
+            "loras": "shown",
+            "space": "advanced",
+            "folder": "advanced",
+            "roles": "advanced",
+            "max_len": "fixed",
+            "truncate": "fixed",
+            "shift": "advanced",
+            "offload": "shown",
+            "vae_tiling": "advanced",
+            "saved": "fixed",
+            "prompt": "fixed",
+            "from_space": "advanced",
+            "role.encoder": "fixed",
+            "strength": "shown",
+            "area": "shown",
+            "rgba": "shown",
+            "references": "shown",
+            "negative_prompt": "advanced",
+            "sampler": "advanced",
+            "scheduler": "advanced",
+            "sigmas": "advanced"
+          },
+          "inputs": {
+            "prompt": ""
+          },
+          "inputs_from": {
+            "saved": "prompt",
+            "max_len": "prompt.max_len",
+            "truncate": "prompt.truncate"
+          },
+          "pins_from": {
+            "encoder": "prompt.encoder"
+          }
+        }
+      ],
+      "right": [
+        {
+          "panel": "status",
+          "title": "Painter",
+          "pipeline": "image_make",
+          "role": "painter",
+          "info": "image_status",
+          "progress": "image_progress",
+          "actions": [
+            {
+              "name": "image_load",
+              "label": "Load",
+              "model": "model_path",
+              "about": "Loads the model this would paint with now, before any work"
+            },
+            {
+              "name": "image_unload",
+              "label": "Unload",
+              "about": "Frees the GPU memory; the program stays up"
+            },
+            {
+              "name": "image_stop",
+              "label": "Stop painting",
+              "about": "Stops the picture being painted at its next step"
+            },
+            {
+              "name": "image_clear_error",
+              "label": "Clear error"
+            }
+          ],
+          "warm": true,
+          "inputs": {
+            "prompt": ""
+          },
+          "inputs_from": {
+            "saved": "prompt",
+            "max_len": "prompt.max_len",
+            "truncate": "prompt.truncate"
+          },
+          "pins_from": {
+            "encoder": "prompt.encoder"
+          }
+        },
+        {
+          "panel": "status",
+          "title": "Encoder",
+          "pipeline": "image_encode",
+          "role": "encoder",
+          "program": "text_encoder",
+          "warm": true,
+          "inputs_from": {
+            "saved": "prompt",
+            "max_len": "prompt.max_len",
+            "truncate": "prompt.truncate"
+          },
+          "pins_from": {
+            "encoder": "prompt.encoder"
+          }
+        },
+        {
+          "panel": "progress",
+          "title": "Under way and done",
+          "groups": [
+            "images"
+          ]
+        }
+      ]
     },
     {
-     "panel": "latest",
-     "title": "Latest",
-     "space": "media",
-     "folder": "images"
-    }
-   ],
-   "right": [
-    {
-     "panel": "status",
-     "title": "Painter",
-     "pipeline": "image_make",
-     "role": "painter",
-     "info": "image_status",
-     "progress": "image_progress",
-     "actions": [
-      {
-       "name": "image_load",
-       "label": "Load",
-       "model": "model_path",
-       "about": "Loads the model this would paint with now, before any work"
-      },
-      {
-       "name": "image_unload",
-       "label": "Unload",
-       "about": "Frees the GPU memory; the program stays up"
-      },
-      {
-       "name": "image_stop",
-       "label": "Stop painting",
-       "about": "Stops the picture being painted at its next step"
-      },
-      {
-       "name": "image_clear_error",
-       "label": "Clear error"
-      }
-     ],
-     "warm": true,
-     "inputs": {
-      "prompt": ""
-     },
-     "inputs_from": {
-      "saved": "prompt",
-      "max_len": "prompt.max_len",
-      "truncate": "prompt.truncate"
-     },
-     "pins_from": {
-      "encoder": "prompt.encoder"
-     }
+      "id": "pose",
+      "name": "Pose",
+      "left": [
+        {
+          "panel": "prompts",
+          "title": "Prompts"
+        },
+        {
+          "panel": "prompt",
+          "title": "The chosen prompt"
+        }
+      ],
+      "main": [
+        {
+          "panel": "make",
+          "title": "Pose a character: a pose picture (layout and limbs) and a picture of who, with the chosen prompt",
+          "pipeline": "image_pose",
+          "groups": [
+            "images"
+          ],
+          "show": {
+            "steps": "advanced",
+            "guidance": "advanced",
+            "seed": "advanced",
+            "loras": "shown",
+            "space": "advanced",
+            "folder": "advanced",
+            "roles": "advanced",
+            "max_len": "fixed",
+            "truncate": "fixed",
+            "shift": "advanced",
+            "offload": "shown",
+            "vae_tiling": "advanced",
+            "saved": "fixed",
+            "prompt": "fixed",
+            "from_space": "advanced",
+            "role.encoder": "fixed",
+            "strength": "shown",
+            "rgba": "shown",
+            "negative_prompt": "advanced"
+          },
+          "inputs": {
+            "prompt": ""
+          },
+          "inputs_from": {
+            "saved": "prompt",
+            "max_len": "prompt.max_len",
+            "truncate": "prompt.truncate"
+          },
+          "pins_from": {
+            "encoder": "prompt.encoder"
+          }
+        }
+      ],
+      "right": [
+        {
+          "panel": "status",
+          "title": "Painter",
+          "pipeline": "image_make",
+          "role": "painter",
+          "info": "image_status",
+          "progress": "image_progress",
+          "actions": [
+            {
+              "name": "image_load",
+              "label": "Load",
+              "model": "model_path",
+              "about": "Loads the model this would paint with now, before any work"
+            },
+            {
+              "name": "image_unload",
+              "label": "Unload",
+              "about": "Frees the GPU memory; the program stays up"
+            },
+            {
+              "name": "image_stop",
+              "label": "Stop painting",
+              "about": "Stops the picture being painted at its next step"
+            },
+            {
+              "name": "image_clear_error",
+              "label": "Clear error"
+            }
+          ],
+          "warm": true,
+          "inputs": {
+            "prompt": ""
+          },
+          "inputs_from": {
+            "saved": "prompt",
+            "max_len": "prompt.max_len",
+            "truncate": "prompt.truncate"
+          },
+          "pins_from": {
+            "encoder": "prompt.encoder"
+          }
+        },
+        {
+          "panel": "status",
+          "title": "Encoder",
+          "pipeline": "image_encode",
+          "role": "encoder",
+          "program": "text_encoder",
+          "warm": true,
+          "inputs_from": {
+            "saved": "prompt",
+            "max_len": "prompt.max_len",
+            "truncate": "prompt.truncate"
+          },
+          "pins_from": {
+            "encoder": "prompt.encoder"
+          }
+        },
+        {
+          "panel": "progress",
+          "title": "Under way and done",
+          "groups": [
+            "images"
+          ]
+        }
+      ]
     },
     {
-     "panel": "status",
-     "title": "Encoder",
-     "pipeline": "image_encode",
-     "role": "encoder",
-     "program": "text_encoder",
-     "warm": true,
-     "inputs_from": {
-      "saved": "prompt",
-      "max_len": "prompt.max_len",
-      "truncate": "prompt.truncate"
-     },
-     "pins_from": {
-      "encoder": "prompt.encoder"
-     }
+      "id": "more",
+      "name": "Clips",
+      "main": [
+        {
+          "panel": "make",
+          "title": "Make a clip from the chosen prompt: from words, or from a start frame (and an end frame)",
+          "pipeline": "clip_make",
+          "groups": [
+            "images"
+          ],
+          "inputs_from": {
+            "prompt": "prompt.text"
+          },
+          "show": {
+            "roles": "advanced",
+            "space": "advanced",
+            "folder": "advanced",
+            "seed": "advanced",
+            "from_space": "advanced",
+            "prompt": "fixed"
+          }
+        },
+        {
+          "panel": "latest",
+          "title": "Latest",
+          "space": "media",
+          "folder": "clips"
+        }
+      ],
+      "right": [
+        {
+          "panel": "status",
+          "title": "Animator (the image program, making clips)",
+          "pipeline": "clip_make",
+          "role": "animator",
+          "info": "image_status",
+          "progress": "image_progress",
+          "actions": [
+            {
+              "name": "image_unload",
+              "label": "Unload",
+              "about": "Frees the GPU memory; the program stays up"
+            },
+            {
+              "name": "image_stop",
+              "label": "Stop painting",
+              "about": "Stops the picture being painted at its next step"
+            },
+            {
+              "name": "image_clear_error",
+              "label": "Clear error"
+            }
+          ],
+          "warm": false
+        },
+        {
+          "panel": "progress",
+          "title": "Under way and done",
+          "groups": [
+            "images"
+          ]
+        }
+      ],
+      "left": [
+        {
+          "panel": "prompts",
+          "title": "Prompts"
+        },
+        {
+          "panel": "prompt",
+          "title": "The chosen prompt"
+        }
+      ]
     },
     {
-     "panel": "progress",
-     "title": "Under way and done",
-     "groups": [
-      "images"
-     ]
-    }
-   ]
-  },
-  {
-   "id": "inpaint",
-   "name": "Change",
-   "left": [
-    {
-     "panel": "prompts",
-     "title": "Prompts"
+      "id": "technical",
+      "name": "Technical",
+      "left": [
+        {
+          "panel": "prompts",
+          "title": "Prompts"
+        },
+        {
+          "panel": "prompt",
+          "title": "The chosen prompt"
+        }
+      ],
+      "main": [
+        {
+          "panel": "make",
+          "title": "Technical diagrams, schematics & labeled figures (recommended: Ideogram 4.6 Dev)",
+          "pipeline": "image_technical",
+          "groups": [
+            "images"
+          ],
+          "show": {
+            "saved": "fixed",
+            "prompt": "fixed",
+            "max_len": "fixed",
+            "truncate": "fixed",
+            "role.encoder": "fixed",
+            "start_image": "shown",
+            "mask": "shown",
+            "references": "shown",
+            "width": "shown",
+            "height": "shown",
+            "strength": "advanced",
+            "steps": "advanced",
+            "guidance": "advanced",
+            "seed": "advanced",
+            "offload": "advanced",
+            "vae_tiling": "advanced",
+            "from_space": "advanced",
+            "space": "advanced",
+            "folder": "advanced",
+            "roles": "advanced"
+          },
+          "inputs": {
+            "prompt": ""
+          },
+          "inputs_from": {
+            "saved": "prompt",
+            "max_len": "prompt.max_len",
+            "truncate": "prompt.truncate"
+          },
+          "pins_from": {
+            "encoder": "prompt.encoder"
+          }
+        },
+        {
+          "panel": "latest",
+          "title": "Latest diagram",
+          "space": "media",
+          "folder": "technical"
+        }
+      ],
+      "right": [
+        {
+          "panel": "status",
+          "title": "Painter",
+          "pipeline": "image_technical",
+          "role": "painter",
+          "info": "image_status",
+          "progress": "image_progress",
+          "actions": [
+            {
+              "name": "image_load",
+              "label": "Load",
+              "model": "model_path",
+              "about": "Loads the chosen model now, before any work"
+            },
+            {
+              "name": "image_unload",
+              "label": "Unload",
+              "about": "Frees GPU/unified memory; keeps worker ready"
+            },
+            {
+              "name": "image_stop",
+              "label": "Stop painting",
+              "about": "Stops the current generation cleanly"
+            },
+            {
+              "name": "image_clear_error",
+              "label": "Clear error"
+            }
+          ],
+          "warm": true,
+          "inputs": {
+            "prompt": ""
+          },
+          "inputs_from": {
+            "saved": "prompt",
+            "max_len": "prompt.max_len",
+            "truncate": "prompt.truncate"
+          },
+          "pins_from": {
+            "encoder": "prompt.encoder"
+          }
+        },
+        {
+          "panel": "progress",
+          "title": "Under way and done",
+          "groups": [
+            "images"
+          ]
+        }
+      ]
     },
     {
-     "panel": "prompt",
-     "title": "The chosen prompt"
-    }
-   ],
-   "main": [
-    {
-     "panel": "make",
-     "title": "Change a picture with the chosen prompt: whole, or a painted area",
-     "pipeline": "image_inpaint",
-     "groups": [
-      "images"
-     ],
-     "show": {
-      "steps": "advanced",
-      "guidance": "advanced",
-      "seed": "advanced",
-      "loras": "shown",
-      "space": "advanced",
-      "folder": "advanced",
-      "roles": "advanced",
-      "max_len": "fixed",
-      "truncate": "fixed",
-      "shift": "advanced",
-      "offload": "shown",
-      "vae_tiling": "advanced",
-      "saved": "fixed",
-      "prompt": "fixed",
-      "from_space": "advanced",
-      "role.encoder": "fixed",
-      "strength": "shown",
-      "area": "shown"
-     },
-     "inputs": {
-      "prompt": ""
-     },
-     "inputs_from": {
-      "saved": "prompt",
-      "max_len": "prompt.max_len",
-      "truncate": "prompt.truncate"
-     },
-     "pins_from": {
-      "encoder": "prompt.encoder"
-     }
-    }
-   ],
-   "right": [
-    {
-     "panel": "status",
-     "title": "Painter",
-     "pipeline": "image_make",
-     "role": "painter",
-     "info": "image_status",
-     "progress": "image_progress",
-     "actions": [
-      {
-       "name": "image_load",
-       "label": "Load",
-       "model": "model_path",
-       "about": "Loads the model this would paint with now, before any work"
-      },
-      {
-       "name": "image_unload",
-       "label": "Unload",
-       "about": "Frees the GPU memory; the program stays up"
-      },
-      {
-       "name": "image_stop",
-       "label": "Stop painting",
-       "about": "Stops the picture being painted at its next step"
-      },
-      {
-       "name": "image_clear_error",
-       "label": "Clear error"
-      }
-     ],
-     "warm": true,
-     "inputs": {
-      "prompt": ""
-     },
-     "inputs_from": {
-      "saved": "prompt",
-      "max_len": "prompt.max_len",
-      "truncate": "prompt.truncate"
-     },
-     "pins_from": {
-      "encoder": "prompt.encoder"
-     }
+      "id": "svg",
+      "name": "SVG",
+      "left": [
+        {
+          "panel": "prompts",
+          "title": "Prompts"
+        },
+        {
+          "panel": "prompt",
+          "title": "The chosen prompt"
+        }
+      ],
+      "main": [
+        {
+          "panel": "make",
+          "title": "Vectorize an image or paint a transparent graphic into clean SVG (VTracer)",
+          "pipeline": "svg_make",
+          "groups": [
+            "images"
+          ],
+          "show": {
+            "source": "shown",
+            "picked": "shown",
+            "preset": "shown",
+            "rgba": "shown",
+            "saved": "fixed",
+            "prompt": "fixed",
+            "width": "advanced",
+            "height": "advanced",
+            "seed": "advanced",
+            "filter_speckle": "advanced",
+            "color_precision": "advanced",
+            "layer_difference": "advanced",
+            "from_space": "advanced",
+            "space": "advanced",
+            "folder": "advanced",
+            "roles": "advanced"
+          },
+          "inputs": {
+            "prompt": ""
+          },
+          "inputs_from": {
+            "saved": "prompt"
+          }
+        },
+        {
+          "panel": "latest",
+          "title": "Latest SVG",
+          "space": "media",
+          "folder": "svg"
+        }
+      ],
+      "right": [
+        {
+          "panel": "status",
+          "title": "Vectorizer (VTracer)",
+          "pipeline": "svg_make",
+          "role": "vectorizer",
+          "info": "svg_status",
+          "warm": false
+        },
+        {
+          "panel": "progress",
+          "title": "Under way and done",
+          "groups": [
+            "images"
+          ]
+        }
+      ]
     },
     {
-     "panel": "status",
-     "title": "Encoder",
-     "pipeline": "image_encode",
-     "role": "encoder",
-     "program": "text_encoder",
-     "warm": true,
-     "inputs_from": {
-      "saved": "prompt",
-      "max_len": "prompt.max_len",
-      "truncate": "prompt.truncate"
-     },
-     "pins_from": {
-      "encoder": "prompt.encoder"
-     }
+      "id": "mesh3d",
+      "name": "3D",
+      "left": [],
+      "main": [
+        {
+          "panel": "runs",
+          "title": "Turn transparent turnaround images into 3D printable STL or GLB meshes (Pixal3D / trellis.cpp)",
+          "pipelines": [
+            "mesh_make"
+          ],
+          "groups": [
+            "images"
+          ],
+          "show": {
+            "views": "shown",
+            "export_format": "shown",
+            "watertight": "shown",
+            "textured": "shown",
+            "seed": "advanced",
+            "from_space": "advanced",
+            "space": "advanced",
+            "folder": "advanced",
+            "roles": "advanced"
+          }
+        },
+        {
+          "panel": "latest",
+          "title": "Latest 3D model",
+          "space": "media",
+          "folder": "models_3d"
+        }
+      ],
+      "right": [
+        {
+          "panel": "progress",
+          "title": "Under way and done",
+          "groups": [
+            "images"
+          ]
+        }
+      ]
     },
     {
-     "panel": "progress",
-     "title": "Under way and done",
-     "groups": [
-      "images"
-     ]
-    }
-   ]
-  },
-  {
-   "id": "pose",
-   "name": "Pose",
-   "left": [
-    {
-     "panel": "prompts",
-     "title": "Prompts"
+      "id": "gallery",
+      "name": "Gallery",
+      "main": [
+        {
+          "panel": "gallery",
+          "title": "Made",
+          "space": "media"
+        }
+      ],
+      "right": []
     },
     {
-     "panel": "prompt",
-     "title": "The chosen prompt"
+      "id": "library",
+      "name": "Prompts as stored",
+      "main": [
+        {
+          "panel": "library",
+          "title": "Kept prompts",
+          "kinds": [
+            "image_prompt"
+          ]
+        }
+      ],
+      "right": []
     }
-   ],
-   "main": [
-    {
-     "panel": "make",
-     "title": "Pose a character: a pose picture (layout and limbs) and a picture of who, with the chosen prompt",
-     "pipeline": "image_pose",
-     "groups": [
-      "images"
-     ],
-     "show": {
-      "steps": "advanced",
-      "guidance": "advanced",
-      "seed": "advanced",
-      "loras": "shown",
-      "space": "advanced",
-      "folder": "advanced",
-      "roles": "advanced",
-      "max_len": "fixed",
-      "truncate": "fixed",
-      "shift": "advanced",
-      "offload": "shown",
-      "vae_tiling": "advanced",
-      "saved": "fixed",
-      "prompt": "fixed",
-      "from_space": "advanced",
-      "role.encoder": "fixed",
-      "strength": "shown"
-     },
-     "inputs": {
-      "prompt": ""
-     },
-     "inputs_from": {
-      "saved": "prompt",
-      "max_len": "prompt.max_len",
-      "truncate": "prompt.truncate"
-     },
-     "pins_from": {
-      "encoder": "prompt.encoder"
-     }
-    }
-   ],
-   "right": [
-    {
-     "panel": "status",
-     "title": "Painter",
-     "pipeline": "image_make",
-     "role": "painter",
-     "info": "image_status",
-     "progress": "image_progress",
-     "actions": [
-      {
-       "name": "image_load",
-       "label": "Load",
-       "model": "model_path",
-       "about": "Loads the model this would paint with now, before any work"
-      },
-      {
-       "name": "image_unload",
-       "label": "Unload",
-       "about": "Frees the GPU memory; the program stays up"
-      },
-      {
-       "name": "image_stop",
-       "label": "Stop painting",
-       "about": "Stops the picture being painted at its next step"
-      },
-      {
-       "name": "image_clear_error",
-       "label": "Clear error"
-      }
-     ],
-     "warm": true,
-     "inputs": {
-      "prompt": ""
-     },
-     "inputs_from": {
-      "saved": "prompt",
-      "max_len": "prompt.max_len",
-      "truncate": "prompt.truncate"
-     },
-     "pins_from": {
-      "encoder": "prompt.encoder"
-     }
-    },
-    {
-     "panel": "status",
-     "title": "Encoder",
-     "pipeline": "image_encode",
-     "role": "encoder",
-     "program": "text_encoder",
-     "warm": true,
-     "inputs_from": {
-      "saved": "prompt",
-      "max_len": "prompt.max_len",
-      "truncate": "prompt.truncate"
-     },
-     "pins_from": {
-      "encoder": "prompt.encoder"
-     }
-    },
-    {
-     "panel": "progress",
-     "title": "Under way and done",
-     "groups": [
-      "images"
-     ]
-    }
-   ]
-  },
-  {
-   "id": "more",
-   "name": "Clips",
-   "main": [
-    {
-     "panel": "make",
-     "title": "Make a clip from the chosen prompt: from words, or from a start frame (and an end frame)",
-     "pipeline": "clip_make",
-     "groups": [
-      "images"
-     ],
-     "inputs_from": {
-      "prompt": "prompt.text"
-     },
-     "show": {
-      "roles": "advanced",
-      "space": "advanced",
-      "folder": "advanced",
-      "seed": "advanced",
-      "from_space": "advanced",
-      "prompt": "fixed"
-     }
-    },
-    {
-     "panel": "latest",
-     "title": "Latest",
-     "space": "media",
-     "folder": "clips"
-    }
-   ],
-   "right": [
-    {
-     "panel": "status",
-     "title": "Animator (the image program, making clips)",
-     "pipeline": "clip_make",
-     "role": "animator",
-     "info": "image_status",
-     "progress": "image_progress",
-     "actions": [
-      {
-       "name": "image_unload",
-       "label": "Unload",
-       "about": "Frees the GPU memory; the program stays up"
-      },
-      {
-       "name": "image_stop",
-       "label": "Stop painting",
-       "about": "Stops the picture being painted at its next step"
-      },
-      {
-       "name": "image_clear_error",
-       "label": "Clear error"
-      }
-     ],
-     "warm": false
-    },
-    {
-     "panel": "progress",
-     "title": "Under way and done",
-     "groups": [
-      "images"
-     ]
-    }
-   ],
-   "left": [
-    {
-     "panel": "prompts",
-     "title": "Prompts"
-    },
-    {
-     "panel": "prompt",
-     "title": "The chosen prompt"
-    }
-   ]
-  },
-  {
-   "id": "gallery",
-   "name": "Gallery",
-   "main": [
-    {
-     "panel": "gallery",
-     "title": "Made",
-     "space": "media"
-    }
-   ],
-   "right": []
-  },
-  {
-   "id": "library",
-   "name": "Prompts as stored",
-   "main": [
-    {
-     "panel": "library",
-     "title": "Kept prompts",
-     "kinds": [
-      "image_prompt"
-     ]
-    }
-   ],
-   "right": []
-  }
- ]
+  ]
 }

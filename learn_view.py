@@ -160,7 +160,9 @@ def training_on(pid: str) -> str:
     return next((f"""it is learning ({f.parent.name}'s adapter, step {s["last"].get("step") or 0} of {s["last"].get("of") or "?"}); {"it keeps the machine until it is done" if s["hold"] else "a message or Prepare pauses that by itself"}""" for f in (C.DATA / "learning").glob("*/_train.json") if (s := train_of(f.parent.name))["on"] and s["pid"] == pid and s["last"].get("status") == "running"), "") if (C.DATA / "learning").exists() else ""
 
 # --- Panel ---
-async def p_learning(c) -> str: return f"""<div id="cv-learn">{_body(c.request, C.BESIDE["collab_view"]._acct(c.face["id"]))}</div>"""
+async def p_learning(c) -> str:
+    acct = C.BESIDE["collab_view"]._acct(c.face["id"])
+    return f"""<div id="cv-learn">{_body(c.request, acct)}</div>{C.BESIDE["compare_view"].panel(c.request, acct)}"""
 
 def _took(sec: float) -> str: return f"{sec / 86400:.1f} days" if sec >= 172800 else f"{sec / 3600:.1f} h" if sec >= 5400 else f"{sec / 60:.0f} min"
 
@@ -180,7 +182,7 @@ def _train_html(request, acct: str) -> str:
         opts = "".join(f"""<option value="{C._esc(m[0]["id"])}"{" selected" if m[0]["id"] == s["pid"] else ""}>{C._esc(m[0].get("name") or m[0]["id"])}</option>""" for m in ms)
         body = f"""<form id="cv-train-f" onsubmit="return false"><div class="cv-night"><label>on <select name="pid" class="module-select">{opts}</select></label>{num("floor", "examples scored at least")}{num("epochs", "times through them")}{num("rank", "size (rank)", "How much the adapter can hold: 8 to 32 is usual")}{num("max_tokens", "tokens per example at most", "A longer one loses its oldest messages. More needs more memory and time", "5.5rem")}{num("rate", "learning rate", "", "6rem")}{num("quiet_min", "goes on after quiet for (min)", "How long nobody has written before the machine is taken again")}<label class="row" title="Nothing else runs on that machine until the training is done, answers included"><input type="checkbox" name="hold" value="1"{" checked" if s["hold"] else ""}> keep the machine until it is done</label></div><div class="row"><span class="grow"></span>{C._btn("Start learning", "learn_train", acct=acct, include="#cv-train-f")}</div></form>""" if adm else ""
         body += C._note(C._esc(f"""The last training failed: {L["error"]} """) + (C._btn("Go on from its last checkpoint", "learn_on", acct=acct) if adm else ""), True) if L.get("status") == "failed" else C._note(C._esc(s["note"])) if s["note"] else ""
-        if L.get("status") == "done": made = C._dim(C._esc(f"""{L["result"]["lora"]} on {name}: loss on {L["result"]["held_out"]} examples it never saw {L["result"]["before"]} before, {L["result"]["after"]} after ({"better" if L["result"]["after"] < L["result"]["before"] else "NOT better: do not use it"}), from {L["result"]["examples"]} examples in {_took(L.get("worked_s") or 0)}. To try it: tick it under Who this AI User is > LoRAs. Untick it to go back."""))
+        if L.get("status") == "done": made = C._dim(C._esc(f"""{L["result"]["lora"]} on {name}: loss on {L["result"]["held_out"]} examples it never saw {L["result"]["before"]} before, {L["result"]["after"]} after ({"better" if L["result"]["after"] < L["result"]["before"] else "NOT better: do not use it"}), from {L["result"]["examples"]} examples in {_took(L.get("worked_s") or 0)}. To try it beside the others: Compare versions, below. To use it: tick it under Who this AI User is > LoRAs. Untick it to go back."""))
     return f"""{C._dim("The whole machine is used while it learns, however long that takes. " + ("" if s["hold"] else "A message, Prepare, or any other work that is not background pauses it (a checkpoint is kept) and it goes on by itself. Background work given to that machine waits."))}{body}{made}"""
 
 def _body(request, acct: str, note: str = "", bad: bool = False) -> str:

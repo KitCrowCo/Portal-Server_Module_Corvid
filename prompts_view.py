@@ -20,7 +20,7 @@ def init(c):
 def _len(p: dict) -> int: return int(p.get("max_len") or MAX_LEN)
 def _ready(p: dict) -> list: return [e] if (e := C.STEPS.kept_encoding(p, p.get("text", ""), _len(p), MAX_LEN)) else []   # Aviary's own rule (steps.kept_encoding): the same one a picture run asks, so "ready" here means that run will not encode
 
-def _encoding_runs(pid: str, plans=("image_encode", "image_make", "image_change", "image_inpaint")) -> list: return [r for r in C.AV.director.runs.values() if r.plan.get("id") in plans and r.data.get("saved") == pid and r.meta["state"] in C.LIVE]
+def _encoding_runs(pid: str, plans=("image_encode", "image_make", "image_change", "image_inpaint", "image_pose", "image_technical")) -> list: return [r for r in C.AV.director.runs.values() if r.plan.get("id") in plans and r.data.get("saved") == pid and r.meta["state"] in C.LIVE]
 
 def _failed(pid: str):
     """The newest encode run of this prompt, when it failed: its error."""
@@ -83,19 +83,29 @@ async def p_make(c) -> str:
     word, cls, detail = state(p)
     head = f"""<div class="row"><span class="cv-dim">From the prompt</span> <b>{C._esc(p.get("name") or p["id"])}</b> <span class="chip {cls}" title="{C._esc(detail)}">{word}</span><span class="cv-dim grow">{C._esc(detail)}</span></div>"""
     form = f"""<div id="cv-run-form">{await C._run_form_html(c.request, c.face["id"], pid, c.key, {"saved": p["id"]})}</div>"""
-    if word == "ready": return f"""{head}{C._dim("Painted from its encoding: nothing is encoded at Start, and no encoder is loaded.")}{form}"""
+    if word == "ready": return f"""{head}{C._dim("Ready: native-encoding models (Qwen-Image-2.1, Ideogram 4.6) read the full prompt directly; Flux2 paints from its kept encoding.")}{form}"""
     wait = C.BESIDE["status_view"]._again(c, 2) if word == "encoding" else ""   # while it is being encoded this panel looks again by itself
-    return f"""<div {wait}>{head}{C._note("It is being encoded now." if word == "encoding" else "This prompt has no encoding yet for its text as it is now: Start encodes it first, once, and keeps the encoding - or encode it ahead on the left.", word != "encoding")}</div>{form if word != "encoding" else ""}"""
+    return f"""<div {wait}>{head}{C._dim("Native-encoding models (Qwen-Image-2.1, Ideogram 4.6, Wan 2.1) paint directly at Start without a separate encoder; Flux2 encodes once first (or click Encode on the left).") if word != "encoding" else C._note("It is being encoded now.", False)}</div>{form if word != "encoding" else ""}"""
 
 async def p_latest(c) -> str:
-    """The newest picture made into the panel's space and folder, large, with a link to it."""
+    """The newest output made into the panel's space and folder (images, SVG, video, or 3D mesh), large, with a link to it."""
     fm = C.AV.space(c.spec.get("space", "media"))[0]
     root = fm.resolve(c.spec.get("folder", "images"))
-    files = sorted((f for f in root.rglob("*") if f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".gif")), key=lambda f: f.stat().st_mtime) if root.is_dir() else []
+    exts = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".mp4", ".webm", ".stl", ".glb", ".obj")
+    files = sorted((f for f in root.rglob("*") if f.suffix.lower() in exts), key=lambda f: f.stat().st_mtime) if root.is_dir() else []
     if not files: return C._dim("Nothing made yet: what is made shows here, large.")
-    rel = files[-1].relative_to(fm.resolve("")).as_posix()
+    latest_f = files[-1]
+    rel = latest_f.relative_to(fm.resolve("")).as_posix()
     url = f"""{C._P}/media/{c.spec.get("space", "media")}/{rel}"""
-    return f"""<a href="{url}" target="_blank"><img src="{url}" alt="{C._esc(rel)}" style="width:100%;max-height:70vh;object-fit:contain;display:block;margin:auto"></a><div class="cv-dim" style="text-align:center">{C._esc(rel)}</div>"""
+    suf = latest_f.suffix.lower()
+    if suf in (".mp4", ".webm"):
+        body = f"""<video src="{url}" controls loop style="width:100%;max-height:70vh;display:block;margin:auto"></video>"""
+    elif suf in (".stl", ".glb", ".obj"):
+        sz_kb = max(1, latest_f.stat().st_size // 1024)
+        body = f"""<div style="padding:1rem;text-align:center"><a class="ui-btn" href="{url}" download>{C._esc(latest_f.name)} ({sz_kb} KB)</a></div>"""
+    else:
+        body = f"""<a href="{url}" target="_blank"><img src="{url}" alt="{C._esc(rel)}" style="width:100%;max-height:70vh;object-fit:contain;display:block;margin:auto;background:repeating-conic-gradient(#80808022 0% 25%, transparent 0% 50%) 50% / 16px 16px"></a>"""
+    return f"""{body}<div class="cv-dim" style="text-align:center">{C._esc(rel)}</div>"""
 
 async def p_progress(c) -> str:
     """The runs of the groups the panel names, newest first, with how far each is (it follows itself while one is under way)."""
@@ -109,7 +119,7 @@ async def _h_pick(request, payload, imr):
 
 async def _h_new(request, payload, imr):
     pid = f"""pr-{time.strftime("%Y%m%d-%H%M%S")}"""
-    C.AV.lib.save(KIND, {"id": pid, "name": "New prompt", "text": "", "encodings": []}, by=C._user(request))
+    C.AV.lib.save(KIND, {"id": pid, "name": "New prompt", "text": "", "max_len": 2048, "truncate": False, "encodings": []}, by=C._user(request))
     SEL[C._user(request)] = pid
     return await C._refresh(request, imr, payload["face"])
 

@@ -37,7 +37,7 @@ def _beside(name: str):
     spec.loader.exec_module(mod)
     return mod
 
-BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf", "resources_view", "needs_view", "prompts_view", "loading_view", "status_view", "flow_view", "report_view", "watch_view", "members_view", "trace_view", "catalog_view", "spread_view", "scopes_view", "reach_view", "blocks_view", "collab_view", "pool_view", "sent_view", "voice_lab", "learn_view", "night_view", "notes_view", "voice_train_view", "settings_view", "verify_view", "avatar_view")}
+BESIDE = {name: _beside(name) for name in ("media", "assets", "machines", "figures", "shelf", "resources_view", "needs_view", "prompts_view", "loading_view", "status_view", "flow_view", "report_view", "watch_view", "members_view", "trace_view", "catalog_view", "spread_view", "scopes_view", "reach_view", "blocks_view", "collab_view", "pool_view", "sent_view", "voice_lab", "learn_view", "compare_view", "night_view", "notes_view", "voice_train_view", "settings_view", "verify_view", "avatar_view")}
 MEDIA, ASSETS, MACHINES, FIGURES, SHELF, COLLAB, AVATAR = BESIDE["media"], BESIDE["assets"], BESIDE["machines"], BESIDE["figures"], BESIDE["shelf"], BESIDE["collab_view"], BESIDE["avatar_view"]
 
 # --- Parts ---
